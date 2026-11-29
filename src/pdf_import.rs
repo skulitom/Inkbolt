@@ -164,9 +164,38 @@ pub fn import_with_fonts(
     id: String,
     source_path: &Path,
     page_index: usize,
-    _color_policy: vector_native::ColorPolicy,
+    color_policy: vector_native::ColorPolicy,
     profile: ResourceProfile,
     options: FontOptions,
+    control: &Control,
+) -> Result<serde_json::Value, Error> {
+    import_page(
+        id,
+        source_path,
+        page_index,
+        color_policy,
+        profile,
+        PageOptions {
+            fonts: options,
+            as_placement: false,
+        },
+        control,
+    )
+}
+
+#[derive(Default)]
+pub struct PageOptions {
+    pub fonts: FontOptions,
+    pub as_placement: bool,
+}
+
+pub fn import_page(
+    id: String,
+    source_path: &Path,
+    page_index: usize,
+    _color_policy: vector_native::ColorPolicy,
+    profile: ResourceProfile,
+    options: PageOptions,
     control: &Control,
 ) -> Result<serde_json::Value, Error> {
     control.check()?;
@@ -242,7 +271,7 @@ fn read_page(
     id: String,
     page_index: usize,
     profile: ResourceProfile,
-    options: FontOptions,
+    options: PageOptions,
     control: &Control,
 ) -> Result<serde_json::Value, Error> {
     let (&page, parents) = lineage.split_last().unwrap();
@@ -360,7 +389,7 @@ fn read_page(
         page_index,
         size,
         document,
-        text::Fonts::new(options, control)?,
+        text::Fonts::new(options.fonts, control)?,
         control,
     );
     if let Some(v) = page.get(b"Group".as_slice()) {
@@ -377,6 +406,10 @@ fn read_page(
         .retain(|id, _| drawing.painted_swatches.contains(id));
     document.swatches = drawing.swatches;
     document.assets = drawing.images.assets;
+    let placement = options
+        .as_placement
+        .then(|| crate::page_placement::enclose(&mut document, size))
+        .transpose()?;
     crate::model::validate_controlled(&document, control)?;
     if serde_json::to_vec(&document)
         .map_err(|e| invalid(&e.to_string()))?
@@ -421,6 +454,12 @@ fn read_page(
     }
     let mut result = json!({"document":document,"mapping":drawing.mapping,"page":{"boxes":boxes,"user_unit":unit,"rotation":rotate,"source_to_document":matrix},
         "color_policy":"caller_declared_encoded_srgb","losses":losses});
+    if drawing.used_device_color_in_path {
+        result["page"]["device_fill_color_in_path"] = json!(true);
+    }
+    if let Some(placement) = placement {
+        result["placement"] = placement;
+    }
     if native {
         result["color_policy"] = json!("native_cmyk_and_spot_no_display_conversion");
     }

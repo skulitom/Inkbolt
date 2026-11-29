@@ -18,6 +18,7 @@ pub(super) struct Drawing<'a> {
     device_cmyk_group: bool,
     first_display_or_transparent: Option<(Id, usize)>,
     pub used_indexed_fill: bool,
+    pub used_device_color_in_path: bool,
     pub used_text_setup: bool,
     active: BTreeSet<Id>,
     pub remaining_bytes: usize,
@@ -145,6 +146,7 @@ impl<'a> Drawing<'a> {
             device_cmyk_group: false,
             first_display_or_transparent: None,
             used_indexed_fill: false,
+            used_device_color_in_path: false,
             used_text_setup: false,
             active: BTreeSet::new(),
             remaining_bytes: vector_native::MAX_DECODED_BYTES,
@@ -179,27 +181,12 @@ impl<'a> Drawing<'a> {
             self.first_display_or_transparent.get_or_insert(loc);
         }
         self.document.items.push(Item {
-            hdr_grade: None,
-            pixel_warp: None,
-            metadata: None,
-            id: id.clone(),
-            name: String::new(),
-            visible: true,
-            locked: false,
             opacity,
-            fill_opacity: 1.,
-            knockout_target: Default::default(),
-            coverage: Default::default(),
-            effects: vec![],
             blend,
             transform,
             parent,
-            clip_to: None,
             clip,
-            mask: None,
-            artwork_mask: None,
-            filters: vec![],
-            content,
+            ..Item::new(id.clone(), content)
         });
         self.mapping.push(
             json!({"item_id":id,"object":loc.0.0,"generation":loc.0.1,"decoded_byte_offset":loc.1}),

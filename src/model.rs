@@ -494,6 +494,34 @@ pub struct Item {
     pub content: Content,
 }
 
+impl Item {
+    pub(crate) fn new(id: String, content: Content) -> Self {
+        Self {
+            id,
+            content,
+            name: String::new(),
+            parent: None,
+            transform: identity(),
+            visible: true,
+            locked: false,
+            opacity: 1.,
+            fill_opacity: 1.,
+            blend: Default::default(),
+            coverage: Default::default(),
+            knockout_target: Default::default(),
+            clip: None,
+            clip_to: None,
+            mask: None,
+            artwork_mask: None,
+            metadata: None,
+            hdr_grade: None,
+            pixel_warp: None,
+            effects: vec![],
+            filters: vec![],
+        }
+    }
+}
+
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= bounds::MAX_ID_BYTES

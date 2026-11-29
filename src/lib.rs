@@ -20,6 +20,7 @@ pub mod diff;
 pub mod dimensions;
 pub mod edit;
 pub mod effects;
+pub mod eps_import;
 pub mod filters;
 mod finite;
 pub mod fonts;
@@ -48,6 +49,7 @@ pub mod metadata;
 pub mod model;
 mod native_pixels;
 pub mod objects;
+mod page_placement;
 pub mod paint;
 pub mod path_text;
 pub mod paths;
@@ -423,6 +425,16 @@ pub enum Request {
         #[serde(default)]
         control: control::Options,
     },
+    #[serde(rename = "eps.import")]
+    EpsImport {
+        id: String,
+        source_path: PathBuf,
+        color_policy: vector_native::ColorPolicy,
+        #[serde(default)]
+        resource_profile: model::ResourceProfile,
+        #[serde(default)]
+        control: control::Options,
+    },
     #[serde(rename = "pdf.import")]
     PdfImport {
         id: String,
@@ -430,6 +442,9 @@ pub enum Request {
         /// Zero-based index in the PDF page tree.
         #[serde(default)]
         page_index: usize,
+        /// Return one movable frame clipped to the selected page.
+        #[serde(default)]
+        as_placement: bool,
         #[serde(default)]
         font_bindings: Vec<pdf_import::FontBinding>,
         #[serde(default)]
@@ -1104,6 +1119,7 @@ fn capability_report() -> Value {
         "svg.import",
         "vector.import",
         "pdf.import",
+        "eps.import",
         "document.boolean",
         "channel.export",
         "document.diff",
@@ -1366,7 +1382,7 @@ fn capability_report() -> Value {
         .push(json!("pdf_native_paths_and_pages"));
     capabilities["supported"]["text"]["pdf"] =
         json!("outlines_by_default_or_embedded_searchable_text");
-    capabilities["pdf"] = json!({"version":"1.7;2.0_for_managed_colour_calibrated_page_color_burn_dodge_or_independent_knockout_fields","format":"pdf","page_selection":"pdf_options.artboards_all_ids_or_range;omitted_canvas","scale":1,"physical_units":"72_points_per_inch_from_document_resolution","boxes":["MediaBox","CropBox","BleedBox","TrimBox"],"bleed":"pdf_options.include_bleed_requires_artboards","coordinates":"bottom_left_pdf_user_units","user_unit":format!("ceil_largest_physical_dimension_divided_by_{}_minimum_1", limits::pdf::MAX_PAGE_COORDINATE),"maximum_user_unit":limits::pdf::MAX_USER_UNIT,"maximum_page_coordinate":limits::pdf::MAX_PAGE_COORDINATE,"pages":boards::MAX_ARTBOARDS,"path_commands":pdf::MAX_COMMANDS,"objects":pdf::MAX_OBJECTS,"image_pixels":pdf::MAX_IMAGE_PIXELS,"output_bytes":publish::MAX_OUTPUT_BYTES,"text":"outlines_by_default_or_pinned_font_instances_with_unicode_mappings","color":"pdf_options.color:display_DeviceRGB_or_native_inks_DeviceCMYK_blending","paints":["solid","axial_pad_srgb_constant_alpha","radial_pad_srgb_constant_alpha","axial_pad_srgb_varying_alpha","radial_pad_srgb_varying_alpha"],"images":"verified_crops_nearest_rgb_with_gray8_soft_mask","groups":"isolated_pass_through_and_bounded_RGB_or_native_CMYK_knockout","display_blend_modes":blending::MODES.iter().filter(|mode| pdf::blend_name(**mode).is_some()).collect::<Vec<_>>(),"clips":"geometric_and_frame","strokes":"shared_generated_outlines","metadata":"selected_page_public_or_strip_packets_in_RDF_XML","output_profile":"explicit_RGB_ICCBased_page_and_isolated_groups;DefaultRGB_srgb;PDF2_BPC_OFF","unsupported":["nonstandard_blends","non_normal_blends_with_native_inks_or_nonworking_profiles","knockout_with_calibrated_native_inks_or_nonworking_RGB","effects","filters","dissolve","pixel_warps","layer_clipping","adjustments","dither","other_gradient_semantics","non_nearest_images","general_editable_reimport","encapsulated_pages"],"publication":"create_only_after_complete_export"});
+    capabilities["pdf"] = json!({"version":"1.7;2.0_for_managed_colour_calibrated_page_color_burn_dodge_or_independent_knockout_fields","format":"pdf","page_selection":"pdf_options.artboards_all_ids_or_range;omitted_canvas","scale":1,"physical_units":"72_points_per_inch_from_document_resolution","boxes":["MediaBox","CropBox","BleedBox","TrimBox"],"bleed":"pdf_options.include_bleed_requires_artboards","coordinates":"bottom_left_pdf_user_units","user_unit":format!("ceil_largest_physical_dimension_divided_by_{}_minimum_1", limits::pdf::MAX_PAGE_COORDINATE),"maximum_user_unit":limits::pdf::MAX_USER_UNIT,"maximum_page_coordinate":limits::pdf::MAX_PAGE_COORDINATE,"pages":boards::MAX_ARTBOARDS,"path_commands":pdf::MAX_COMMANDS,"objects":pdf::MAX_OBJECTS,"image_pixels":pdf::MAX_IMAGE_PIXELS,"output_bytes":publish::MAX_OUTPUT_BYTES,"text":"outlines_by_default_or_pinned_font_instances_with_unicode_mappings","color":"pdf_options.color:display_DeviceRGB_or_native_inks_DeviceCMYK_blending","paints":["solid","axial_pad_srgb_constant_alpha","radial_pad_srgb_constant_alpha","axial_pad_srgb_varying_alpha","radial_pad_srgb_varying_alpha"],"images":"verified_crops_nearest_rgb_with_gray8_soft_mask","groups":"isolated_pass_through_and_bounded_RGB_or_native_CMYK_knockout","display_blend_modes":blending::MODES.iter().filter(|mode| pdf::blend_name(**mode).is_some()).collect::<Vec<_>>(),"clips":"geometric_and_frame","strokes":"shared_generated_outlines","metadata":"selected_page_public_or_strip_packets_in_RDF_XML","output_profile":"explicit_RGB_ICCBased_page_and_isolated_groups;DefaultRGB_srgb;PDF2_BPC_OFF","unsupported":["nonstandard_blends","non_normal_blends_with_native_inks_or_nonworking_profiles","knockout_with_calibrated_native_inks_or_nonworking_RGB","effects","filters","dissolve","pixel_warps","layer_clipping","adjustments","dither","other_gradient_semantics","non_nearest_images","general_editable_reimport","embedding_original_page_program_bytes"],"publication":"create_only_after_complete_export"});
     capabilities["pdf"]["text_delivery"] = json!({
         "option":"pdf_options.text","default":"outlines","modes":["outlines","searchable","require_searchable"],
         "scope":"vector_pages","embedded":["static_truetype","static_cff","variable_truetype_as_static_subsets","cff2_as_static_truetype_subsets"],
@@ -1381,9 +1397,18 @@ fn capability_report() -> Value {
         "fallback":"searchable_outlines_unadmitted_text_items_and_counts_reasons;require_searchable_fails_before_publication",
         "receipt":"pdf.text_delivery","editable_source":"snapshot_and_pinned_fonts"
     });
+    capabilities["eps"] = json!({
+        "command":"eps.import","version":"EPSF-3.0","format":"ASCII",
+        "bounds":"header_BoundingBox_optional_contained_HiResBoundingBox","source_bytes":svg_import::MAX_BYTES,
+        "colors":["setgray","setrgbcolor"],"operators":["newpath","moveto","lineto","curveto","closepath","fill","eofill","rectfill","gsave","grestore","translate","scale","showpage"],
+        "placement":{"root":"placement.item_id","units":"points","operation":"transfer","clip":"declared_bounds"},
+        "unsupported":["procedures","external_resources","binary_sections","strokes","fonts","images","internal_clip_paths"]
+    });
     capabilities["pdf"]["editable_import"] = json!({
         "command":"pdf.import","selection":"one_page_by_zero_based_index",
         "colors":"device_gray_and_rgb_as_encoded_srgb","paint":"editable_line_and_cubic_fills",
+        "device_fill_color_in_path":{"operators":["g","rg","k"],"receipt":"page.device_fill_color_in_path"},
+        "as_placement":{"root":"placement.item_id","units":"points","clip":"rotated_crop_intersect_media","operation":"transfer"},
         "print_fills":{"spaces":["DeviceCMYK","Separation_with_DeviceCMYK_alternate"],"tint":"linear_paper_to_full_ink;Type_2_or_proven_linear_Type_4","max_calculator_bytes":limits::vector_native_pdf_read::MAX_TINT_FUNCTION_BYTES,"page":"opaque_normal_native_fills;no_RGB_groups_or_overprint","storage":"editable_named_swatches;source_spot_colorant_preserved","export":"pdf_options.color=native_inks","display_preview":"requires_explicit_color_conversion_or_preview"},
         "indexed_fills":{"base":["DeviceGray","DeviceRGB"],"entries":256,"lookup":["literal_string","hex_string","raw_stream","FlateDecode","ASCII85Decode","ASCII85Decode+FlateDecode"],"storage":"resolved_editable_fill"},
         "content_filters":["raw","FlateDecode","ASCII85Decode","ASCII85Decode+FlateDecode"],
@@ -2720,24 +2745,41 @@ pub fn execute_controlled(request: Request, context: &control::Control) -> Resul
             resource_profile,
             &context.scoped(&control)?,
         ),
+        Request::EpsImport {
+            id,
+            source_path,
+            color_policy,
+            resource_profile,
+            control,
+        } => eps_import::import(
+            id,
+            &source_path,
+            color_policy,
+            resource_profile,
+            &context.scoped(&control)?,
+        ),
         Request::PdfImport {
             id,
             source_path,
             page_index,
+            as_placement,
             font_bindings,
             font_root,
             color_policy,
             resource_profile,
             control,
-        } => pdf_import::import_with_fonts(
+        } => pdf_import::import_page(
             id,
             &source_path,
             page_index,
             color_policy,
             resource_profile,
-            pdf_import::FontOptions {
-                font_bindings,
-                font_root,
+            pdf_import::PageOptions {
+                fonts: pdf_import::FontOptions {
+                    font_bindings,
+                    font_root,
+                },
+                as_placement,
             },
             &context.scoped(&control)?,
         ),

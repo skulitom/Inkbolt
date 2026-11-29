@@ -22,6 +22,9 @@ intersection of the crop and media boxes sets the canvas, including fractional
 dimensions, page rotation in quarter turns and physical `UserUnit` scaling.
 One document unit is one point. Omit `page_index` to open page zero.
 
+Use `as_placement:true` to retain this viewport as one clipped frame when
+copying the artwork into another document. [Place a PDF page or EPS drawing](PAGE_PLACEMENT.md)
+
 The drawing subset includes line and cubic paths, rectangles, compound fills
 with either winding rule, graphics-state save and restore, transforms, clipping
 paths, and repeated Form XObjects with local resources and bounding boxes.
@@ -30,6 +33,13 @@ DeviceRGB use the requested encoded-sRGB interpretation. Painted contours
 remain editable. A path may have originated as a rectangle, an expanded stroke
 or lettering. Its PDF geometry cannot identify the original editing operation.
 The receipt records this loss and the source file remains available.
+
+Some PDF writers choose a fill color after starting the path. Source builds
+accept this ordering for device gray, RGB and CMYK fills (`g`, `rg` and `k`)
+and report it in `page.device_fill_color_in_path`. The color in effect at
+the fill operator paints the complete contour and stays active for subsequent
+fills until changed or restored. A pending clipping operator still requires
+an immediate path ending.
 
 Source builds also reopen standard RGB blend modes on fills, images and
 isolated transparency groups. For example, a path exported with Multiply
@@ -728,8 +738,10 @@ PDF parsing and rendering against original geometry/image oracles. Source
 snapshots remain unchanged. The basic page and extended vector typography
 criteria cover these declared contracts. Native spot output is covered by
 [INK_DELIVERY.md](INK_DELIVERY.md); combined trim/bleed/ink preparation is covered
-by [PREPRESS.md](PREPRESS.md). The extended page criterion still requires
-encapsulated-page placement. [Editable text recovery](DEVELOPMENT_STATUS.md#reopening-searchable-labels-for-editing)
+by [PREPRESS.md](PREPRESS.md). [Page placement](PAGE_PLACEMENT.md) and
+[editable text recovery](DEVELOPMENT_STATUS.md#reopening-searchable-labels-for-editing)
+describe the verified subsets. Broader print transparency and mixed-color
+reimport remain open.
 
 Public format reference: [ISO 32000-1 entry](https://committee.iso.org/standard/51502.html)
 and [PDF specification archive](https://pdfa.org/resource/pdf-specification-archive/).

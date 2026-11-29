@@ -262,7 +262,8 @@ fn description(command: &str) -> String {
         "vector.import" => {
             "Import supported native vector layers, closed RGB line/cubic paths and shared artboards from a local file. Requires an explicit encoded_srgb color interpretation. Returns editable objects and source hashes without writing files. Uses the editable data stream, never PDF preview artwork; unknown semantics and malformed framing fail explicitly. Native delivery and broader interoperability remain incomplete."
         }
-        "pdf.import" => "Open one PDF page as native filled paths, groups, images and supported editable text. Supply source_path, optional page_index and color_policy encoded_srgb. For PDF_FONT_NOT_BOUND, bind the reported embedded_sha256 to a licensed font.import descriptor using font_bindings and font_root. Returns page, item, image and font provenance.",
+        "pdf.import" => "Open a selected PDF page. Use as_placement:true for one transferable clipped frame. Supply source_path, optional page_index and color_policy encoded_srgb. For PDF_FONT_NOT_BOUND, bind embedded_sha256 to a licensed font.import descriptor using font_bindings and font_root. Returns editable artwork and source provenance.",
+        "eps.import" => "Open a local plain-text EPS 3.0 drawing of filled paths as one movable clipped frame. Supply source_path and color_policy encoded_srgb. Use placement.item_id with the transfer edit to place it in a document.",
         "capabilities" => {
             "Inspect implemented graphics features, command names, limits and explicit unsupported semantics before planning work."
         }

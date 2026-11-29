@@ -242,7 +242,9 @@ impl Execution {
         self.current = Some(p);
     }
     fn close(&mut self) {
-        self.path.push(PathCommand::Close {});
+        if !matches!(self.path.last(), Some(PathCommand::Close {})) {
+            self.path.push(PathCommand::Close {});
+        }
         self.current = self.start;
     }
     fn step(
@@ -448,7 +450,9 @@ impl Execution {
                 self.current = None;
                 self.start = None;
             }
-            _ if !self.path.is_empty() => {
+            // Some writers choose the device fill color after constructing
+            // the contour. It only affects paint, leaving the path intact.
+            _ if !self.path.is_empty() && !matches!(op, b"g" | b"rg" | b"k") => {
                 return Err(unsupported(&format!(
                     "Unsupported PDF operator {} within a path",
                     String::from_utf8_lossy(op)
@@ -487,6 +491,7 @@ impl Execution {
                 self.state.values = self.state.space.initial();
             }
             b"rg" | b"g" | b"k" | b"sc" | b"scn" => {
+                d.used_device_color_in_path |= !self.path.is_empty();
                 match op {
                     b"g" => self.state.space = color::FillSpace::Gray,
                     b"rg" => self.state.space = color::FillSpace::Rgb,

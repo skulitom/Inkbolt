@@ -50,6 +50,23 @@ class EditablePdfPage(unittest.TestCase):
     def rgba(self, doc, scale=1):
         return bytes.fromhex(self.invoke(dict(command='document.render', document=doc, scale=scale))['data'])
 
+    def test_device_fill_color_before_paint_and_after_path_construction(self):
+        for color in (b'.75 g', b'.125 .5 1 rg', b'0 .25 .5 1 k'):
+            with self.subTest(color=color):
+                early = self.read(pdf(page_objects(color + b' 0 0 m 12 0 l 12 8 l h f 12 0 3 4 re f')))
+                late = self.read(pdf(page_objects(b'0 0 m 12 0 l ' + color + b' 12 8 l h f 12 0 3 4 re f')))
+                self.assertNotIn('device_fill_color_in_path', early['page'])
+                self.assertTrue(late['page']['device_fill_color_in_path'])
+                self.assertEqual(early['document'], late['document'])
+                self.assertEqual(early['color_policy'], late['color_policy'])
+        writer = self.read(pdf(page_objects(b'1 2 3 4 re h h .5 g f')))
+        usual = self.read(pdf(page_objects(b'.5 g 1 2 3 4 re f')))
+        self.assertEqual(writer['document'], usual['document'])
+        for suffix in (b'1 0 rg f', b'2 g f', b'W 1 0 0 rg n', b'q f Q', b'1 0 0 1 1 0 cm f'):
+            with self.subTest(suffix=suffix):
+                result = self.read(pdf(page_objects(b'1 1 4 4 re ' + suffix)), 1)
+                self.assertEqual(result['details']['object'], 4)
+
     def test_catalog_producer_is_source_metadata(self):
         objects = page_objects(b'1 0 0 rg 2 3 8 5 re f')
         catalog = objects[1][:-2]
@@ -367,6 +384,9 @@ class EditablePdfPage(unittest.TestCase):
             for y in range(5):
                 self.assertEqual(pixels[4*5*y+3:4*5*(y+1):4], bytes([255]*4+[128]))
             self.assertEqual(self.rgba(doc,2)[3::4], bytes([255])*(9*10))
+            placed = self.read(pdf(objects), as_placement=True)['document']
+            self.assertEqual(self.rgba(placed), pixels)
+            self.assertEqual(self.rgba(placed,2), self.rgba(doc,2))
 
     def test_reused_form_resolves_each_invocations_color_and_resources(self):
         objects = page_objects(b'q /A Do Q 1 0 0 1 12 0 cm /B Do',

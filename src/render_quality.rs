@@ -231,6 +231,25 @@ impl Plan {
         copy.selection = None;
         copy.channels.clear();
         [copy.width, copy.height] = self.evaluation;
+        // A sole frame coincident with the output viewport has one visible edge.
+        // The output sampler applies its precise area coverage. Keep the frame
+        // clip on the surrounding pixel grid so that coverage is applied once.
+        if self.canvas.is_some() && self.options.crop_to_canvas && copy.background.is_none() {
+            let mut roots = copy.items.iter_mut().filter(|item| item.parent.is_none());
+            if let Some(item) = roots.next()
+                && roots.next().is_none()
+                && item.transform == [1., 0., 0., 1., p, p]
+                && item.effects.is_empty()
+                && item.filters.is_empty()
+                && item.pixel_warp.is_none()
+                && let Content::Frame { frame } = &mut item.content
+                && frame.scope == crate::boards::Scope::Subtree
+                && frame.logical_size == Some(self.logical_size)
+                && frame.background.is_none()
+            {
+                frame.logical_size = None;
+            }
+        }
         crate::validate(&copy)?;
         Ok(Cow::Owned(copy))
     }

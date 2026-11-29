@@ -29,7 +29,7 @@ policy nor CI environment variables enable public mode. WSL development keeps
 the private guard on both sides. A public pass is not private publication
 clearance or a provenance determination.
 
-The private guard admits the standard JPEG APP14 signature in two reviewed
-first-line declarations, one in the JPEG parser and one in the synthetic
-fixture. Both candidate and staged checks bind the exact path and declaration.
-All other private patterns still apply to those lines.
+The private guard admits two standard format signatures. The JPEG APP14
+identifier and the EPS 3.0 header may each occur in their own parser and
+synthetic fixture. Candidate and staged checks bind each exception to its
+exact path and first-line declaration. All other private patterns still apply.
