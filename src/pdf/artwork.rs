@@ -63,8 +63,14 @@ pub(super) fn prepare(
             .map(|id| scene::index(document, id))
             .transpose()?;
         let knockout_child = parent.is_some_and(|i| document.items[i].content.is_knockout());
-        let field =
-            opacity::artwork_field(writer, stream, mask.mode, 0.0, form_region, mask.pdf_form)?;
+        let field = opacity::artwork_field(
+            writer,
+            stream,
+            mask.mode,
+            mask.backdrop_gray(),
+            form_region,
+            mask.pdf_form,
+        )?;
         let mask_states = field.states(
             writer,
             if knockout_child || unweighted {

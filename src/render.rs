@@ -1759,6 +1759,7 @@ impl ArtworkMaskPlan {
             if let Some(control) = control {
                 control.check()?;
             }
+            let backdrop = mask.backdrop_gray();
             let mut coverage: Vec<f64> = if !mask.clip_region {
                 rgba.as_chunks::<4>()
                     .0
@@ -1781,10 +1782,12 @@ impl ArtworkMaskPlan {
                     .0
                     .iter()
                     .zip(region.data())
-                    .map(|(p, &c)| mask.scalar(p) * c as f64 / 255.0)
+                    .map(|(p, &c)| {
+                        (mask.scalar(p) * f64::from(c) + backdrop * f64::from(255 - c)) / 255.0
+                    })
                     .collect()
             } else {
-                vec![0.0; count as usize]
+                vec![backdrop; count as usize]
             };
             if let Some(form) = mask.pdf_form {
                 for sample in &mut coverage {

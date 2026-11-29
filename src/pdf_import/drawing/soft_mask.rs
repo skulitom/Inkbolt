@@ -46,6 +46,7 @@ impl Drawing<'_> {
         let pdf = self.pdf;
         let identity = PdfForm {
             scale: 1.,
+            backdrop_gray: None,
             survival_opacity: None,
         };
         let Some(v) = value else { return Ok(identity) };
@@ -137,14 +138,21 @@ impl Drawing<'_> {
             v if v.named(b"Luminosity") => Mode::Luminance,
             _ => return Err(unsupported("Unknown PDF soft-mask subtype")),
         };
-        if let Some(v) = d.get(b"BC".as_slice())
-            && (mode != Mode::Luminance || numbers::<1>(pdf, v)? != [0.])
-        {
-            return Err(unsupported(
-                "Only black DeviceGray soft-mask backdrops are supported",
-            ));
+        let mut transfer = self.mask_transfer(d.get(b"TR".as_slice()))?;
+        if let Some(v) = d.get(b"BC".as_slice()) {
+            if mode != Mode::Luminance {
+                return Err(unsupported(
+                    "Explicit PDF soft-mask backdrops require DeviceGray luminosity",
+                ));
+            }
+            let [gray] = numbers::<1>(pdf, v)?;
+            if !(0. ..=1.).contains(&gray) {
+                return Err(invalid(
+                    "PDF DeviceGray mask backdrop must be in the unit range",
+                ));
+            }
+            transfer.backdrop_gray = (gray != 0.).then_some(gray);
         }
-        let transfer = self.mask_transfer(d.get(b"TR".as_slice()))?;
         let id = reference(field(d, b"G")?)?;
         let form = pdf.stream_dict(id)?;
         allowed(
@@ -285,6 +293,7 @@ fn survival_curve(bytes: &[u8]) -> Result<PdfForm, Error> {
     };
     Ok(PdfForm {
         scale,
+        backdrop_gray: None,
         survival_opacity: Some(unit(p)?),
     })
 }

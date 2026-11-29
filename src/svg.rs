@@ -678,6 +678,13 @@ pub fn export_controlled(
         };
         let mut weight = 1.;
         if let Some(form) = mask.pdf_form {
+            if mask.backdrop_gray() != 0. {
+                return Err(Error::new(
+                    "UNSUPPORTED",
+                    "SVG delivery cannot retain the nonblack exterior of this PDF luminosity mask",
+                )
+                .at_item(&document.items[i].id));
+            }
             if form.survival_opacity.is_some() {
                 return Err(Error::new(
                     "UNSUPPORTED",

@@ -25,6 +25,9 @@ pub(crate) fn encoded_luminance(r: f64, g: f64, b: f64) -> f64 {
 #[serde(deny_unknown_fields)]
 pub struct PdfForm {
     pub scale: f64,
+    /// Opaque DeviceGray backdrop of a luminosity form, including its exterior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop_gray: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub survival_opacity: Option<f64>,
 }
@@ -60,6 +63,9 @@ pub struct Mask {
     pub enabled: bool,
 }
 impl Mask {
+    pub(crate) fn backdrop_gray(&self) -> f64 {
+        self.pdf_form.and_then(|f| f.backdrop_gray).unwrap_or(0.)
+    }
     pub fn world_transform(&self, owner: Matrix) -> Matrix {
         if self.linked {
             geometry::multiply(owner, self.transform)
@@ -82,6 +88,7 @@ impl Mask {
             // Linear combination commutes with premultiplication. Encoded sRGB.
             Mode::Luminance => {
                 encoded_luminance(premultiplied[0], premultiplied[1], premultiplied[2])
+                    + (1. - premultiplied[3]) * self.backdrop_gray()
             }
         }
         .clamp(0.0, 1.0)
@@ -133,6 +140,14 @@ pub(crate) fn validate(document: &Document) -> Result<(), Error> {
             }
         }
         if let Some(mask) = &item.artwork_mask {
+            if let Some(gray) = mask.pdf_form.and_then(|f| f.backdrop_gray)
+                && (mask.mode != Mode::Luminance || !(0. ..=1.).contains(&gray))
+            {
+                return Err(invalid(
+                    "A PDF mask backdrop requires a luminosity mask and a unit gray value",
+                )
+                .at_item(&item.id));
+            }
             if let Some(form) = mask.pdf_form
                 && (!(0. ..=1.).contains(&form.scale)
                     || form

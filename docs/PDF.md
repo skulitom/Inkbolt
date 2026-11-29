@@ -42,12 +42,12 @@ form inherits the mask for each painted path. A transparency group receives
 one mask on its combined artwork.
 
 Alpha masks retain the path geometry and opacity. Luminosity masks support
-DeviceGray fills on a black backdrop. Both support clipping and nested vector
+DeviceGray fills on any unit gray backdrop. Both support clipping and nested vector
 forms. PDF delivery retains the mask form's bounds and its coverage transfer.
 Admitted transfers include identity, a proportional ramp and the one-input
 uniform-opacity backdrop survival curve used in print output. The snapshot
 exposes its parameters in `artwork_mask.pdf_form`. A nonlinear curve requires
-PDF or raster delivery. Nested soft masks, image or text mask sources and
+PDF or raster delivery. A nonblack backdrop also requires PDF or raster delivery. Nested soft masks, image or text mask sources and
 other calculator functions return a located refusal.
 
 Some PDF writers choose a fill color after starting the path. Source builds
@@ -473,6 +473,16 @@ MuPDF and Poppler matched all 510 RGB and separation comparisons. Ghostscript
 matched all 519 RGB and plate comparisons at 72, 144 and 288 dpi.
 The six remaining proofs return a located refusal. Four first require a white
 luminosity backdrop and two select an unsupported color space in a mask source.
+
+Source builds also retain a luminosity mask's gray backdrop in
+`artwork_mask.pdf_form.backdrop_gray`. Transparent portions of the form and
+its exterior show the backdrop, before the transfer function is applied.
+Six controls used three backdrop values, two fill opacities and a proportional
+transfer. At 72, 144 and 288 dpi, MuPDF matched every pixel of the original
+and delivered pages. Poppler matched all sampled masked interiors and
+exteriors, with full-page channel differences of up to 33. Windows and Linux
+emitted identical snapshots, PDF bytes and RGBA previews. Four archived
+proofs with white backdrops now reach a nested soft mask.
 
 Six smaller display-PDF controls distinguish ordinary forms from transparency
 groups. With two overlapping paths under a proportional mask, MuPDF rendered

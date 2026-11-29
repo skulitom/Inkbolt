@@ -110,7 +110,7 @@ class EditablePdfPage(unittest.TestCase):
         controls = [
             masked_page(b'Luminosity', b'1 0 0 rg'),
             masked_page(transfer=b'/TR << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>'),
-            masked_page(b'Luminosity', b'.5 g', b'/BC [.25]'),
+            masked_page(b'Alpha', b'.5 g', b'/BC [.25]'),
         ]
         nested = masked_page()
         nested[5] = stream(b'/Cycle Do', b'/Subtype /Form /BBox [0 0 10 10] '
@@ -125,6 +125,38 @@ class EditablePdfPage(unittest.TestCase):
                 self.assertIn(result['code'], ('RESOURCE_LIMIT', 'UNSUPPORTED'))
                 self.assertIn(result['details']['object'], (4, 5))
                 self.assertNotIn('document', result)
+
+    def test_luminosity_backdrop_inside_outside_and_after_transfer(self):
+        ramp = b'/TR << /FunctionType 2 /Domain [0 1] /C1 [.5] /N 1 >>'
+        for backdrop in (.25, 1):
+            with self.subTest(backdrop=backdrop):
+                src = pdf(masked_page(b'Luminosity', b'0 g', b'/BC [%g] ' % backdrop + ramp))
+                doc = self.read(src, as_placement=True)['document']
+                group, = [i for i in doc['items'] if i.get('artwork_mask') and i['content']['type'] == 'group']
+                mask = group['artwork_mask']
+                self.assertEqual(mask['pdf_form'], dict(scale=.5, backdrop_gray=backdrop))
+                # A half-opaque black fill hides half the gray backdrop. The
+                # transfer halves the result both inside and outside the form.
+                rgba = self.rgba(doc)
+                def alpha(x):
+                    return rgba[(34*48+x)*4+3]
+                self.assertEqual(alpha(13), int(backdrop*.25*255+.5))
+                self.assertEqual(alpha(20), int(backdrop*.5*255+.5))
+                result = self.invoke(dict(command='document.export', format='pdf', document=doc))
+                delivered = base64.b64decode(result['data'])
+                self.assertIn(b'/BC [%g]' % backdrop, delivered)
+                reopened = self.read(delivered)['document']
+                self.assertEqual(self.rgba(reopened), rgba)
+                svg = self.invoke(dict(command='document.export', format='svg', document=doc), 1)
+                self.assertEqual(svg['code'], 'UNSUPPORTED')
+                mask['region'][2] = 0
+                self.assertEqual(self.rgba(doc)[(34*48+13)*4+3], alpha(20))
+
+        for value in (b'[-.1]', b'[2]', b'[0 1]'):
+            malformed = pdf(masked_page(b'Luminosity', b'0 g', b'/BC '+value))
+            err = self.read(malformed, 1)
+            self.assertEqual(err['details']['object'], 4)
+            self.assertNotIn('document', err)
 
     def test_backdrop_survival_transfer_including_exterior_and_opaque_endpoint(self):
         expression = b'{dup 1 ge {pop 0} {dup 1 exch sub exch .5 mul 1 exch sub div} ifelse .75 mul}'
