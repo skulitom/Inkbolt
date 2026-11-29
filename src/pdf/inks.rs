@@ -170,7 +170,7 @@ pub(super) fn paint(
         Process::Device {
             pdf_black_point, ..
         } => {
-            writer.profiled_process_paints += usize::from(p.spot_id.is_none());
+            writer.profiled_paints += 1;
             writer.reader_black_point |= pdf_black_point != PdfBlackPoint::Off;
             writer.explicit_black_point |= pdf_black_point != PdfBlackPoint::Inherited;
             match pdf_black_point {

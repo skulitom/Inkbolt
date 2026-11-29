@@ -315,7 +315,7 @@ Each profile channel must cover 0 to 1. The optional alternate must be the
 corresponding device space. Ungrouped import accepts opaque normal fills,
 including ordinary RGB artwork alongside calibrated paths, and retains
 clipping. Grouped native pages can also retain fill and group opacity.
-Profiled images, spot alternates using an ICC profile, profiled process
+Profiled images, profiled process
 overprint and explicit black-point compensation `ON` remain unsupported.
 Ungrouped export requires an unmarked page without a document output profile.
 
@@ -351,6 +351,44 @@ PDF from each agent's delivered snapshot. These four attempts record two
 completed workflows. The scripted acceptance and agent trial report SHA-256
 values are `34a49cfe7212724247866723baba9becbe0b0e0b2f91d48c3ac3c5d3151c20aa`
 and `2250fc9fa5edcf7bcc1f7bfe86d0c45d9828690240ea1e69f88f70651dee34ae`.
+
+### Editing a spot tint with a profiled alternate
+
+A spot ink can carry an embedded Gray, RGB or CMYK profile for devices that
+display its alternate color. Opening the PDF keeps the plate name in the
+swatch's `pdf_colorant` and its full-strength components and ICC bytes in
+`definition.alternate`. The path or text fill carries the `tint`. To change
+one path from 37.5% to 75%, copy its named fill, set `tint` to `0.75`, and
+apply the `fill` operation to that path. Reuse `page.pdf_options` from the
+import receipt to deliver the print PDF.
+
+The first painted rendering intent and black-point setting become the swatch
+defaults. When another object uses different settings for the same plate,
+its fill carries `profile_policy`. Copying that field when editing the tint
+keeps the object's conversion settings. Changing the full-strength alternate
+with a `swatch` edit updates every use of the plate.
+
+The supported tint function interpolates from paper to the full-strength
+components. Paper has value 1 in Gray and RGB and 0 in all four CMYK channels.
+Type 2 functions use exponent 1. CMYK alternates also admit the same bounded
+linear type 4 expressions as device CMYK spots. Conflicting alternate colors
+for one plate, nonlinear ramps and components outside the unit range receive
+a located refusal.
+
+Six original sample PDFs cover all three profile channel counts, with and
+without a page blending group. Windows and Linux produced identical PDFs
+before and after a tint edit, both as standalone pages and as clipped frames.
+Nine additional sheets tested two named inks, overprint and knockout.
+At 72, 144 and 288 dpi, all 1,044 individual plate comparisons in MuPDF and
+Ghostscript and all 198 composite comparisons in MuPDF and Poppler matched the
+source or independently drawn expectation exactly. Changing the sample tint
+changed the intended spot plate and preserved the four process plates.
+
+Three further sheets placed the same frame twice over a second ink. Each
+was exported before and after changing only the second frame's tint. All
+216 plate and 36 composite comparisons matched the independently drawn
+sheets at the same resolutions. For the edit request, see
+[reusing a destination plate](TRANSFER.md#resources-and-document-context).
 
 ### Opening writer-generated drawing and image pages
 

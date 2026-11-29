@@ -76,7 +76,7 @@ pub enum Process {
     },
 }
 impl Process {
-    fn validate(&self) -> Result<(), Error> {
+    pub(crate) fn validate(&self) -> Result<(), Error> {
         let valid = match self {
             Self::Device {
                 encoding,
@@ -188,6 +188,34 @@ pub struct Reference {
     pub opacity: f64,
     #[serde(default, skip_serializing_if = "Overprint::is_knockout")]
     pub overprint: Overprint,
+    /// Override the managed color declaration for this paint without creating another plate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_policy: Option<ProfilePolicy>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProfilePolicy {
+    pub intent: crate::profiles::Intent,
+    pub pdf_black_point: PdfBlackPoint,
+}
+
+impl ProfilePolicy {
+    fn apply(self, color: &mut Process) -> Result<(), Error> {
+        let Process::Device {
+            intent,
+            pdf_black_point,
+            ..
+        } = color
+        else {
+            return Err(invalid(
+                "A per-paint profile policy requires a managed color declaration",
+            ));
+        };
+        *intent = self.intent;
+        *pdf_black_point = self.pdf_black_point;
+        Ok(())
+    }
 }
 /// Controls which existing ink components a named paint replaces in native delivery.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -225,10 +253,13 @@ pub(crate) fn native(
 ) -> Result<NativePaint, Error> {
     reference.validate()?;
     let resolved = resolve(table, &reference.swatch)?;
-    let color = match &table[&resolved.base_id].definition {
+    let mut color = match &table[&resolved.base_id].definition {
         Definition::Process { color } | Definition::Spot { alternate: color } => color.clone(),
         Definition::Tint { .. } => unreachable!(),
     };
+    if let Some(policy) = reference.profile_policy {
+        policy.apply(&mut color)?;
+    }
     Ok(NativePaint {
         base_id: resolved.base_id,
         spot_id: resolved.spot_id,
@@ -322,8 +353,9 @@ fn resolved_paint(
     } = color
     {
         let values = device::tinted(encoding, components, t);
+        let intent = reference.profile_policy.map_or(*intent, |p| p.intent);
         let sample =
-            crate::profiles::device::Connection::new(encoding, &device::display(), *intent)?
+            crate::profiles::device::Connection::new(encoding, &device::display(), intent)?
                 .sample(&values)?;
         return Ok(Precise {
             rgba: [
@@ -501,6 +533,7 @@ pub fn validate(d: &Document) -> Result<(), Error> {
             ));
         }
     }
+    let mut checked_policies: BTreeMap<String, Vec<ProfilePolicy>> = BTreeMap::new();
     let mut check = |p: &mut Paint| {
         if let Paint::Named(reference) = p {
             reference.validate()?;
@@ -511,6 +544,15 @@ pub fn validate(d: &Document) -> Result<(), Error> {
                     "SWATCH_NOT_FOUND",
                     format!("Swatch {} does not exist", reference.swatch),
                 ));
+            }
+            if let Some(policy) = reference.profile_policy {
+                let checked = checked_policies
+                    .entry(reference.swatch.clone())
+                    .or_default();
+                if !checked.contains(&policy) {
+                    native(&d.swatches, reference)?.color.validate()?;
+                    checked.push(policy);
+                }
             }
         }
         Ok(())
@@ -677,6 +719,7 @@ pub fn inspect(d: &Document) -> Result<Value, Error> {
                 tint: 1.0,
                 opacity: 1.0,
                 overprint: Overprint::Knockout,
+                profile_policy: None,
             },
         )
         .ok()
@@ -873,7 +916,13 @@ pub(crate) fn ink_diagnostics(d: &Document) -> Result<Value, Error> {
                     Process::Lab { .. } => "lab",
                 };
                 if let Some(id) = &p.spot_id {
-                    spots.insert(id.clone(), json!({"id":id,"name":d.swatches[id].name,"pdf_name":d.swatches[id].pdf_name(id),"alternate":p.color}));
+                    spots.entry(id.clone()).or_insert_with(|| {
+                        let swatch = &d.swatches[id];
+                        let Definition::Spot { alternate } = &swatch.definition else {
+                            unreachable!("resolved spot identifies its base declaration")
+                        };
+                        json!({"id":id,"name":swatch.name,"pdf_name":swatch.pdf_name(id),"alternate":alternate})
+                    });
                 } else {
                     process_spaces.insert(space);
                 }

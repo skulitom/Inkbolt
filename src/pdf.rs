@@ -129,7 +129,7 @@ struct Writer {
     page_uses_blends: bool,
     non_normal_modes: BTreeSet<&'static str>,
     device_profiles: BTreeMap<String, usize>,
-    profiled_process_paints: usize,
+    profiled_paints: usize,
     blend_space: Option<String>,
     default_rgb: Option<usize>,
     explicit_black_point: bool,
@@ -1083,7 +1083,7 @@ fn items(
             None
         };
         stream.ink_entry = item_entry.map(ink_backdrop::Entry::new);
-        let profiled_paints_before = writer.profiled_process_paints;
+        let profiled_paints_before = writer.profiled_paints;
         item_clip(writer, &mut stream, item, world)?;
         item_paint(writer, &mut stream, document, item, world, resources)
             .map_err(|e| e.at_item(&item.id))?;
@@ -1163,10 +1163,9 @@ fn items(
         let opaque_profile_frame = parent.is_none()
             && matches!(item.content, Content::Frame { .. })
             && writer.native_inks
-            && writer.profiled_process_paints > profiled_paints_before
+            && writer.profiled_paints > profiled_paints_before
             && writer.blend_space.is_none()
             && writer.form_depths.is_none()
-            && !writer.page_has_spot_paint
             && !writer.page_requires_backdrop;
         let plain_container = (writer.ungrouped_page && !isolated || opaque_profile_frame)
             && knockout_group.is_none()

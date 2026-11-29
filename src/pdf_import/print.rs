@@ -27,13 +27,15 @@ fn cmyk(components: [f64; 4]) -> Process {
     }
 }
 
+pub(super) fn spot_id(plate: &str) -> String {
+    format!("pdf-spot-{}", crate::assets::sha256(plate.as_bytes()))
+}
+
 pub(super) fn separation(
-    pdf: &Container,
+    drawing: &mut drawing::Drawing,
     parts: &[Value],
-    swatches: &mut Swatches,
-    remaining: &mut usize,
-    control: &Control,
-) -> Result<String, Error> {
+) -> Result<color::FillSpace, Error> {
+    let pdf = drawing.pdf;
     let [_, name, base, function] = parts else {
         return Err(invalid("Expected four PDF Separation entries"));
     };
@@ -42,13 +44,40 @@ pub(super) fn separation(
     };
     let plate = std::str::from_utf8(name)
         .map_err(|_| unsupported("PDF plate name requires printable UTF-8"))?;
-    if !pdf.resolve(base)?.named(b"DeviceCMYK") || !crate::swatches::valid_pdf_colorant(plate) {
-        return Err(unsupported("Expected a named spot with a CMYK alternate"));
+    if !crate::swatches::valid_pdf_colorant(plate) {
+        return Err(unsupported(
+            "Expected a printable nonreserved PDF plate name",
+        ));
     }
-    let id = format!("pdf-spot-{}", crate::assets::sha256(name));
-    let components = tint_ramp(pdf, function, remaining, control)?;
+    let base = pdf.resolve(base)?;
+    let remaining = &mut drawing.remaining_bytes;
+    let control = drawing.control;
+    if let Value::Array(parts) = base
+        && let Some(family) = parts.first()
+        && pdf.resolve(family)?.named(b"ICCBased")
+    {
+        use crate::profiles::device::Space;
+        let profile = drawing.profiles.read(pdf, parts, remaining, control)?;
+        let components = match profile.space {
+            Space::Gray => tint_ramp(pdf, function, [1.], remaining, control)?.to_vec(),
+            Space::Rgb => tint_ramp(pdf, function, [1.; 3], remaining, control)?.to_vec(),
+            Space::Cmyk => tint_ramp(pdf, function, [0.; 4], remaining, control)?.to_vec(),
+            Space::Lab => return Err(unsupported("Unsupported PDF ICCBased spot alternate space")),
+        };
+        return drawing
+            .profiles
+            .spot(plate, &profile, components, &mut drawing.swatches)
+            .map(color::FillSpace::ProfiledSpot);
+    }
+    if !base.named(b"DeviceCMYK") {
+        return Err(unsupported(
+            "Expected a named spot with a DeviceCMYK or supported ICCBased alternate",
+        ));
+    }
+    let id = spot_id(plate);
+    let components = tint_ramp(pdf, function, [0.; 4], remaining, control)?;
     declare(
-        swatches,
+        &mut drawing.swatches,
         &id,
         Swatch {
             name: plate.into(),
@@ -58,15 +87,16 @@ pub(super) fn separation(
             },
         },
     )?;
-    Ok(id)
+    Ok(color::FillSpace::Spot(id))
 }
 
-fn tint_ramp(
+fn tint_ramp<const N: usize>(
     pdf: &Container,
     function: &Value,
+    paper: [f64; N],
     remaining: &mut usize,
     control: &Control,
-) -> Result<[f64; 4], Error> {
+) -> Result<[f64; N], Error> {
     let stream = match function {
         Value::Ref(id) => pdf.stream_dict(*id).ok().map(|d| (*id, d)),
         _ => None,
@@ -78,14 +108,21 @@ fn tint_ramp(
     if numbers::<2>(pdf, field(d, b"Domain")?)? != [0., 1.] {
         return Err(unsupported("PDF spot tint domain must cover zero to one"));
     }
-    let range = d
-        .get(b"Range".as_slice())
-        .map(|v| numbers::<8>(pdf, v))
-        .transpose()?;
-    if range.is_some_and(|v| v != [0., 1., 0., 1., 0., 1., 0., 1.]) {
-        return Err(unsupported(
-            "PDF spot tint requires four unit output ranges",
-        ));
+    let range = d.get(b"Range".as_slice());
+    if let Some(range) = range {
+        let Value::Array(values) = pdf.resolve(range)? else {
+            return Err(invalid("Expected a PDF spot tint range array"));
+        };
+        if values.len() != 2 * N {
+            return Err(unsupported(
+                "PDF spot tint range must match its alternate channels",
+            ));
+        }
+        for (i, v) in values.iter().enumerate() {
+            if number(pdf.resolve(v)?)? != (i % 2) as f64 {
+                return Err(unsupported("PDF spot tint requires unit output ranges"));
+            }
+        }
     }
     match (pdf.resolve(field(d, b"FunctionType")?)?.integer()?, stream) {
         (2, None) => {
@@ -93,9 +130,17 @@ fn tint_ramp(
                 d,
                 &[b"FunctionType", b"Domain", b"Range", b"N", b"C0", b"C1"],
             )?;
-            let end = numbers::<4>(pdf, field(d, b"C1")?)?;
+            // The optional type 2 endpoints default to single-element arrays.
+            let endpoint = |key: &[u8], default: f64| match d.get(key) {
+                Some(v) => numbers::<N>(pdf, v),
+                None if N == 1 => Ok([default; N]),
+                None => Err(invalid(
+                    "Multichannel PDF tint functions require both endpoints",
+                )),
+            };
+            let end = endpoint(b"C1", 1.)?;
             if number(pdf.resolve(field(d, b"N")?)?)? != 1.
-                || numbers::<4>(pdf, field(d, b"C0")?)? != [0.; 4]
+                || endpoint(b"C0", 0.)? != paper
                 || !end.iter().all(|v| (0. ..=1.).contains(v))
             {
                 return Err(unsupported(
@@ -104,7 +149,7 @@ fn tint_ramp(
             }
             Ok(end)
         }
-        (4, Some((id, _))) if range.is_some() => {
+        (4, Some((id, _))) if range.is_some() && paper.as_slice() == [0.; 4] => {
             allowed(
                 d,
                 &[
@@ -119,7 +164,10 @@ fn tint_ramp(
             let bytes =
                 filters::stream(pdf, id, bounds::MAX_TINT_FUNCTION_BYTES, remaining, control)?;
             *remaining -= bytes.len();
-            linear_calculator(&bytes)
+            linear_calculator(&bytes)?
+                .as_slice()
+                .try_into()
+                .map_err(|_| invalid("PDF calculator tint channel mismatch"))
         }
         _ => Err(unsupported("Unsupported PDF spot tint function")),
     }

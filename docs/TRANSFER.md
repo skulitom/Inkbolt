@@ -34,6 +34,16 @@ Source locks do not prevent a read-only copy and are retained in the result. A l
 
 ## Resources and document context
 
+For a sheet with repeated copies of a PDF page, set `reuse_spot_plates: true`
+inside `transfer` on the second and subsequent copies. Inkbolt shares a spot
+when both swatches declare the same `pdf_colorant` and their full-strength
+alternate definitions match, including the profile and conversion settings.
+The destination keeps its plate label. Each placement keeps its own path
+tints and tint swatches. The receipt's `swatch_ids` identifies the shared
+destination swatch. Editing that swatch's alternate updates every placement
+that prints on the plate. A conflicting alternate fails the batch. The
+default transfer continues to require independent resource definitions.
+
 Only image/font descriptors used by the copied content are imported, including text style ranges and nested component replacement content. Unused source dictionaries and inactive source dataset references are not imported. Original image identities, crops, font faces, provenance and license identities persist. Embedded image bytes stay embedded; stored bytes remain in their content-addressed external stores. This edit performs no file copying or publication.
 
 By default `verify_resources:false` has the same structural contract as ordinary snapshot edits. To verify imported external bytes before accepting the transfer, set it to true and supply the destination edit's `asset_root` and `font_root` (or the session's stored bindings). Missing, corrupt or differently bound bytes fail with the new destination resource ID. The caller must use stores containing the required immutable blobs; existing import commands can prepare stores from explicitly provided original files. Render/export always performs its normal resource checks. No system-font fallback, path guessing or network access occurs.

@@ -1,7 +1,7 @@
 use super::*;
 use crate::geometry::{map, multiply};
 use crate::model::{BlendMode, Clip, Content, FillRule, Geometry, Item, Matrix, identity};
-use crate::swatches::PdfBlackPoint;
+use crate::swatches::{PdfBlackPoint, ProfilePolicy};
 
 pub(super) struct Drawing<'a> {
     pub pdf: &'a Container<'a>,
@@ -52,14 +52,22 @@ pub(super) struct State {
     clip_bounds: [f64; 4],
 }
 impl State {
+    pub fn profile_policy(&self) -> ProfilePolicy {
+        ProfilePolicy {
+            intent: self.intent,
+            pdf_black_point: self.black_point,
+        }
+    }
     pub fn fill_paint(
         &self,
         swatches: &mut print::Swatches,
         profiles: &mut icc::Profiles,
     ) -> Result<crate::paint::Paint, Error> {
-        if !matches!(self.space, color::FillSpace::Profile(_))
-            && (self.intent != crate::profiles::Intent::RelativeColorimetric
-                || self.black_point != PdfBlackPoint::Inherited)
+        if !matches!(
+            self.space,
+            color::FillSpace::Profile(_) | color::FillSpace::ProfiledSpot(_)
+        ) && (self.intent != crate::profiles::Intent::RelativeColorimetric
+            || self.black_point != PdfBlackPoint::Inherited)
         {
             return Err(unsupported(
                 "Explicit PDF black-point policy and nondefault rendering intent require a profiled fill",
@@ -75,8 +83,7 @@ impl State {
             self.alpha,
             swatches,
             profiles,
-            self.intent,
-            self.black_point,
+            self.profile_policy(),
         )?;
         if self.fill_overprint {
             let crate::paint::Paint::Named(reference) = &mut paint else {
@@ -264,6 +271,8 @@ impl<'a> Drawing<'a> {
                 self.swatches[&reference.swatch].definition,
                 crate::swatches::Definition::Process {
                     color: crate::swatches::Process::Device { .. }
+                } | crate::swatches::Definition::Spot {
+                    alternate: crate::swatches::Process::Device { .. }
                 }
             );
             opacity == 1. && (reference.opacity == 1. || self.cmyk_page_group)
@@ -271,7 +280,16 @@ impl<'a> Drawing<'a> {
             matches!(&content, Content::Group { .. }) && (opacity == 1. || self.cmyk_page_group)
         };
         let opaque_fill = match fill {
-            Some(crate::paint::Paint::Named(r)) => r.opacity == 1. && r.overprint.is_knockout(),
+            Some(crate::paint::Paint::Named(r)) => {
+                r.opacity == 1.
+                    && (r.overprint.is_knockout()
+                        || matches!(
+                            self.swatches[&r.swatch].definition,
+                            crate::swatches::Definition::Spot {
+                                alternate: crate::swatches::Process::Device { .. }
+                            }
+                        ))
+            }
             Some(crate::paint::Paint::Solid(rgba)) => rgba[3] == 255,
             Some(crate::paint::Paint::Precise(color)) => color.rgba[3] == 1.,
             _ => matches!(&content, Content::Group { .. }),

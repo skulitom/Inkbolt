@@ -37,7 +37,13 @@ operations = [
 ]
 ```
 
-For another copy, transfer the same root with a new prefix. To preserve the
+For another copy, transfer the same root with a new prefix. On source builds
+after v0.86.0, a page with a named printing plate can share that plate across
+copies. Set `reuse_spot_plates` to `true` inside the transfer and edit each
+copy's tint on its own path. The [transfer guide](TRANSFER.md#resources-and-document-context)
+describes how the destination matches plates.
+
+To preserve the
 physical size at a different destination resolution, use
 `destination_ppi / 72` for both diagonal scale factors. A later move needs
 only the copied root ID and its new transform. The saved revision contains

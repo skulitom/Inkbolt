@@ -8,6 +8,7 @@ pub(super) enum FillSpace {
     Rgb,
     Cmyk,
     Spot(String),
+    ProfiledSpot(String),
     Profile(Rc<icc::ProfileSpace>),
     Indexed(Rc<[[u8; 3]]>),
 }
@@ -51,13 +52,7 @@ impl FillSpace {
                     .map(Self::Profile);
             }
             if family.named(b"Separation") {
-                return Ok(Self::Spot(print::separation(
-                    pdf,
-                    parts,
-                    &mut drawing.swatches,
-                    remaining,
-                    control,
-                )?));
+                return print::separation(drawing, parts);
             }
         }
         Ok(Self::Indexed(palette(pdf, value, remaining, control)?))
@@ -65,7 +60,7 @@ impl FillSpace {
 
     pub fn initial(&self) -> [f64; 4] {
         match self {
-            Self::Spot(_) => [1., 0., 0., 0.],
+            Self::Spot(_) | Self::ProfiledSpot(_) => [1., 0., 0., 0.],
             Self::Cmyk => [0., 0., 0., 1.],
             _ => [0.; 4],
         }
@@ -86,32 +81,41 @@ impl FillSpace {
         alpha: f64,
         swatches: &mut print::Swatches,
         profiles: &mut icc::Profiles,
-        intent: crate::profiles::Intent,
-        pdf_black_point: crate::swatches::PdfBlackPoint,
+        policy: crate::swatches::ProfilePolicy,
     ) -> Result<Paint, Error> {
         let [a, b, c, _] = values;
-        let named = |swatch, tint| {
+        let named = |swatch, tint, profile_policy| {
             Paint::Named(crate::swatches::Reference {
                 swatch,
                 tint,
                 opacity: alpha,
                 overprint: Default::default(),
+                profile_policy,
             })
         };
         let [r, g, b] = match self {
             Self::Profile(p) => {
                 return Ok(named(
-                    profiles.swatch(p, values, intent, pdf_black_point, swatches)?,
+                    profiles.swatch(p, values, policy, swatches)?,
                     1.,
+                    None,
                 ));
             }
             Self::Cmyk => {
                 return Ok(named(
                     crate::swatches::import_process_cmyk(swatches, "pdf", values)?,
                     1.,
+                    None,
                 ));
             }
-            Self::Spot(id) => return Ok(named(id.clone(), a)),
+            Self::Spot(id) => return Ok(named(id.clone(), a, None)),
+            Self::ProfiledSpot(id) => {
+                return Ok(named(
+                    id.clone(),
+                    a,
+                    profiles.spot_policy(id, policy, swatches)?,
+                ));
+            }
             Self::Gray => [a; 3],
             Self::Rgb => [a, b, c],
             Self::Indexed(table) => table[a.round().clamp(0., (table.len() - 1) as f64) as usize]

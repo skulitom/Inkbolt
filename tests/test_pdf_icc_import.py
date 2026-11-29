@@ -27,6 +27,25 @@ def objects(raw, n, program, fields=b'', page=b''):
     return table
 
 
+def spot_objects(raw, values, program, group=b''):
+    count = len(values)
+    paper = [0] * count if count == 4 else [1] * count
+    numbers = lambda v: b' '.join(str(c).encode() for c in v)
+    table = objects(raw, count, program, page=group)
+    entry = b'[/Separation /Panel#20Blue [/ICCBased 5 0 R] 6 0 R]'
+    table[2] = table[2].replace(b'/Cal [/ICCBased 5 0 R]', b'/Ink ' + entry + b' /Same ' + entry)
+    table[6] = (
+        b'<< /FunctionType 2 /Domain [0 1] /C0 ['
+        + numbers(paper)
+        + b'] /C1 ['
+        + numbers(values)
+        + b'] /Range ['
+        + b'0 1 ' * count
+        + b'] /N 1 >>'
+    )
+    return table
+
+
 class ProfiledPdf(unittest.TestCase):
     setUp = pages.EditablePdfPage.setUp
     invoke = pages.EditablePdfPage.invoke
@@ -35,6 +54,203 @@ class ProfiledPdf(unittest.TestCase):
 
     def export(self, doc, options):
         return self.invoke(dict(command='document.export', format='pdf', document=doc, pdf_options=options))
+
+    def test_spot_tints_and_profile_are_editable_on_grouped_and_ungrouped_pages(self):
+        group = b'/Group << /S /Transparency /CS /DeviceCMYK >>'
+        for raw, values in (
+            (gray_profile(), [0.5]),
+            (linear_profile(gamma=2), [0.25, 0.5, 0.75]),
+            (cmyk_profile(), [0.125, 0.25, 0.5, 0.75]),
+        ):
+            for page, mode in ((b'', 'native_inks_ungrouped'), (group, 'native_inks')):
+                with self.subTest(channels=len(values), mode=mode):
+                    table = spot_objects(
+                        raw, values, b'/Ink cs 1 2 4 4 re f /Same cs .375 scn 8 2 4 4 re f', page
+                    )
+                    opened = self.read(pdf(table))
+                    doc = opened['document']
+                    self.assertEqual(opened['page']['pdf_options'], {'color': mode})
+                    self.assertEqual(
+                        opened['color_policy'], 'retained_ICC_components_spot_alternates_and_rendering_intent'
+                    )
+                    (key,) = doc['swatches']
+                    spot = doc['swatches'][key]
+                    self.assertEqual(spot['pdf_colorant'], 'Panel Blue')
+                    alt = spot['definition']['alternate']
+                    self.assertEqual(alt['components'], values)
+                    self.assertEqual(base64.b64decode(alt['encoding']['profile']['data']), raw)
+                    first, second = doc['items']
+                    self.assertEqual(first['content']['fill']['tint'], 1)
+                    fill = second['content']['fill']
+                    self.assertEqual((fill['swatch'], fill['tint']), (key, 0.375))
+                    revised = self.edit(doc, [dict(op='fill', id=second['id'], paint=dict(fill, tint=0.75))])
+                    delivery = self.export(revised, opened['page']['pdf_options'])
+                    reader = Pdf(delivery)
+                    a, b = painted(reader)
+                    self.assertEqual(a['space'], b['space'])
+                    self.assertEqual(a['space'][0], 'Separation')
+                    self.assertEqual(reader.streams[a['space'][2][1]], raw)
+                    self.assertEqual(reader.get(a['space'][3])['C1'], values)
+                    self.assertEqual([a['values'], b['values']], [[1], [0.75]])
+                    saved = self.read(base64.b64decode(delivery['data']))['document']
+                    self.assertEqual(saved['swatches'], doc['swatches'])
+
+    def test_placing_a_page_twice_can_reuse_its_exact_spot_plate(self):
+        table = spot_objects(linear_profile(), [0.25, 0.5, 0.75], b'/Ink cs .375 scn 2 2 3 3 re f')
+        opened = self.read(pdf(table), as_placement=True)
+        frame = opened['placement']['item_id']
+        source = opened['document']
+        (ink,) = source['swatches']
+        path = next(i['id'] for i in source['items'] if i['content']['type'] == 'vector')
+        source['swatches']['half'] = dict(name='Half', definition=dict(type='tint', base=ink, tint=0.5))
+        body = next(i for i in source['items'] if i['id'] == path)
+        body['content']['fill']['swatch'] = 'half'
+        sheet = self.invoke(dict(command='document.create', id='sheet', kind='vector', width=96, height=40))
+
+        def transfer(prefix, **options):
+            return dict(op='transfer', transfer=dict(source=source, ids=[frame], prefix=prefix, **options))
+
+        first = self.edit(sheet, [transfer('first')])
+        first_ink = 'first-' + ink
+        first['swatches'][first_ink]['name'] = 'Press label'
+        failure = self.invoke(dict(command='document.edit', document=first, expected_revision=first['revision'], operations=[transfer('second')]), 1)
+        self.assertEqual(failure['code'], 'INVALID_SWATCH')
+        moved = self.invoke(dict(command='document.edit', document=first, expected_revision=first['revision'], operations=[
+            transfer('second', reuse_spot_plates=True),
+            dict(op='transform', id='second-' + frame, matrix=[1, 0, 0, 1, 48, 0]),
+        ]))
+        doc = moved['document']
+        self.assertEqual(moved['changes'][0]['details']['swatch_ids'], {ink: first_ink, 'half': 'second-half'})
+        self.assertEqual(doc['swatches'][first_ink], first['swatches'][first_ink])
+        self.assertEqual(set(doc['swatches']), {first_ink, 'first-half', 'second-half'})
+        self.assertEqual(doc['swatches']['second-half']['definition']['base'], first_ink)
+        fill = dict(body['content']['fill'], swatch='second-half', tint=0.75)
+        edited = self.edit(doc, [dict(op='fill', id='second-' + path, paint=fill)])
+        delivery = self.export(edited, opened['page']['pdf_options'])
+        records = painted(Pdf(delivery))
+        self.assertEqual([r['values'] for r in records], [[0.1875], [0.375]])
+        self.assertEqual(records[0]['space'], records[1]['space'])
+        self.assertEqual(len(delivery['swatches']['pages'][0]['spots']), 1)
+        source['swatches'][ink]['definition']['alternate']['components'][0] = 0.125
+        failure = self.invoke(dict(command='document.edit', document=first, expected_revision=first['revision'], operations=[
+            transfer('second', reuse_spot_plates=True)
+        ]), 1)
+        self.assertEqual(failure['code'], 'INVALID_SWATCH')
+        self.assertIn('alternate', failure['message'])
+
+    def test_one_spot_keeps_paint_specific_intents_and_black_point_settings(self):
+        program = (
+            b'/Ink cs /Perceptual ri .5 scn 0 2 2 2 re f '
+            b'q /Abs gs /Same cs .75 scn 4 2 2 2 re f Q 8 2 2 2 re f'
+        )
+        data = pdf(spot_objects(linear_profile(), [0.2, 0.5, 0.75], program)).replace(
+            b'%PDF-1.7', b'%PDF-2.0'
+        )
+        opened = self.read(data)
+        doc = opened['document']
+        (key,) = doc['swatches']
+        alt = doc['swatches'][key]['definition']['alternate']
+        self.assertEqual((alt['intent'], alt['pdf_black_point']), ('perceptual', 'inherited'))
+        fills = [i['content']['fill'] for i in doc['items']]
+        self.assertEqual(
+            [f.get('profile_policy') for f in fills],
+            [None, {'intent': 'absolute_colorimetric', 'pdf_black_point': 'off'}, None],
+        )
+        delivery = self.export(doc, opened['page']['pdf_options'])
+        spots = delivery['swatches']['pages'][0]['spots']
+        self.assertEqual([s['alternate'] for s in spots], [alt])
+        records = painted(Pdf(delivery))
+        self.assertEqual(
+            [r['state']['RI'] for r in records], ['Perceptual', 'AbsoluteColorimetric', 'Perceptual']
+        )
+        self.assertEqual([r['state'].get('UseBlackPtComp') for r in records], [None, 'OFF', None])
+        self.assertTrue(all(r['space'] == records[0]['space'] for r in records))
+        reopened = self.read(base64.b64decode(delivery['data']))['document']
+        self.assertEqual(reopened['swatches'], doc['swatches'])
+        self.assertEqual(
+            [i['content']['fill'] for i in reopened['items'] if i['content']['type'] == 'vector'], fills
+        )
+
+    def test_spot_alternate_conflicts_and_invalid_tint_ranges_are_located(self):
+        program = b'/Ink cs .5 scn 0 2 2 2 re f /Same cs .5 scn 4 2 2 2 re f'
+        table = spot_objects(linear_profile(), [0.25, 0.5, 0.75], program)
+        for a, b in (
+            (b'/C0 [1 1 1]', b'/C0 [0 0 0]'),
+            (b'/C1 [0.25 0.5 0.75]', b'/C1 [1]'),
+            (b'/Range [0 1 0 1 0 1 ]', b'/Range [0 1]'),
+            (b'/N 1', b'/N 2'),
+        ):
+            changed = dict(table)
+            self.assertIn(a, changed[6])
+            changed[6] = changed[6].replace(a, b)
+            error = self.read(pdf(changed), 1)
+            self.assertEqual(error['details']['object'], 4)
+        changed = dict(table)
+        changed[2] = changed[2].replace(
+            b'/Same [/Separation /Panel#20Blue [/ICCBased 5 0 R] 6 0 R]',
+            b'/Same [/Separation /Panel#20Blue [/ICCBased 5 0 R] 7 0 R]',
+        )
+        changed[7] = changed[6].replace(b'/C1 [0.25', b'/C1 [0.125')
+        error = self.read(pdf(changed), 1)
+        self.assertIn('Conflicting alternate', error['message'])
+        self.assertEqual(error['details']['object'], 4)
+
+    def test_profiled_spot_overprint_and_frame_compositing(self):
+        source = spot_objects(
+            linear_profile(),
+            [0.25, 0.5, 0.75],
+            b'0 1 0 0 k 0 0 18 8 re f /Ink cs /OP gs .375 scn 4 2 4 4 re f',
+        )
+        source[2] = source[2].replace(b'/ExtGState <<', b'/ExtGState << /OP << /op true /OPM 1 >> ')
+        for group in (b'', b'/Group << /S /Transparency /CS /DeviceCMYK >>'):
+            table = dict(source)
+            table[3] = table[3].replace(b'/Contents', group + b' /Contents')
+            opened = self.read(pdf(table))
+            paints = [i['content']['fill'] for i in opened['document']['items']]
+            self.assertEqual(paints[-1]['overprint'], 'preserve_nonzero')
+            delivery = self.export(opened['document'], opened['page']['pdf_options'])
+            record = painted(Pdf(delivery))[-1]
+            self.assertTrue(record['state']['op'])
+            self.assertEqual(record['state']['OPM'], 1)
+            saved = self.read(base64.b64decode(delivery['data']))['document']
+            self.assertEqual(
+                [i['content']['fill'] for i in saved['items'] if i['content']['type'] == 'vector'], paints
+            )
+        # An opaque clipped frame needs no intermediate transparency buffer.
+        table = spot_objects(gray_profile(), [0.5], b'/Ink cs .5 scn 4 2 4 4 re f')
+        opened = self.read(pdf(table), as_placement=True)
+        frame = opened['placement']['item_id']
+        opts = opened['page']['pdf_options']
+
+        def form_groups(doc):
+            return [
+                o['Group']
+                for o in Pdf(self.export(doc, opts)).objects.values()
+                if isinstance(o, dict) and o.get('Subtype') == 'Form' and 'Group' in o
+            ]
+
+        self.assertEqual(form_groups(opened['document']), [])
+        faded = self.edit(opened['document'], [dict(op='properties', id=frame, opacity=0.5)])
+        self.assertTrue(any(g.get('I') for g in form_groups(faded)))
+
+    def test_per_paint_policy_rejects_an_unmanaged_replacement(self):
+        table = spot_objects(
+            gray_profile(), [0.5], b'/Ink cs .375 scn 0 2 2 2 re f /Perceptual ri 4 2 2 2 re f'
+        )
+        doc = self.read(pdf(table))['document']
+        (key,) = doc['swatches']
+        replacement = copy.deepcopy(doc['swatches'][key])
+        replacement['definition']['alternate'] = dict(space='srgb', components=[0.5, 0.5, 0.5])
+        refusal = self.invoke(
+            dict(
+                command='document.edit',
+                document=doc,
+                expected_revision=doc['revision'],
+                operations=[dict(op='swatch', id=key, swatch=replacement)],
+            ),
+            1,
+        )
+        self.assertEqual(refusal['code'], 'INVALID_SWATCH')
 
     def test_three_spaces_preserve_profile_operands_group_and_edited_components(self):
         for space, device, raw, values in (

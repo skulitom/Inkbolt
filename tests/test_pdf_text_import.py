@@ -155,6 +155,30 @@ class EditablePdfText(unittest.TestCase):
         self.assertEqual([(f['text'], f['style']['fill']['swatch']) for f in frames], [('B', swatch)])
         self.assertEqual(reopened['swatches'], doc['swatches'])
 
+    def test_profiled_spot_tint_and_second_label_policy_survive_searchable_delivery(self):
+        from test_device_color_cli import gray_profile
+        font = searchable.font_bytes()
+        self.install(font)
+        objects = label_objects(font)
+        objects[2] = objects[2].replace(b'/Font <<', b'/ColorSpace << /Plate [/Separation /Sea [/ICCBased 10 0 R] '
+            b'<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [1] /C1 [.25] >>] >> /Font <<')
+        objects[4] = stream(b'BT /F 10 Tf 1 0 0 1 4 24 Tm /Plate cs .375 scn <0002> Tj '
+                            b'/Perceptual ri .75 scn <0003> Tj ET')
+        objects[10] = stream(gray_profile(), b'/N 1', compress=True)
+        data = pdf(objects)
+        opened = self.open(data, **self.bind(data))
+        doc = opened['document']
+        artifact = self.invoke(dict(command='document.export', format='pdf', document=doc,
+            font_root=str(self.store), pdf_options={**opened['page']['pdf_options'], 'text':'require_searchable'}))
+        saved = base64.b64decode(artifact['data'])
+        emitted = self.open(saved, **self.bind(saved))['document']
+        self.assertEqual(emitted['swatches'], doc['swatches'])
+        key, = doc['swatches']
+        self.assertEqual(doc['swatches'][key]['pdf_colorant'], 'Sea')
+        frames = [i['content']['frame'] for i in emitted['items'] if i['content']['type']=='text']
+        self.assertEqual([(f['text'],f['style']['fill']['tint']) for f in frames],[('A',.375),('B',.75)])
+        self.assertEqual(frames[1]['style']['fill']['profile_policy']['intent'], 'perceptual')
+
     def test_refuses_mixed_ink_pages_and_unsupported_text_compositing_at_source(self):
         font = searchable.font_bytes()
         self.install(font)

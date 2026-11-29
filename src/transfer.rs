@@ -15,6 +15,9 @@ pub struct Transfer {
     pub parent: Option<String>,
     #[serde(default)]
     pub verify_resources: bool,
+    /// Share a destination spot with the same explicit PDF plate and alternate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reuse_spot_plates: bool,
 }
 
 fn renamed(prefix: &str, id: &str) -> String {
@@ -261,11 +264,40 @@ fn apply_with_mode(
         swatches.extend(crate::swatches::references(source, item)?);
     }
     let swatches = crate::swatches::closure(&source.swatches, &swatches)?;
-    let swatch_ids = mapping(
+    let mut shared_plates = BTreeMap::new();
+    if transfer.reuse_spot_plates {
+        let destination_plates: BTreeMap<_, _> = destination
+            .swatches
+            .iter()
+            .filter_map(|(id, s)| Some((s.pdf_colorant.as_deref()?, (id, s))))
+            .collect();
+        for id in &swatches {
+            let swatch = &source.swatches[id];
+            if let Some(plate) = swatch.pdf_colorant.as_deref()
+                && let Some(&(target, existing)) = destination_plates.get(plate)
+            {
+                if existing.definition != swatch.definition {
+                    return Err(Error::new(
+                        "INVALID_SWATCH",
+                        format!(
+                            "Cannot reuse PDF plate {plate}: its alternate color or conversion settings differ"
+                        ),
+                    ));
+                }
+                shared_plates.insert(id.clone(), target.clone());
+            }
+        }
+    }
+    let copied_swatches = mapping(
         &transfer.prefix,
-        swatches.iter().map(String::as_str),
+        swatches
+            .iter()
+            .filter(|id| !shared_plates.contains_key(*id))
+            .map(String::as_str),
         destination.swatches.keys().map(String::as_str),
     )?;
+    let mut swatch_ids = shared_plates;
+    swatch_ids.extend(copied_swatches.clone());
     // Verify explicit destination bindings without publishing or moving any bytes.
     if transfer.verify_resources {
         for (_, item) in &copies {
@@ -359,7 +391,7 @@ fn apply_with_mode(
         }
         destination.stories.insert(new.clone(), story);
     }
-    for (old, new) in &swatch_ids {
+    for (old, new) in &copied_swatches {
         let mut swatch = source.swatches[old].clone();
         if let crate::swatches::Definition::Tint { base, .. } = &mut swatch.definition {
             *base = swatch_ids[base].clone();

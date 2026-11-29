@@ -59,6 +59,7 @@ impl Color {
                 tint: 1.,
                 opacity: 1.,
                 overprint: Default::default(),
+                profile_policy: None,
             }),
         })
     }

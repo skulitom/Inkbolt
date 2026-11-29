@@ -465,7 +465,19 @@ fn read_page(
         result["color_policy"] = json!("native_cmyk_and_spot_no_display_conversion");
     }
     if drawing.used_profiles {
-        result["color_policy"] = json!("retained_ICC_process_components_and_rendering_intent");
+        let has_profiled_spot = document.swatches.values().any(|s| {
+            matches!(
+                s.definition,
+                crate::swatches::Definition::Spot {
+                    alternate: crate::swatches::Process::Device { .. }
+                }
+            )
+        });
+        result["color_policy"] = json!(if has_profiled_spot {
+            "retained_ICC_components_spot_alternates_and_rendering_intent"
+        } else {
+            "retained_ICC_process_components_and_rendering_intent"
+        });
         result["page"]["pdf_options"] =
             json!({"color": if native {"native_inks"} else {"native_inks_ungrouped"}});
     }
