@@ -9,14 +9,14 @@ import unittest
 from advertised_limits import capabilities
 from native_vector_fixture import pdf
 from synthetic_eps import eps
-from test_boards_cli import BoardCliTests
+import test_boards_cli
 from test_mcp import Client
 from test_pdf_import import page_objects, stream
 
 
 class PagePlacement(unittest.TestCase):
-    invoke = BoardCliTests.invoke
-    rectangle = BoardCliTests.rectangle
+    invoke = test_boards_cli.BoardCliTests.invoke
+    rectangle = test_boards_cli.BoardCliTests.rectangle
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
