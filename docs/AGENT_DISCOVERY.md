@@ -268,6 +268,10 @@ variants are never chosen automatically. Empty components and definitions not
 reachable from the current selection fail. Names and entire selector paths are
 limited to 128 UTF-8 bytes. Selection and error recovery never execute edits.
 
+Every JSON CLI request needs a top-level string `command`. If it is missing
+or has the wrong type, the error includes a ready-to-run command index query
+in `details.schema_lookup`. This works with or without `--workspace`.
+
 `reorder.index` is the final zero-based position among items with the same parent,
 including the moved item; root items are siblings. For two children, valid indexes
 are 0 and 1 regardless of their offsets in `document.items`. Reorder preserves

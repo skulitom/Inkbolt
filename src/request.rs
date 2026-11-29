@@ -191,6 +191,10 @@ pub fn execute(
     }
     let response_mode = crate::responses::take(&mut value)?;
     let review = crate::responses::ReviewOutput::take(&mut value, workspace)?;
+    let command = value
+        .get("command")
+        .and_then(Value::as_str)
+        .ok_or_else(diagnostics::command_name_required)?;
     // Inline requests without a workspace need no generated schema or path preparation.
     let has_reference = value.as_object().is_some_and(|object| {
         object
@@ -198,15 +202,12 @@ pub fn execute(
             .any(|field| field.get("session_id").is_some() || field.get("file_path").is_some())
     });
     if workspace.is_none() && !has_reference {
-        let command = diagnostics::command(&value);
+        let command = (command.len() <= crate::limits::schema::MAX_SELECTOR_BYTES)
+            .then(|| command.to_owned());
         let request = diagnostics::decode(value, command.as_deref())?;
         return crate::responses::execute(request, context, response_mode, review);
     }
-    let command = value
-        .get("command")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("A command name is required"))?
-        .to_owned();
+    let command = command.to_owned();
     let argument_schema =
         schema::request_variant(&command).ok_or_else(|| invalid("Unknown command"))?;
     let mut context = context.in_workspace(workspace);

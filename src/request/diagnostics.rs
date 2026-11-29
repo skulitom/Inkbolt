@@ -4,12 +4,16 @@ use crate::{Error, limits, schema};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fmt::Write};
 
-pub(super) fn command(value: &Value) -> Option<String> {
-    value
-        .get("command")?
-        .as_str()
-        .filter(|name| name.len() <= limits::schema::MAX_SELECTOR_BYTES)
-        .map(str::to_owned)
+pub(super) fn command_name_required() -> Error {
+    let mut error = Error::new(
+        "INVALID_REQUEST",
+        "Set the top-level command field to a command name. Run details.schema_lookup to list commands.",
+    );
+    error.details = Some(Box::new(json!({
+        "reason":"command_name_required","field":"command","expected":{"type":"string"},
+        "schema_lookup":{"command":"schema.lookup","name":"index"}
+    })));
+    error
 }
 
 struct Message(String);

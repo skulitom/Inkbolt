@@ -2,6 +2,7 @@
 from contextlib import closing
 import copy
 import json
+import subprocess
 import unittest
 
 import test_agent_workspace as workspace
@@ -15,6 +16,22 @@ class RequestDiagnosticTests(unittest.TestCase):
     document = workspace.AgentWorkspaceTests.document
     save = workspace.AgentWorkspaceTests.save
     files = proposals.SessionProposalTests.files
+
+    def test_commandless_request_returns_an_executable_index_in_both_cli_modes(self):
+        for scoped in (False, True):
+            options = ['--workspace', str(self.root)] if scoped else []
+            for value in ({'name':'schema.lookup', 'select':'index'},
+                          {'command':{'private':'discarded'}}):
+                proc = subprocess.run([str(workspace.EXE), *options], input=json.dumps(value).encode(),
+                                      capture_output=True, timeout=20)
+                self.assertEqual((proc.returncode, proc.stderr), (1, b''))
+                error = json.loads(proc.stdout)['error']
+                self.assertEqual(error['code'], 'INVALID_REQUEST')
+                self.assertEqual(error['details']['reason'], 'command_name_required')
+                self.assertNotIn('discarded', json.dumps(error))
+                index = self.cli(**error['details']['schema_lookup'], scoped=scoped)
+                self.assertIn('pdf.import', index['commands'])
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def assert_hint(self, request, field, select=None, *, scoped=False):
         error = self.cli(**request, scoped=scoped, error='INVALID_REQUEST')

@@ -328,6 +328,23 @@ authored PDFs on all 66 RGB and process-channel comparisons at 72, 144 and
 showed the edit on the yellow plate alone. Windows and Linux produced identical
 snapshots and PDF files for each version.
 
+Two Codex CLI trials on Windows build `9cfcda1` received the original
+15-patch PDF and the same editing brief. Each identified the cyan-and-yellow
+patch, raised its opacity to 87.5%, retained the explicitly zero yellow tint
+and delivered both requested files. The editable snapshots preserved the
+other fourteen patches and reproduced the delivered PDF on Linux. The two
+PDFs were byte-identical and matched the independent edited sheet on all
+66 RGB and process-channel comparisons across the two deliveries.
+
+| Evaluation model | Engine calls | Rejected calls | Engine response bytes | Client time |
+| --- | ---: | ---: | ---: | ---: |
+| Luna | 17 | 5 | 167,233 | 67 s |
+| Sol | 21 | 0 | 208,447 | 79 s |
+
+Four Luna rejections identified missing arguments. The fifth request put
+`schema.lookup` in the top-level `name` field. A separate Sol launch stopped
+at the recorder's workspace permissions check before the model ran.
+
 Windows and Linux reopened four original sheets, changed one process path
 from mode 1 overprint to knockout, and exported all eight versions. At 72,
 144 and 288 dpi, Ghostscript and MuPDF each matched all 120 comparisons of
@@ -510,6 +527,9 @@ With explicit process-plate import, Windows and Linux reopened and exported
 144 and 288 dpi, MuPDF and Poppler matched all 558 RGB and separation
 comparisons, and Ghostscript matched all 561 RGB and plate comparisons.
 Four proofs still require an active soft mask inside another mask source.
+All four also use Color Dodge in a grayscale form to combine two coverage
+values. Starting at the first refused form, three reference one further
+level of masks and one reaches three more levels.
 
 Six smaller display-PDF controls distinguish ordinary forms from transparency
 groups. With two overlapping paths under a proportional mask, MuPDF rendered

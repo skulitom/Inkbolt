@@ -141,7 +141,7 @@ impl State {
                 );
             if self.fill_overprint && !named_alpha || self.blend != BlendMode::Normal {
                 return Err(unsupported(
-                    "PDF mask artwork requires normal fills; only alpha masks admit named-plate overprint",
+                    "PDF mask artwork requires normal fills. Only alpha masks admit named-plate overprint.",
                 ));
             }
             let gray = match mode {
@@ -210,7 +210,7 @@ impl State {
                 || !named_plate && (self.alpha != 1. || self.in_isolated_or_faded_form)
             {
                 return Err(unsupported(
-                    "PDF overprint requires normal blending; opacity or isolation requires named plates on a DeviceCMYK page",
+                    "PDF overprint requires normal blending. Partial opacity or isolation requires named plates on a DeviceCMYK page.",
                 ));
             }
             reference.overprint = match self.space {
