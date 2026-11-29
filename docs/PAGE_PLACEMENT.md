@@ -143,3 +143,32 @@ after the move, and an independent read reopened both revisions unchanged.
 Timing starts at client launch. The preview time is the first completed client
 event that observed the expected file hash. Token totals include cached input
 once. These individual trials establish that both agents completed this task.
+
+## Native print-sheet trials
+
+The printer's task was to place two copies of a CMYK EPS on a 46 × 28 pt
+sheet, rotate one, save the arrangement, then move and recolor only the
+upright copy. The ten checks covered the original EPS, native inks, both
+delivered PDFs, both saved revisions and the two independently editable frames.
+The judge reopened each revision in its original workspace and compared all
+four print plates at 72, 144 and 288 dpi against independent reference sheets.
+
+| Build | Runtime model | Checks passed | Native calls | Client time |
+| --- | --- | ---: | ---: | ---: |
+| `961469a` | gpt-6.1-sol | 10/10 | 32 | 96.0 s |
+| `961469a` | gpt-6-luna | 4/10 | 31 | 105.7 s |
+| `5e72162` | gpt-6-luna | 3/10 | 19 | 51.1 s |
+
+On the earlier build, the smaller model put `cmyk` into the working
+`color_space` field. Changing that one field to `srgb` recovered a saved
+two-frame sheet whose twelve plate comparisons passed on both Windows and
+Linux. The fresh full-task trial on the later build stopped after import,
+before it attempted to save anything.
+
+A separate repair trial gave the same smaller model the original rejected
+save request on each build. With the earlier message it preserved the input
+but failed to save or export (2/5 checks, nine calls, 42.9 s). With the
+[field-specific message](REQUEST_DIAGNOSTICS.md) it saved the sheet, delivered
+the correct plates and reopened the saved revision (5/5, twelve calls,
+47.2 s). Each build had one independent repair attempt. End-to-end completion
+for this model remains open.
