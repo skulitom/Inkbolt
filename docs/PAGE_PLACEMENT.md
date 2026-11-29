@@ -66,14 +66,7 @@ sheet, `clip.pdf_form_box` identifies the original boundary on the isolated
 group. Oblique frames and sheets that require knockout or external backdrop
 processing use a geometric clipping path.
 
-Windows placed a 15-patch CMYK page over a named spot ink and backed up
-the session. WSL Linux restored it, moved the frame and scaled its width
-to 125%. Retrying the edit returned the same receipt. Windows restored
-the Linux backup and undid the move. Each restored revision exported the
-same PDF bytes as its counterpart. MuPDF, Poppler and Ghostscript matched
-all 117 RGB and plate comparisons against independently drawn sheets at
-72, 144 and 288 dpi. Reopening the two exported PDFs and exporting them
-again matched all 78 comparisons against the same references.
+[CMYK frame placement and recovery trials](#moving-a-cmyk-frame-on-a-spot-ink-sheet)
 
 To preserve the physical size at a different destination resolution, use
 `destination_ppi / 72` for both diagonal scale factors. A later move needs
@@ -209,6 +202,38 @@ but failed to save or export (2/5 checks, nine calls, 42.9 s). With the
 the correct plates and reopened the saved revision (5/5, twelve calls,
 47.2 s). Each build had one independent repair attempt. End-to-end completion
 for this model remains open.
+
+## Moving a CMYK frame on a spot-ink sheet
+
+Windows placed a 15-patch CMYK page over a named spot ink and backed up
+the session. WSL Linux restored it, moved the frame and scaled its width
+to 125%. Retrying the edit returned the same receipt. Windows restored
+the Linux backup and undid the move. Each restored revision exported the
+same PDF bytes as its counterpart. MuPDF, Poppler and Ghostscript matched
+all 117 RGB and plate comparisons against independently drawn sheets at
+72, 144 and 288 dpi. Reopening the two exported PDFs and exporting them
+again matched all 78 comparisons against the same references.
+
+Two independent Codex CLI 0.160.0 runs on Windows build `1a0fdb5` received
+the spot-ink sheet, the panel and a brief giving the two positions in points
+from the top left. Each model delivered the initial print, the moved print
+and an editable final snapshot with all fifteen plate selections. Each passed
+all ten task checks and 78 RGB and plate comparisons against the two
+independent reference sheets. WSL Linux reproduced each final PDF byte for
+byte from the corresponding snapshot.
+
+| Runtime model | Engine calls | Rejected calls | Engine reply bytes | Client time |
+| --- | ---: | ---: | ---: | ---: |
+| GPT-6 Luna | 37 | 5 | 320,471 | 108.4 s |
+| GPT-6.1 Sol | 26 | 1 | 191,972 | 82.4 s |
+
+Both runs used medium reasoning. The evidence manifest SHA-256 is
+`e7c9fbe2f8554d5c2c936f750d5c703b0cc69e2ca2e14feaf7312624600b30e0`.
+
+Full local verification of this engine build passed all 301 stages separately
+on Windows and WSL Linux. Windows ran 332 Rust tests and 3,144 Python tests,
+with 48 explicit skips. Linux ran 298 Rust tests and 3,096 Python tests,
+with 96 explicit skips.
 
 ## Two placements on one named plate
 
