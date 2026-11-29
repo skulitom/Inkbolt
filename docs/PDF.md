@@ -413,12 +413,18 @@ that changes the enclosing profile, a non-normal blend in a calibrated group,
 and images that need a different RGB sample profile produce a refusal.
 [PDF transparency groups](https://pdf-issues.pdfa.org/32000-2-2020/clause11.html)
 
+If the source paints in DeviceRGB without a default profile, the caller's
+`encoded_srgb` policy supplies its interpretation. In a control with a
+linear page profile, MuPDF differed by up to three 8-bit levels after that
+assignment. Ghostscript and Poppler matched their respective source renderings.
+
 Of 35 distinct PDFs from earlier print-mark and knockout tests, **9 now reopen
 as editable frames and export on Windows and WSL Linux**, up from 1 on
 `c9a1635`. The nine exported PDFs and their snapshots were byte-identical
-across hosts. At 72, 144 and 288 dpi, all 165 RGB and separation
-comparisons matched the source exactly. The readers were MuPDF for RGB and
-individual process and spot plates, and Poppler for RGB.
+across hosts on `c8c4114`. At 72, 144 and 288 dpi, all 327 comparisons
+matched the source exactly. MuPDF and Poppler accounted for 165 RGB and
+separation comparisons. Ghostscript compared 27 RGB renderings and 135
+individual process and spot plates.
 
 | Outcome on the archived PDFs | Files |
 | --- | ---: |
@@ -427,12 +433,26 @@ individual process and spot plates, and Poppler for RGB.
 | First refusal at a graphics-state soft mask | 9 |
 | First refusal at mixed artwork outside the native page contract | 2 |
 
+All 15 stroke refusals occur on registration marks that print on every plate.
+Removing just those marks from test copies let 13 pages reopen. On all nine
+of the marked controls with spot inks, replacing the marks with four process
+inks changed every spot plate at all three resolutions in MuPDF and Ghostscript.
+
 Three separate transfer tests placed a linear RGB frame on sRGB and CMYK
 sheets, and an sRGB frame on a linear RGB sheet. Each test moved the frame,
 exported both positions and reopened each delivery. MuPDF, Ghostscript and
 Poppler matched the independently authored references on all 108 RGB
 comparisons at the three resolutions. Removing just the frame profile changed
 the overlap in MuPDF and Ghostscript. Poppler rendered those controls identically.
+
+Two Codex CLI trials on Windows placed the linear RGB frame between existing
+objects on the sRGB sheet. Both agents delivered the correct profile, position
+and stacking order. Each saved an editable snapshot that reproduced its PDF
+byte for byte on WSL Linux. GPT-6 Luna took 27 engine calls and 92 seconds.
+GPT-6.1 Sol took 22 calls and 90 seconds. Each model ran this task once.
+
+The verification manifest for `c8c4114` has SHA-256
+`8065928f5f2fb2b65bc2ed9ab717b66612e2edefeeda15a87d15d4970e1e8def`.
 
 ### Opening writer-generated drawing and image pages
 
