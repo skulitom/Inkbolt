@@ -33,10 +33,19 @@ class ReceiptRecoveryModelTests(unittest.TestCase):
             save_json(recorder / 'launch.json', dict(executable=str(EXE), environment={}))
             started = time.time_ns()
 
-            def call(request, expected=0):
-                result = subprocess.run([sys.executable, str(recorder / 'engine.py')], cwd=work,
-                                        input=canonical(request), capture_output=True, timeout=30)
-                self.assertEqual(result.returncode, expected, result.stdout)
+            def call(request, expected=0, *, result_only=False, filename=None):
+                args = ['--result-only'] if result_only else []
+                payload = canonical(request)
+                if filename:
+                    (work / filename).write_bytes(payload)
+                    args.append(filename)
+                result = subprocess.run([sys.executable, str(recorder / 'engine.py'), *args], cwd=work,
+                                        input=b'' if filename else payload, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, expected, (result.stdout, result.stderr))
+                if result_only and expected:
+                    self.assertEqual(result.stdout, b'')
+                    return json.loads(result.stderr)
+                self.assertEqual(result.stderr, b'')
                 return json.loads(result.stdout)
 
             key = dict(session_id='study')
@@ -46,13 +55,15 @@ class ReceiptRecoveryModelTests(unittest.TestCase):
             self.assertTrue(exact_file(work / 'receipt.json', original['receipt']))
             call(read_json(work / 'create-request.json'))
             call(history)
-            call(creation('inkbolt', 193), expected=1)
-            call(dict(command='session.read', **key))
+            rejected = call(creation('inkbolt', 193), expected=1, result_only=True)
+            self.assertEqual(rejected['error']['code'], 'REQUEST_ID_REUSED')
+            head = call(dict(command='session.read', **key), result_only=True)
+            self.assertEqual(head['current_revision'], 0)
             checks, metrics = recorded_recovery(log, 'inkbolt', original, started)
             self.assertEqual([name for name, passed in checks.items() if not passed], ['history_after_conflict'])
             self.assertEqual(metrics['calls'], 5)
             self.assertGreater(metrics['first_receipt_response_seconds'], 0)
-            call(history)
+            call(history, result_only=True, filename='history.json')
             self.assertTrue(all(recorded_recovery(log, 'inkbolt', original, started)[0].values()))
             save_json(work / 'bad-head.json', dict(revision=False))
             self.assertFalse(exact_file(work / 'bad-head.json', dict(revision=0)))

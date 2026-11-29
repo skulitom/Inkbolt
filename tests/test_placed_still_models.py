@@ -55,12 +55,12 @@ class ModelPlacementTests(unittest.TestCase):
     def test_historical_response_must_bind_the_right_session_bytes_and_order(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            def record(name, request, result, started):
+            def record(name, request, result, started, *, result_only=False):
                 folder = root / name
                 folder.mkdir()
-                save_json(folder / 'launch.json', dict(argv=[], started_ns=started))
+                save_json(folder / 'launch.json', dict(argv=['--result-only'] if result_only else [], started_ns=started))
                 save_json(folder / 'input', request)
-                save_json(folder / 'stdout', dict(ok=True, result=result))
+                save_json(folder / 'stdout', result if result_only else dict(ok=True, result=result))
                 save_json(folder / 'exit.json', dict(code=0, finished_ns=started + 1))
             ref = dict(revision=1, project_id='placement')
             digest = 'a' * 64
@@ -76,3 +76,10 @@ class ModelPlacementTests(unittest.TestCase):
             self.assertTrue(result['direct_historical_render_observed'])
             self.assertEqual(result['calls'], 5)
             self.assertEqual(result['repeated_requests'], 2)
+            root = root / 'compact'
+            root.mkdir()
+            ink_preview = dict(command='document.publish', document=dict(session_id='placement', revision=1))
+            record('move', dict(command='session.apply'), dict(session_id='placement', current_revision=2),
+                   10, result_only=True)
+            record('reopened', ink_preview, dict(artifact=dict(sha256=digest)), 20, result_only=True)
+            self.assertTrue(traffic(root, revisions, digest)['direct_historical_render_observed'])

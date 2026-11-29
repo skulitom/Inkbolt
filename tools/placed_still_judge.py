@@ -11,6 +11,13 @@ from compare_placed_still import AFTER, BEFORE, PREVIEWS, artwork, expected, fil
 from workload_cases import save, sha
 
 
+def recorded_result(raw, argv):
+    value = strict_json(raw)
+    if argv[:1] != ['--result-only']:
+        value = value.get('result') if isinstance(value, dict) and value.get('ok') is True else None
+    return value if isinstance(value, dict) else {}
+
+
 def traffic(directory, revisions, historical_sha256):
     commands, failures, response_sizes = Counter(), Counter(), Counter()
     valid, duplicate, unfinished, input_bytes, output_bytes = set(), 0, 0, 0, 0
@@ -43,7 +50,7 @@ def traffic(directory, revisions, historical_sha256):
         if not revisions or not isinstance(request, dict):
             continue
         if label in ('session.apply', 'session.apply_proposal', 'session.undo', 'session.redo'):
-            receipt = strict_json(raw).get('result', {})
+            receipt = recorded_result(raw, launch['argv'])
             if receipt.get('session_id', receipt.get('project_id')) == 'placement' and receipt.get(
                     'current_revision', receipt.get('revision')) == revisions['moved_revision']:
                 moved_commits.append(exited['finished_ns'])
@@ -52,7 +59,7 @@ def traffic(directory, revisions, historical_sha256):
             if not isinstance(ref, dict) or ref.get('revision') != revisions['original_revision'] or ref.get(
                     'session_id', ref.get('project_id')) != 'placement':
                 continue
-            result = strict_json(raw).get('result', {})
+            result = recorded_result(raw, launch['argv'])
             artifact = result.get('artifact', result)
             digest = artifact.get('sha256')
             if artifact.get('encoding') == 'base64':

@@ -13,12 +13,15 @@ def main():
     workspace = directory.parent
     config = json.loads((directory / 'launch.json').read_bytes())
     args = sys.argv[1:]
-    request = b'' if args or sys.stdin.isatty() else sys.stdin.buffer.read()
+    # --result-only changes the reply, not whether the request is read
+    # from stdin or a file. Forward the original argv to the native CLI.
+    operands = args[1:] if args[:1] == ['--result-only'] else args
+    request = b'' if operands or sys.stdin.isatty() else sys.stdin.buffer.read()
     prefix = directory / 'traffic' / uuid.uuid4().hex
     prefix.mkdir()
     payload = request
-    if len(args) == 1:
-        filename = (Path.cwd() / args[0]).resolve()
+    if len(operands) == 1:
+        filename = (Path.cwd() / operands[0]).resolve()
         if filename.is_relative_to(workspace) and filename.is_file():
             payload = filename.read_bytes()
     (prefix / 'input').write_bytes(payload)

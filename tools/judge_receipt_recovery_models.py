@@ -9,7 +9,7 @@ from benchmark_driver import workspace_files
 from benchmark_runtime import canonical, read_json, require, strict_json
 from compare_session_recovery import create_arguments
 from matched_cli_judge import capture_conditions, run_judge
-from placed_still_judge import traffic
+from placed_still_judge import recorded_result, traffic
 from workload_cases import sha
 
 
@@ -57,23 +57,27 @@ def recorded_recovery(directory, engine, original, started_ns):
         if not (entry / 'exit.json').is_file():
             continue
         stderr_bytes += (entry / 'stderr').stat().st_size
+        launch, exit_info = read_json(entry / 'launch.json'), read_json(entry / 'exit.json')
         try:
             request = strict_json((entry / 'input').read_bytes())
-            answer = strict_json((entry / 'stdout').read_bytes())
+            if exit_info['code'] == 0:
+                result = recorded_result((entry / 'stdout').read_bytes(), launch['argv'])
+            else:
+                channel = 'stderr' if launch['argv'][:1] == ['--result-only'] else 'stdout'
+                answer = strict_json((entry / channel).read_bytes())
         except (ValueError, UnicodeError):
             continue
-        if not isinstance(request, dict) or not isinstance(answer, dict):
+        if not isinstance(request, dict):
             continue
-        launch, exit_info = read_json(entry / 'launch.json'), read_json(entry / 'exit.json')
         span = (launch['started_ns'], exit_info['finished_ns'])
         require(started_ns <= span[0] <= span[1], 'Recorded call predates the client or ends before launch')
         command = request.get('command')
         if exit_info['code'] != 0:
-            if request == changed and answer.get('ok') is False and answer.get('error', {}).get('code') == conflict:
+            if (request == changed and isinstance(answer, dict) and answer.get('ok') is False
+                    and answer.get('error', {}).get('code') == conflict):
                 events['conflict'].append(span)
             continue
-        result = answer.get('result')
-        if answer.get('ok') is not True or not isinstance(result, dict):
+        if not result:
             continue
         replayed = engine == 'cutbolt' or result.get('replayed') is True
         if request == first and replayed and receipt(engine, result) == original_receipt:

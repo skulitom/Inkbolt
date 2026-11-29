@@ -233,6 +233,24 @@ source-to-export comparisons across cyan, magenta, yellow, black and the
 named spot. The edit changed only the spot plate. Ghostscript distinguished
 the two CFF letters at 144 dpi. MuPDF distinguished them at all three sizes.
 
+Two agents each revised the lower of three letters on the TrueType sheet.
+Each received the original PDF, the editable font and its license. Both
+recovered from `PDF_FONT_NOT_BOUND`, changed the requested letter and
+delivered a searchable PDF and an editable snapshot. Each delivery passed
+seven checks, including text positions, the process and spot plates, source
+file hashes and re-export from the snapshot. On Linux, each Windows
+snapshot and its font store reproduced the delivered PDF byte for byte.
+
+| One Windows trial per model, Codex CLI 0.160.0, medium reasoning | Native CLI calls | Client time | Input plus output tokens |
+| --- | ---: | ---: | ---: |
+| GPT-6 Luna | 23 | 103.2 s | 329,020 |
+| GPT-6.1 Sol | 17 | 55.9 s | 244,363 |
+
+Luna's run included a valid piped font import that the benchmark recorder
+dropped when `--result-only` was present. The 23 calls include that failure.
+Replaying the request through the corrected recorder on Windows and Linux
+returned the same font descriptor as a direct CLI call.
+
 ### Editing process and spot fills
 
 Source builds after v0.85.1 can reopen a page made of opaque DeviceCMYK and

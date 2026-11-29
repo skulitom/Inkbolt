@@ -341,6 +341,11 @@ native reply. For the Codex driver the judge also counts completed shell
 commands, the output returned in those events and client-reported tokens.
 One shell command can issue several native calls or trim their output.
 
+For Inkbolt's `--result-only` option the recorder forwards JSON from stdin or
+a request file. The judges read successful results from stdout and structured
+errors from stderr. A [print-label trial](PDF.md#editing-a-print-label)
+records the failure that exposed the earlier recorder's stdin handling.
+
 The judge checks the captured file hashes and compares each delivered PNG
 against the pixel oracle. It then uses the pinned engine to reopen the
 declared original revision, the moved revision and the current session head.
