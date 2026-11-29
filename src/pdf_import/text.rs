@@ -185,6 +185,8 @@ impl drawing::Drawing<'_> {
         let mut text = String::new();
         let mut scalar_count = 0;
         let mut advance = 0.;
+        let mut trailing_spacing = 0.;
+        let mut word_spacing_ranges: Vec<(usize, usize)> = Vec::new();
         for raw in bytes.chunks_exact(encoded.unicode.width) {
             let code = match raw {
                 [a] => u16::from(*a),
@@ -211,7 +213,24 @@ impl drawing::Drawing<'_> {
                 encoded.glyph(&embedded, code)?,
                 advance,
             ));
-            advance += encoded.width(code)? * state.font_size / 1000.;
+            trailing_spacing = state.char_spacing;
+            // PDF word spacing applies only to the single-byte code 32,
+            // independently of the Unicode mapping used for selection.
+            if raw == b" " && state.word_spacing != 0. {
+                trailing_spacing += state.word_spacing;
+                if let Some((_, end)) = word_spacing_ranges
+                    .last_mut()
+                    .filter(|(_, end)| *end == start)
+                {
+                    *end = scalar_count;
+                } else {
+                    if word_spacing_ranges.len() >= layout::MAX_TEXT_RANGES {
+                        return Err(limit("PDF word spacing exceeds the text style range limit"));
+                    }
+                    word_spacing_ranges.push((start, scalar_count));
+                }
+            }
+            advance += encoded.width(code)? * state.font_size / 1000. + trailing_spacing;
         }
         if state.alpha != 1. || state.blend != crate::model::BlendMode::Normal {
             return Err(unsupported(
@@ -239,7 +258,7 @@ impl drawing::Drawing<'_> {
                 features: Default::default(),
                 size: state.font_size,
                 fill: paint,
-                tracking: 0.,
+                tracking: state.char_spacing,
                 horizontal_scale: 1.,
                 vertical_scale: 1.,
                 baseline_shift: 0.,
@@ -255,13 +274,27 @@ impl drawing::Drawing<'_> {
             path: None,
             positioning: None,
         };
+        for (start, end) in word_spacing_ranges {
+            frame.ranges.push(layout::StyleRange {
+                start,
+                end,
+                style: layout::Style {
+                    tracking: state.char_spacing + state.word_spacing,
+                    ..frame.style.clone()
+                },
+            });
+        }
         layout::validate(&frame, &self.document, identity())?;
         let shaped = layout::layout(&frame, &self.document, &self.fonts.cache)?;
         let [line] = shaped.lines.as_slice() else {
             return Err(unsupported("Unsupported multiline PDF text"));
         };
         let tolerance = state.font_size * 1e-9;
-        if expected.len() != shaped.glyphs.len() || (line.advance - advance).abs() > tolerance {
+        // Native tracking ends at the last glyph. PDF also moves the text
+        // matrix by the final spacing before the next showing operation.
+        let frame_advance = advance - trailing_spacing;
+        if expected.len() != shaped.glyphs.len() || (line.advance - frame_advance).abs() > tolerance
+        {
             return Err(unsupported(
                 "Bound face does not reproduce PDF glyph count or advances",
             ));
@@ -284,7 +317,7 @@ impl drawing::Drawing<'_> {
                 ));
             }
         }
-        frame.width = advance.max(0.001);
+        frame.width = frame_advance.max(0.001);
         frame.height = ((f64::from(local.ascender()) - f64::from(local.descender()))
             * state.font_size
             / f64::from(local.units_per_em()))

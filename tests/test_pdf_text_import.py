@@ -36,6 +36,20 @@ def label_objects(font, show=b'<00020003> Tj', rows=b'1 beginbfrange <0002> <000
     return objects
 
 
+def byte_label_objects(font, show):
+    """The one-byte code 32 paints an A, and code 33 paints a B."""
+    objects = label_objects(font, show)
+    objects[5] = (b'<< /Type /Font /Subtype /Type1 /BaseFont /Fixture /FirstChar 32 /LastChar 33 '
+                  b'/Widths [600 650] /FontDescriptor 7 0 R /ToUnicode 9 0 R '
+                  b'/Encoding << /Type /Encoding /Differences [32 /shape2 /shape3] >> >>')
+    del objects[6]
+    objects[7] = objects[7].replace(b'/FontFile2', b'/FontFile3')
+    objects[8] = stream(font, b'/Subtype /OpenType', compress=True)
+    mapping = character_map(b'1 beginbfrange <20> <21> <0041> endbfrange')
+    objects[9] = stream(mapping.replace(b'<0000> <FFFF>', b'<00> <FF>'))
+    return objects
+
+
 class EditablePdfText(unittest.TestCase):
     setUp = searchable.SearchablePdfTests.setUp
     install = searchable.SearchablePdfTests.install
@@ -113,6 +127,63 @@ class EditablePdfText(unittest.TestCase):
         positions = [i['transform'][4:] for i in labels]
         x, y = positions[0]
         self.assertEqual(positions[1:], [[x+6, y], [x, y+12], [x, y+24]])
+
+    def test_quoted_lines_reuse_line_origin_and_keep_spacing_after_the_last_character(self):
+        font = searchable.font_bytes()
+        self.install(font)
+        setup = b'0 1 -1 0 12 8 Tm 9 TL <0002> Tj '
+        short = setup + b"""4 1.5 <00020003> " <0002> Tj <0003> '"""
+        long = setup + b'4 Tw 1.5 Tc T* <00020003> Tj <0002> Tj T* <0003> Tj'
+        data = pdf(label_objects(font, short))
+        options = self.bind(data)
+        doc = self.open(data, **options)['document']
+        self.assertEqual(doc, self.open(pdf(label_objects(font, long)), **options)['document'])
+        labels = [i for i in doc['items'] if i['content']['type'] == 'text']
+        self.assertEqual([i['content']['frame']['text'] for i in labels], ['A', 'AB', 'A', 'B'])
+        x, y = labels[0]['transform'][4:]
+        self.assertEqual([i['transform'][4:] for i in labels[1:]], [[x+9,y], [x+9,y-15.5], [x+18,y]])
+        self.assertEqual(labels[1]['content']['frame']['style']['tracking'], 1.5)
+        for malformed in (b"'", b'<0002> 0 0 "', b'<0002> "', b'0 [<0002>] Tj', b'0 0 [<0002>] "'):
+            error = self.open(pdf(label_objects(font, malformed)), 1, **options)
+            self.assertEqual(error['code'], 'INVALID_PDF')
+            self.assertEqual(error['details']['object'], 4)
+
+    def test_spacing_respects_multibyte_codes_and_restores_the_graphics_state(self):
+        font = searchable.font_bytes()
+        self.install(font)
+        show = (b'8 TL 9 -.5 <00200003> " <0002> Tj ET q 99 Tw 2 Tc '
+                b'BT <0002> Tj ET Q BT <0002> Tj')
+        rows = b'3 beginbfchar <0020> <0041> <0002> <0041> <0003> <0042> endbfchar'
+        objects = label_objects(font, show, rows)
+        glyphs = bytearray(2 * 33)
+        for code, glyph in ((2, 2), (3, 3), (32, 2)):
+            glyphs[2 * code + 1] = glyph
+        objects[10] = stream(bytes(glyphs))
+        objects[6] = objects[6].replace(b'/Identity /W [2 [600 650]]', b'10 0 R /W [2 [600 650] 32 [600]]')
+        data = pdf(objects)
+        doc = self.open(data, **self.bind(data))['document']
+        labels = [item for item in doc['items'] if item['content']['type'] == 'text']
+        self.assertEqual(labels[0]['content']['frame']['text'], 'AB')
+        self.assertEqual(labels[1]['transform'][4], 15.5)
+        self.assertEqual([i['content']['frame']['style']['tracking'] for i in labels], [-.5, -.5, 2, -.5])
+
+    def test_byte_code_32_retains_word_spacing_and_editable_text(self):
+        font = searchable.font_bytes(cff=True)
+        self.install(font)
+        short = b'8 TL 3 1 ( !) " (! ) Tj (!) Tj'
+        data = pdf(byte_label_objects(font, short))
+        options = self.bind(data)
+        doc = self.open(data, **options)['document']
+        labels = [i for i in doc['items'] if i['content']['type'] == 'text']
+        frames = [i['content']['frame'] for i in labels]
+        self.assertEqual([f['text'] for f in frames], ['AB', 'BA', 'B'])
+        self.assertEqual([i['transform'][4] for i in labels], [4, 21.5, 39])
+        for index, frame in enumerate(frames[:2]):
+            span, = frame['ranges']
+            self.assertEqual((span['start'], span['end'], span['style']['tracking']), (index, index+1, 4))
+        edited = self.edit(doc, [dict(op='text_range', id=labels[0]['id'], start=1, end=2, text='A')])
+        self.assertEqual(edited['items'][doc['items'].index(labels[0])]['content']['frame']['text'], 'AA')
+        self.assertGreater(self.export(edited, 'require_searchable')['pdf']['text_delivery']['embedded_font_programs'], 0)
 
     def test_positioned_array_preserves_each_run_and_advances_only_the_text_matrix(self):
         font = searchable.font_bytes()

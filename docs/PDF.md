@@ -187,6 +187,23 @@ frames. The `font_sources` receipt associates each PDF font and embedded
 program object with the selected font ID. A producer string in a catalog
 `Info` dictionary stays in the original PDF. [PDF text positioning](https://pdf-issues.pdfa.org/32000-2-2020/clause09.html)
 
+Source builds after v0.86.0 also read the single-quote and double-quote
+operators that start a new line and show a string. Character spacing (`Tc`)
+becomes editable tracking. Word spacing (`Tw`) applies to the single-byte
+character code 32 and becomes tracking on that part of the label. A
+following string starts after the last character's spacing. Native
+tracking, shaping and font-matching limits apply.
+
+Windows and Linux recovered identical documents and searchable PDFs from a
+rotated TrueType label and a single-byte CFF label. In MuPDF and Poppler,
+the recovered shorthand and the recovered absolute-position controls matched
+at every pixel at 72, 144 and 288 dpi, including after changing a letter.
+MuPDF measured the same five character origins on each original and exported
+page. Against the original files, the largest RGB channel difference was
+1 in MuPDF and 32 in Poppler. Ghostscript matched the TrueType original
+exactly. Its renderer drew both versions of the CFF control identically,
+so that control supplied no independent edit check in Ghostscript.
+
 Supported labels use opaque gray or RGB fill, an explicit ToUnicode map and
 a static TrueType or OpenType CFF program. Horizontal matrices, line moves
 and leading are retained. Symbolic byte-encoded TrueType, horizontal CID

@@ -127,7 +127,7 @@ impl Program {
             let loc = self.location(start);
             let fail = |e| located(e, drawing.page_index, loc.0, Some(loc.1));
             if matches!(c, b'(' | b'<' | b'[') && self.bytes.get(start..start + 2) != Some(b"<<") {
-                if !execution.in_text || text_operand.is_some() || !operands.is_empty() {
+                if !execution.in_text || text_operand.is_some() {
                     return Err(fail(unsupported("Unsupported PDF text operand")));
                 }
                 at = start;
@@ -176,7 +176,7 @@ impl Program {
                 return Err(fail(limit("PDF drawing operation limit exceeded")));
             }
             let page = drawing.page_index;
-            if text_operand.is_some() && !matches!(token, b"Tj" | b"TJ") {
+            if text_operand.is_some() && !matches!(token, b"Tj" | b"TJ" | b"'" | b"\"") {
                 return Err(fail(unsupported("Unsupported PDF text-showing operator")));
             }
             execution
@@ -223,6 +223,11 @@ struct Execution {
     clip: Option<FillRule>,
 }
 impl Execution {
+    fn move_text_line(&mut self, x: f64, y: f64) {
+        self.line_matrix = multiply(self.line_matrix, [1., 0., 0., 1., x, y]);
+        self.text_matrix = self.line_matrix;
+    }
+
     fn point(&self, x: f64, y: f64) -> Result<Point, Error> {
         let p = map(self.state.matrix, [x, y]);
         if p.iter()
@@ -260,6 +265,15 @@ impl Execution {
             return Err(unsupported(
                 "PDF clipping must be followed by an admitted path ending",
             ));
+        }
+        if matches!(op, b"Tw" | b"Tc") {
+            let [spacing] = args(operands)?;
+            if op == b"Tw" {
+                self.state.word_spacing = spacing;
+            } else {
+                self.state.char_spacing = spacing;
+            }
+            return Ok(());
         }
         if self.in_text {
             match op {
@@ -300,15 +314,23 @@ impl Execution {
                     if op == b"TD" {
                         self.state.leading = -y;
                     }
-                    self.line_matrix = multiply(self.line_matrix, [1., 0., 0., 1., x, y]);
-                    self.text_matrix = self.line_matrix;
+                    self.move_text_line(x, y);
                 }
-                b"Tj" | b"TJ" => {
-                    args::<0>(operands)?;
+                b"Tj" | b"TJ" | b"'" | b"\"" => {
+                    if op == b"\"" {
+                        [self.state.word_spacing, self.state.char_spacing] = args(operands)?;
+                    } else {
+                        args::<0>(operands)?;
+                    }
+                    if matches!(op, b"'" | b"\"") {
+                        self.move_text_line(0., -self.state.leading);
+                    }
                     let parts = match (op, text_operand) {
-                        (b"Tj", Some(value @ Value::Bytes(_))) => std::slice::from_ref(value),
+                        (b"Tj" | b"'" | b"\"", Some(value @ Value::Bytes(_))) => {
+                            std::slice::from_ref(value)
+                        }
                         (b"TJ", Some(Value::Array(parts))) => parts.as_slice(),
-                        _ => return Err(invalid("Tj requires a string and TJ requires an array")),
+                        _ => return Err(invalid("Expected a PDF text string or a TJ array")),
                     };
                     for part in parts {
                         d.control.check()?;
