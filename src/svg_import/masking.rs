@@ -201,6 +201,7 @@ impl Importer<'_> {
                 }
             }
             self.document.items.push(Item {
+                pdf_blending_profile: None,
                 hdr_grade: None,
                 pixel_warp: None,
                 metadata: None,

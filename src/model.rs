@@ -452,6 +452,9 @@ impl Content {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Item {
+    /// RGB blending space of an isolated group or clipped frame in native PDF delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_blending_profile: Option<crate::profiles::Profile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdr_grade: Option<crate::hdr::Grade>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -514,6 +517,7 @@ impl Item {
             mask: None,
             artwork_mask: None,
             metadata: None,
+            pdf_blending_profile: None,
             hdr_grade: None,
             pixel_warp: None,
             effects: vec![],
@@ -740,6 +744,24 @@ pub fn validate_controlled(
         }
         if !item.opacity.is_finite() || !(0.0..=1.0).contains(&item.opacity) {
             return Err(invalid("Opacity must be in 0..=1"));
+        }
+        if let Some(profile) = &item.pdf_blending_profile {
+            if document.kind != DocumentKind::Vector
+                || !matches!(
+                    item.content,
+                    Content::Group {
+                        isolated: true,
+                        knockout: false,
+                        ..
+                    }
+                ) && !matches!(&item.content, Content::Frame { frame } if frame.role == crate::boards::Role::Frame)
+            {
+                return Err(invalid(
+                    "A PDF blending profile requires an isolated vector group or placement frame",
+                )
+                .at_item(&item.id));
+            }
+            crate::profiles::rgb_blending_endpoint(profile).map_err(|e| e.at_item(&item.id))?;
         }
         geometry::validate_matrix(item.transform)?;
         let world = worlds[i];

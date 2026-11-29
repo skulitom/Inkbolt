@@ -338,6 +338,7 @@ pub(crate) fn validate(d: &Document, control: &crate::control::Control) -> Resul
             }
         }
         let virtual_item = Item {
+            pdf_blending_profile: None,
             hdr_grade: None,
             pixel_warp: None,
             metadata: None,

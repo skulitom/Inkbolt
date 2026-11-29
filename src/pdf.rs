@@ -132,10 +132,23 @@ struct Writer {
     profiled_paints: usize,
     blend_space: Option<String>,
     default_rgb: Option<usize>,
+    working_rgb_resource: Option<usize>,
     explicit_black_point: bool,
     reader_black_point: bool,
 }
 impl Writer {
+    fn use_rgb_blending(&mut self, profile: &crate::profiles::Profile) -> Result<bool, Error> {
+        let encoding = crate::profiles::rgb_blending_endpoint(profile)?;
+        let space = inks::device_space(self, &encoding)?;
+        let working_space = inks::device_space(self, &crate::swatches::device::display())?;
+        let working = space == working_space;
+        self.blend_space = Some(space);
+        if self.working_rgb_resource.is_none() {
+            self.working_rgb_resource = Some(self.add(working_space)?);
+        }
+        self.default_rgb = self.working_rgb_resource;
+        Ok(working)
+    }
     fn isolated_form(&mut self, stream: &Stream) -> Result<usize, Error> {
         let dictionary = format!(
             "/Type /XObject /Subtype /Form /BBox [{}] /Group << /S /Transparency /I true /CS {} >> /Resources {}",
@@ -780,7 +793,24 @@ fn preflight(document: &Document, display_blends: bool, native_cmyk: bool) -> Re
     // Validate each page's inputs here, including hidden items. The writer
     // charges only painted copies to the cumulative delivery budget.
     let mut pixels = 0;
+    let has_profiled_group = document
+        .items
+        .iter()
+        .any(|i| i.pdf_blending_profile.is_some());
     for (i, item) in document.items.iter().enumerate() {
+        if has_profiled_group
+            && (item.pdf_blending_profile.is_some() || item.content.is_knockout())
+            && scene::ancestors(document, i)?.iter().any(|&p| {
+                item.pdf_blending_profile.is_some() && document.items[p].content.is_knockout()
+                    || item.content.is_knockout()
+                        && document.items[p].pdf_blending_profile.is_some()
+            })
+        {
+            return Err(unsupported(
+                "Native PDF knockout across a calibrated group boundary is unsupported",
+            )
+            .at_item(&item.id));
+        }
         if !item.knockout_target.is_none() {
             return Err(unsupported("Vector PDF pages cannot preserve per-layer knockout targets. Use layered delivery to retain the edit or PNG to retain its appearance.").at_item(&item.id));
         }
@@ -1051,7 +1081,17 @@ fn items(
     } else {
         None
     };
-    for i in scene::children(document, parent.map(|p| p.id.as_str())) {
+    let children = scene::children(document, parent.map(|p| p.id.as_str()));
+    let calibrated_inks = writer.native_inks
+        && writer.blend_space.is_some()
+        && !output.scalar_artwork
+        && writer.form_depths.is_none()
+        && writer.form_visits.is_none();
+    let sole_calibrated_root = calibrated_inks
+        && parent.is_none()
+        && children.len() == 1
+        && crate::backgrounds::visible_matte(document).is_none();
+    for i in children {
         writer.control.check()?;
         let item = &document.items[i];
         if !item.visible
@@ -1063,6 +1103,22 @@ fn items(
             continue;
         }
         let world = scene::world_transform(document, i)?;
+        let enclosing = if let Some(profile) = &item.pdf_blending_profile {
+            if !writer.native_inks || output.scalar_artwork {
+                return Err(unsupported(
+                    "A retained PDF group blending profile requires native_inks vector delivery",
+                )
+                .at_item(&item.id));
+            }
+            let previous = (writer.blend_space.clone(), writer.default_rgb);
+            writer.use_rgb_blending(profile)?;
+            Some(previous)
+        } else {
+            None
+        };
+        let different_space = enclosing
+            .as_ref()
+            .is_some_and(|(previous, _)| *previous != writer.blend_space);
         let mut stream = Stream {
             default_rgb: writer.default_rgb,
             scalar_artwork: output.scalar_artwork,
@@ -1145,7 +1201,7 @@ fn items(
         } else if native_ink_leaf {
             "/I false".into()
         } else if isolated || knockout_group.is_some() {
-            if writer.ungrouped_page {
+            if writer.ungrouped_page && writer.blend_space.is_none() {
                 "/I true".into()
             } else {
                 format!("/I true /CS {}", writer.group_space())
@@ -1167,7 +1223,14 @@ fn items(
             && writer.blend_space.is_none()
             && writer.form_depths.is_none()
             && !writer.page_requires_backdrop;
-        let plain_container = (writer.ungrouped_page && !isolated || opaque_profile_frame)
+        // A sole frame already has an isolated page beneath it. Keep the clip
+        // without compositing its edges through a second transparency buffer.
+        let calibrated_frame =
+            sole_calibrated_root && matches!(item.content, Content::Frame { .. });
+        let plain_container = ((writer.ungrouped_page || calibrated_inks) && !isolated
+            || opaque_profile_frame
+            || calibrated_frame)
+            && !different_space
             && knockout_group.is_none()
             && item.blend == BlendMode::Normal;
         let group =
@@ -1190,6 +1253,10 @@ fn items(
             .as_ref()
             .map(|s| writer.isolated_form(s))
             .transpose()?;
+        if let Some((space, default)) = enclosing {
+            writer.blend_space = space;
+            writer.default_rgb = default;
+        }
         let intrinsic_mask = mask_state.map(|state| state.shape);
         if let Some(coverage) = union.as_deref_mut() {
             let footprint = separate.unwrap_or(id);
@@ -1372,25 +1439,9 @@ pub fn export_controlled(
         ..Writer::default()
     };
     let (color_profile, working_blend_space) = if let Some(profile) = &document.output_profile {
-        let encoding = crate::profiles::device::Endpoint {
-            space: crate::profiles::device::Space::Rgb,
-            profile: Some(profile.clone()),
-            untagged: crate::profiles::device::Untagged::Reject,
-        };
-        // A blending space requires conversion both to and from its PCS.
-        crate::profiles::device::Connection::new(
-            &encoding,
-            &encoding,
-            crate::profiles::Intent::RelativeColorimetric,
-        )?;
-        writer.blend_space = Some(inks::device_space(&mut writer, &encoding)?);
+        let working = writer.use_rgb_blending(profile)?;
         writer.explicit_black_point = true;
-        let source_space = inks::device_space(&mut writer, &crate::swatches::device::display())?;
-        // Profile streams are deduplicated by their exact ICC bytes. This also
-        // admits an explicitly embedded copy of the working profile.
-        let working = writer.blend_space.as_ref() == Some(&source_space);
-        writer.default_rgb = Some(writer.add(source_space)?);
-        let bytes = encoding.bytes()?;
+        let (bytes, _) = crate::profiles::resolve(profile)?;
         (
             Some(
                 json!({"icc_sha256":assets::sha256(&bytes),"icc_bytes":bytes.len(),"profile_embedded":true,"role":"ICCBased_RGB_page_and_isolated_group_blending","untagged_RGB":"explicit_builtin_srgb_DefaultRGB_in_every_resource_scope","rendering_intent":"retained_device_paint_intent;otherwise_relative_colorimetric","source_components_changed":false}),
@@ -1749,7 +1800,7 @@ pub fn export_controlled(
     let external_overprints = writer.external_overprints;
     let text_receipt = writer.text.receipt(options.text);
     let bytes = writer.finish(catalog, info)?;
-    let mut result = json!({"media_type":"application/pdf","encoding":"base64","data":STANDARD.encode(&bytes),"pages":receipts,"pdf":{"version":"1.7","include_bleed":options.include_bleed,"artboards":options.artboards,"path_commands":commands,"image_pixels":image_pixels,"text_glyphs":glyphs,"color":"DeviceRGB_encoded_working_samples_consumer_color_management","text":"vector_outlines","editable_source":"snapshot","deterministic":true},"losses":["Text is delivered as glyph outlines, without searchable text, embedded fonts or semantic tagging; retain the snapshot and pinned resources for editing.","Vector geometry remains paths. Ellipses use four cubic segments; complex strokes use the shared bounded outline evaluator.","DeviceRGB consumer color management, edge antialiasing and image sampling can differ from Inkbolt previews; this is not a print-profile or exact-pixel guarantee.","PDF does not carry the editable document model, guides, selections, channels or font controls. PDF reimport is not implemented."]});
+    let mut result = json!({"media_type":"application/pdf","encoding":"base64","data":STANDARD.encode(&bytes),"pages":receipts,"pdf":{"version":"1.7","include_bleed":options.include_bleed,"artboards":options.artboards,"path_commands":commands,"image_pixels":image_pixels,"text_glyphs":glyphs,"color":"DeviceRGB_encoded_working_samples_consumer_color_management","text":"vector_outlines","editable_source":"snapshot","deterministic":true},"losses":["Text is delivered as glyph outlines, without searchable text, embedded fonts or semantic tagging; retain the snapshot and pinned resources for editing.","Vector geometry remains paths. Ellipses use four cubic segments; complex strokes use the shared bounded outline evaluator.","DeviceRGB consumer color management, edge antialiasing and image sampling can differ from Inkbolt previews; this is not a print-profile or exact-pixel guarantee.","Keep the snapshot for the full editable document model, guides, selections, channels and font controls. Use pdf.import to recover supported page artwork."]});
     metadata::annotate(&mut result, packet.as_deref(), policy, false);
     if let Some((delivered, receipt)) = text_receipt {
         result["pdf"]["text"] = json!(delivered);

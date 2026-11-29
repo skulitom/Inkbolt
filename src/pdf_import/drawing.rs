@@ -2,6 +2,7 @@ use super::*;
 use crate::geometry::{map, multiply};
 use crate::model::{BlendMode, Clip, Content, FillRule, Geometry, Item, Matrix, identity};
 use crate::swatches::{PdfBlackPoint, ProfilePolicy};
+use std::rc::Rc;
 
 pub(super) struct Drawing<'a> {
     pub pdf: &'a Container<'a>,
@@ -16,6 +17,8 @@ pub(super) struct Drawing<'a> {
     pub swatches: print::Swatches,
     pub profiles: icc::Profiles,
     pub used_profiles: bool,
+    blend_profile: Option<Rc<icc::ProfileSpace>>,
+    pub used_form_profile: bool,
     first_ungrouped_incompatible: Option<(Id, usize)>,
     pub painted_swatches: BTreeSet<String>,
     device_rgb_group: bool,
@@ -30,6 +33,10 @@ pub(super) struct Drawing<'a> {
     pub remaining_bytes: usize,
     pub operations: usize,
 }
+struct Group {
+    isolated: bool,
+    profile: Option<Rc<icc::ProfileSpace>>,
+}
 #[derive(Clone)]
 pub(super) struct State {
     pub font: Option<Id>,
@@ -40,6 +47,8 @@ pub(super) struct State {
     pub matrix: Matrix,
     pub values: [f64; 4],
     pub space: color::FillSpace,
+    pub default_rgb: Option<Rc<icc::ProfileSpace>>,
+    calibrated_blend: bool,
     pub intent: crate::profiles::Intent,
     black_point: PdfBlackPoint,
     pub blend: BlendMode,
@@ -55,7 +64,15 @@ impl State {
     pub fn profile_policy(&self) -> ProfilePolicy {
         ProfilePolicy {
             intent: self.intent,
-            pdf_black_point: self.black_point,
+            // An unset source policy follows the reader. Calibrated exports
+            // set OFF at page entry, so keep this paint's effective default.
+            pdf_black_point: if self.calibrated_blend
+                && self.black_point == PdfBlackPoint::Inherited
+            {
+                PdfBlackPoint::ReaderDefault
+            } else {
+                self.black_point
+            },
         }
     }
     pub fn fill_paint(
@@ -65,7 +82,9 @@ impl State {
     ) -> Result<crate::paint::Paint, Error> {
         if !matches!(
             self.space,
-            color::FillSpace::Profile(_) | color::FillSpace::ProfiledSpot(_)
+            color::FillSpace::Profile(_)
+                | color::FillSpace::ProfiledSpot(_)
+                | color::FillSpace::Indexed(_, Some(_))
         ) && (self.intent != crate::profiles::Intent::RelativeColorimetric
             || self.black_point != PdfBlackPoint::Inherited)
         {
@@ -73,7 +92,12 @@ impl State {
                 "Explicit PDF black-point policy and nondefault rendering intent require a profiled fill",
             ));
         }
-        if self.fill_overprint && matches!(self.space, color::FillSpace::Profile(_)) {
+        if self.fill_overprint
+            && matches!(
+                self.space,
+                color::FillSpace::Profile(_) | color::FillSpace::Indexed(_, Some(_))
+            )
+        {
             return Err(unsupported(
                 "PDF ICCBased process overprint cannot be recovered as device CMYK overprint",
             ));
@@ -103,13 +127,33 @@ impl State {
     }
 }
 impl Drawing<'_> {
-    pub fn page_group(&mut self, value: &Value) -> Result<(), Error> {
-        self.group(value)?;
-        self.page_has_group = true;
-        self.cmyk_page_group = self.device_cmyk_group;
-        Ok(())
+    fn rgb_profile(&mut self, value: &Value) -> Result<Rc<icc::ProfileSpace>, Error> {
+        let Value::Array(parts) = self.pdf.resolve(value)? else {
+            return Err(unsupported("Expected an ICCBased RGB color space"));
+        };
+        if !parts
+            .first()
+            .map(|v| self.pdf.resolve(v))
+            .transpose()?
+            .is_some_and(|v| v.named(b"ICCBased"))
+        {
+            return Err(unsupported("Expected an ICCBased RGB color space"));
+        }
+        let p = self
+            .profiles
+            .read(self.pdf, parts, &mut self.remaining_bytes, self.control)?;
+        if p.space != crate::profiles::device::Space::Rgb {
+            return Err(unsupported("Expected three channels in the RGB profile"));
+        }
+        Ok(p)
     }
-    pub fn group(&mut self, value: &Value) -> Result<bool, Error> {
+    fn group(
+        &mut self,
+        value: &Value,
+        resources: &Dict,
+        default_rgb: Option<&Rc<icc::ProfileSpace>>,
+        page: bool,
+    ) -> Result<Group, Error> {
         let d = self.pdf.resolve(value)?.dict()?;
         allowed(d, &[b"Type", b"S", b"CS", b"I", b"K"])?;
         if !field(d, b"S")?.named(b"Transparency")
@@ -120,16 +164,61 @@ impl Drawing<'_> {
                 "Unsupported PDF transparency group color space or subtype",
             ));
         }
+        let isolated = match d.get(b"I".as_slice()) {
+            None | Some(Value::Bool(false)) => false,
+            Some(Value::Bool(true)) => true,
+            _ => return Err(invalid("Invalid PDF group isolation")),
+        };
+        let mut explicit_profile = None;
         if let Some(cs) = d.get(b"CS".as_slice()) {
-            let cs = self.pdf.resolve(cs)?;
-            if cs.named(b"DeviceRGB") {
-                self.device_rgb_group = true;
-            } else if cs.named(b"DeviceCMYK") {
+            let mut cs = self.pdf.resolve(cs)?;
+            if let Value::Name(name) = cs
+                && !matches!(
+                    name.as_slice(),
+                    b"DeviceRGB" | b"DeviceCMYK" | b"DeviceGray"
+                )
+            {
+                cs = self
+                    .pdf
+                    .resolve(resource(self.pdf, resources, b"ColorSpace", name)?)?;
+            }
+            let profile = if cs.named(b"DeviceRGB") {
+                default_rgb.cloned()
+            } else if matches!(cs, Value::Array(_)) {
+                Some(self.rgb_profile(cs)?)
+            } else if cs.named(b"DeviceCMYK") && self.blend_profile.is_none() {
                 self.device_cmyk_group = true;
+                None
             } else {
                 return Err(unsupported(
                     "Unsupported PDF transparency group color space",
                 ));
+            };
+            if let Some(p) = profile {
+                if page {
+                    let profile = self.profiles.retain(&p)?;
+                    crate::profiles::rgb_blending_endpoint(&profile)?;
+                    self.document.output_profile = Some(profile);
+                } else if isolated {
+                    explicit_profile = Some(p.clone());
+                    self.used_form_profile = true;
+                } else if self
+                    .blend_profile
+                    .as_ref()
+                    .is_none_or(|root| root.digest != p.digest)
+                {
+                    return Err(unsupported(
+                        "A nonisolated RGB form must match the enclosing blending profile",
+                    ));
+                }
+                self.blend_profile = Some(p);
+            } else if cs.named(b"DeviceRGB") {
+                if self.blend_profile.is_some() {
+                    return Err(unsupported(
+                        "A calibrated page cannot preserve a different form blending space",
+                    ));
+                }
+                self.device_rgb_group = true;
             }
         }
         if matches!(d.get(b"K".as_slice()),Some(v) if !matches!(v,Value::Bool(false))) {
@@ -137,14 +226,16 @@ impl Drawing<'_> {
                 "PDF knockout groups cannot yet be reopened as editable artwork",
             ));
         }
-        match d.get(b"I".as_slice()) {
-            None | Some(Value::Bool(false)) => Ok(false),
-            Some(Value::Bool(true)) => Ok(true),
-            _ => Err(invalid("Invalid PDF group isolation")),
-        }
+        Ok(Group {
+            isolated,
+            profile: explicit_profile,
+        })
     }
     pub fn native_page(&self) -> Result<bool, Error> {
-        if self.used_profiles && !self.cmyk_page_group {
+        if self.blend_profile.is_some() {
+            return Ok(false);
+        }
+        if (self.used_profiles || self.used_form_profile) && !self.cmyk_page_group {
             if self.page_has_group || self.device_rgb_group || self.device_cmyk_group {
                 return Err(unsupported(
                     "Editable profiled PDF pages require a DeviceCMYK page group or an ungrouped page with inherited form blending spaces",
@@ -182,6 +273,12 @@ impl Drawing<'_> {
         }
         Ok(native)
     }
+    pub fn placement_profile(&mut self) -> Result<Option<crate::profiles::Profile>, Error> {
+        self.blend_profile
+            .as_ref()
+            .map(|p| self.profiles.retain(p))
+            .transpose()
+    }
 }
 
 pub(super) fn resource<'a>(
@@ -195,21 +292,22 @@ pub(super) fn resource<'a>(
         .get(name)
         .ok_or_else(|| invalid("Undefined PDF drawing resource"))
 }
-fn check_resources(pdf: &Container, resources: &Dict) -> Result<(), Error> {
-    if let Some(cs) = resources.get(b"ColorSpace".as_slice()) {
-        let cs = pdf.resolve(cs)?.dict()?;
-        if [b"DefaultRGB".as_slice(), b"DefaultGray", b"DefaultCMYK"]
-            .iter()
-            .any(|k| cs.contains_key(*k))
+impl<'a> Drawing<'a> {
+    fn default_rgb(&mut self, resources: &Dict) -> Result<Option<Rc<icc::ProfileSpace>>, Error> {
+        let Some(cs) = resources.get(b"ColorSpace".as_slice()) else {
+            return Ok(None);
+        };
+        let cs = self.pdf.resolve(cs)?.dict()?;
+        if cs.contains_key(b"DefaultGray".as_slice()) || cs.contains_key(b"DefaultCMYK".as_slice())
         {
             return Err(unsupported(
-                "Remapped device color spaces are unsupported in PDF import",
+                "Remapped device gray or CMYK color spaces are unsupported in PDF import",
             ));
         }
+        cs.get(b"DefaultRGB".as_slice())
+            .map(|v| self.rgb_profile(v))
+            .transpose()
     }
-    Ok(())
-}
-impl<'a> Drawing<'a> {
     pub fn new(
         pdf: &'a Container<'a>,
         page_index: usize,
@@ -231,6 +329,8 @@ impl<'a> Drawing<'a> {
             images: Default::default(),
             swatches: Default::default(),
             used_profiles: false,
+            blend_profile: None,
+            used_form_profile: false,
             first_ungrouped_incompatible: None,
             painted_swatches: Default::default(),
             device_rgb_group: false,
@@ -265,6 +365,27 @@ impl<'a> Drawing<'a> {
             Content::Text { frame } => Some(&frame.style.fill),
             _ => None,
         };
+        if self.blend_profile.is_some() {
+            if blend != BlendMode::Normal {
+                return Err(unsupported(
+                    "Editable calibrated PDF pages require normal blending",
+                ));
+            }
+            if let Some(crate::paint::Paint::Named(r)) = fill
+                && matches!(
+                    self.swatches[&r.swatch].definition,
+                    crate::swatches::Definition::Process {
+                        color: crate::swatches::Process::Cmyk { .. }
+                    } | crate::swatches::Definition::Spot {
+                        alternate: crate::swatches::Process::Cmyk { .. }
+                    }
+                )
+            {
+                return Err(unsupported(
+                    "CMYK colors on a calibrated RGB page require an explicit source profile",
+                ));
+            }
+        }
         let native_compatible = if let Some(crate::paint::Paint::Named(reference)) = fill {
             self.painted_swatches.insert(reference.swatch.clone());
             self.used_profiles |= matches!(
@@ -294,10 +415,12 @@ impl<'a> Drawing<'a> {
             Some(crate::paint::Paint::Precise(color)) => color.rgba[3] == 1.,
             _ => matches!(&content, Content::Group { .. }),
         };
-        if !opaque_fill || opacity != 1. || blend != BlendMode::Normal {
+        if self.blend_profile.is_none()
+            && (!opaque_fill || opacity != 1. || blend != BlendMode::Normal)
+        {
             self.first_ungrouped_incompatible.get_or_insert(loc);
         }
-        if !native_compatible || blend != BlendMode::Normal {
+        if self.blend_profile.is_none() && (!native_compatible || blend != BlendMode::Normal) {
             self.first_incompatible_ink.get_or_insert(loc);
         }
         self.document.items.push(Item {
@@ -375,8 +498,14 @@ impl<'a> Drawing<'a> {
         contents: Option<&Value>,
         resources: &Dict,
         matrix: Matrix,
+        group: Option<&Value>,
     ) -> Result<(), Error> {
-        check_resources(self.pdf, resources)?;
+        let default_rgb = self.default_rgb(resources)?;
+        if let Some(v) = group {
+            self.group(v, resources, default_rgb.as_ref(), true)?;
+            self.page_has_group = true;
+            self.cmyk_page_group = self.device_cmyk_group;
+        }
         let Some(v) = contents else { return Ok(()) };
         let mut program = program::Program::default();
         let pdf = self.pdf;
@@ -413,6 +542,8 @@ impl<'a> Drawing<'a> {
             in_isolated_or_faded_form: false,
             values: [0.; 4],
             space: color::FillSpace::Gray,
+            default_rgb,
+            calibrated_blend: self.blend_profile.is_some(),
             intent: Default::default(),
             black_point: PdfBlackPoint::Inherited,
             blend: Default::default(),
@@ -434,6 +565,14 @@ impl<'a> Drawing<'a> {
         let id = reference(v)?;
         let d = pdf.stream_dict(id)?;
         if field(d, b"Subtype")?.named(b"Image") {
+            if let Some(profile) = &state.default_rgb
+                && color::rgb_samples(pdf, field(d, b"ColorSpace")?)?
+                && !profile.is_working_rgb()?
+            {
+                return Err(unsupported(
+                    "An RGB image with a remapped profile requires calibrated image samples",
+                ));
+            }
             if state.intent != crate::profiles::Intent::RelativeColorimetric
                 || state.black_point != PdfBlackPoint::Inherited
             {
@@ -503,10 +642,19 @@ impl<'a> Drawing<'a> {
         }
         let [l, b, r, t] = rect(pdf, field(d, b"BBox")?)?;
         let corners = [[l, b], [r, b], [r, t], [l, t]].map(|p| map(next.matrix, p));
-        let is_group = d
+        let local = d
+            .get(b"Resources".as_slice())
+            .map(|v| pdf.resolve(v)?.dict())
+            .transpose()?
+            .unwrap_or(resources);
+        next.default_rgb = self.default_rgb(local)?;
+        let enclosing = self.blend_profile.clone();
+        let group = d
             .get(b"Group".as_slice())
-            .map(|v| self.group(v))
+            .map(|v| self.group(v, local, next.default_rgb.as_ref(), false))
             .transpose()?;
+        let is_group = group.as_ref().map(|g| g.isolated);
+        next.calibrated_blend = self.blend_profile.is_some();
         if is_group == Some(false) && state.blend != BlendMode::Normal {
             return Err(unsupported(
                 "A nonisolated PDF transparency group with an invocation blend cannot be represented",
@@ -542,15 +690,14 @@ impl<'a> Drawing<'a> {
             composite,
             loc,
         )?;
-        let local = d
-            .get(b"Resources".as_slice())
-            .map(|v| pdf.resolve(v)?.dict())
-            .transpose()?
-            .unwrap_or(resources);
-        check_resources(pdf, local)?;
+        if let Some(profile) = group.and_then(|g| g.profile) {
+            let item = self.document.items.last_mut().expect("isolated PDF group");
+            item.pdf_blending_profile = Some(self.profiles.retain(&profile)?);
+        }
         let mut program = program::Program::default();
         program.append(id, self.decode(id)?);
         program.run(self, local, next)?;
+        self.blend_profile = enclosing;
         self.active.remove(&id);
         Ok(())
     }

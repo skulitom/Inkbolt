@@ -45,6 +45,12 @@ copies. Set `reuse_spot_plates` to `true` inside the transfer and edit each
 copy's tint on its own path. The [transfer guide](TRANSFER.md#resources-and-document-context)
 describes how the destination matches plates.
 
+On source builds after v0.86.0, a frame imported from a PDF with an RGB ICC
+page blending profile carries that profile to its destination. Export the
+destination sheet with its native-ink PDF options to retain the translucent
+overlap inside the frame. A working-sRGB raster preview can differ there.
+[Profiled frame transfer and reader comparisons](PDF.md#reopening-earlier-print-proofs)
+
 To preserve the physical size at a different destination resolution, use
 `destination_ppi / 72` for both diagonal scale factors. A later move needs
 only the copied root ID and its new transform. The saved revision contains

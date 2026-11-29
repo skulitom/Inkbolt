@@ -237,7 +237,7 @@ impl drawing::Drawing<'_> {
                 "Editable PDF text requires an opaque normal fill",
             ));
         }
-        self.used_indexed_fill |= matches!(state.space, color::FillSpace::Indexed(_));
+        self.used_indexed_fill |= matches!(state.space, color::FillSpace::Indexed(..));
         let paint = state.fill_paint(&mut self.swatches, &mut self.profiles)?;
         if let crate::paint::Paint::Named(reference) = &paint
             && !reference.overprint.is_knockout()

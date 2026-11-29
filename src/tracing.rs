@@ -437,6 +437,7 @@ fn contours(
         let id = format!("trace-color-{i}");
         reports.push(json!({"item_id":id,"rgba":color,"pixels":counts[&color],"area":area2/2,"perimeter":perimeter,"components":components,"holes":holes,"commands":commands.len()}));
         items.push(Item {
+            pdf_blending_profile: None,
             hdr_grade: None,
             pixel_warp: None,
             metadata: None,

@@ -10,7 +10,7 @@ pub(super) enum FillSpace {
     Spot(String),
     ProfiledSpot(String),
     Profile(Rc<icc::ProfileSpace>),
-    Indexed(Rc<[[u8; 3]]>),
+    Indexed(Rc<[[u8; 3]]>, Option<Rc<icc::ProfileSpace>>),
 }
 
 impl FillSpace {
@@ -18,10 +18,11 @@ impl FillSpace {
         drawing: &mut drawing::Drawing,
         resources: &Dict,
         name: &[u8],
+        default_rgb: Option<&Rc<icc::ProfileSpace>>,
     ) -> Result<Self, Error> {
         match name {
             b"DeviceGray" => return Ok(Self::Gray),
-            b"DeviceRGB" => return Ok(Self::Rgb),
+            b"DeviceRGB" => return Ok(Self::rgb(default_rgb)),
             b"DeviceCMYK" => return Ok(Self::Cmyk),
             b"Pattern" => {
                 return Err(unsupported("Unsupported PDF fill color space"));
@@ -36,7 +37,7 @@ impl FillSpace {
             return Ok(Self::Gray);
         }
         if value.named(b"DeviceRGB") {
-            return Ok(Self::Rgb);
+            return Ok(Self::rgb(default_rgb));
         }
         if value.named(b"DeviceCMYK") {
             return Ok(Self::Cmyk);
@@ -52,10 +53,18 @@ impl FillSpace {
                     .map(Self::Profile);
             }
             if family.named(b"Separation") {
-                return print::separation(drawing, parts);
+                return print::separation(drawing, parts, default_rgb);
             }
         }
-        Ok(Self::Indexed(palette(pdf, value, remaining, control)?))
+        let rgb = rgb_samples(pdf, value)?;
+        Ok(Self::Indexed(
+            palette(pdf, value, remaining, control)?,
+            default_rgb.filter(|_| rgb).cloned(),
+        ))
+    }
+
+    pub fn rgb(default: Option<&Rc<icc::ProfileSpace>>) -> Self {
+        default.cloned().map_or(Self::Rgb, Self::Profile)
     }
 
     pub fn initial(&self) -> [f64; 4] {
@@ -118,8 +127,19 @@ impl FillSpace {
             }
             Self::Gray => [a; 3],
             Self::Rgb => [a, b, c],
-            Self::Indexed(table) => table[a.round().clamp(0., (table.len() - 1) as f64) as usize]
-                .map(|v| f64::from(v) / 255.),
+            Self::Indexed(table, profile) => {
+                let rgb = table[a.round().clamp(0., (table.len() - 1) as f64) as usize]
+                    .map(|v| f64::from(v) / 255.);
+                if let Some(p) = profile {
+                    let [r, g, b] = rgb;
+                    return Ok(named(
+                        profiles.swatch(p, [r, g, b, 0.], policy, swatches)?,
+                        1.,
+                        None,
+                    ));
+                }
+                rgb
+            }
         };
         let rgba = [r, g, b, alpha];
         let bytes = rgba.map(|v| (v * 255.).round() as u8);
@@ -129,6 +149,18 @@ impl FillSpace {
             Paint::Precise(Precise { rgba })
         })
     }
+}
+
+/// Which admitted sample spaces take their components from device RGB?
+pub(super) fn rgb_samples(pdf: &Container, space: &Value) -> Result<bool, Error> {
+    let space = pdf.resolve(space)?;
+    if let Value::Array(parts) = space
+        && let [family, base, _, _] = parts.as_slice()
+        && pdf.resolve(family)?.named(b"Indexed")
+    {
+        return Ok(pdf.resolve(base)?.named(b"DeviceRGB"));
+    }
+    Ok(space.named(b"DeviceRGB"))
 }
 
 pub(super) fn palette(

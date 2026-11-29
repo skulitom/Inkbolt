@@ -440,7 +440,7 @@ impl Execution {
                     let clip_rule = self.clip.take();
                     if op != b"n" {
                         d.used_indexed_fill |=
-                            matches!(self.state.space, color::FillSpace::Indexed(_));
+                            matches!(self.state.space, color::FillSpace::Indexed(..));
                         let paint = self.state.fill_paint(&mut d.swatches, &mut d.profiles)?;
                         d.add(
                             self.state.parent.clone(),
@@ -505,7 +505,8 @@ impl Execution {
             }
             b"cs" => {
                 let cs = name(operands)?;
-                self.state.space = color::FillSpace::select(d, resources, &cs)?;
+                self.state.space =
+                    color::FillSpace::select(d, resources, &cs, self.state.default_rgb.as_ref())?;
                 self.state.values = self.state.space.initial();
             }
             b"ri" => self.state.intent = icc::intent(&name(operands)?)?,
@@ -513,7 +514,9 @@ impl Execution {
                 d.used_device_color_in_path |= !self.path.is_empty();
                 match op {
                     b"g" => self.state.space = color::FillSpace::Gray,
-                    b"rg" => self.state.space = color::FillSpace::Rgb,
+                    b"rg" => {
+                        self.state.space = color::FillSpace::rgb(self.state.default_rgb.as_ref())
+                    }
                     b"k" => self.state.space = color::FillSpace::Cmyk,
                     _ => {}
                 }
@@ -526,7 +529,7 @@ impl Execution {
                     }
                     _ => unreachable!("PDF fill spaces have one, three or four components"),
                 };
-                if !matches!(self.state.space, color::FillSpace::Indexed(_))
+                if !matches!(self.state.space, color::FillSpace::Indexed(..))
                     && values.iter().any(|v| !(0. ..=1.).contains(v))
                 {
                     return Err(unsupported("PDF color components outside the unit range"));

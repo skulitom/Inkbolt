@@ -6,7 +6,11 @@ use crate::{
 };
 use serde_json::{Value, json};
 
-pub(crate) fn enclose(document: &mut Document, size: [f64; 2]) -> Result<Value, Error> {
+pub(crate) fn enclose(
+    document: &mut Document,
+    size: [f64; 2],
+    profile: Option<crate::profiles::Profile>,
+) -> Result<Value, Error> {
     const ROOT: &str = "placed-page";
     if document.items.len() >= document.resource_profile.items() {
         return Err(Error::new(
@@ -29,14 +33,13 @@ pub(crate) fn enclose(document: &mut Document, size: [f64; 2]) -> Result<Value, 
             item.parent = Some(ROOT.to_owned());
         }
     }
-    document.items.insert(
-        0,
-        Item::new(
-            ROOT.to_owned(),
-            Content::Frame {
-                frame: Box::new(frame),
-            },
-        ),
+    let mut item = Item::new(
+        ROOT.to_owned(),
+        Content::Frame {
+            frame: Box::new(frame),
+        },
     );
+    item.pdf_blending_profile = profile;
+    document.items.insert(0, item);
     Ok(json!({"item_id":ROOT,"size_pt":size}))
 }

@@ -10,8 +10,15 @@ use std::rc::Rc;
 
 pub(super) struct ProfileSpace {
     pub space: Space,
-    digest: String,
+    pub digest: String,
     encoded: String,
+}
+
+impl ProfileSpace {
+    pub fn is_working_rgb(&self) -> Result<bool, Error> {
+        Ok(self.space == Space::Rgb
+            && self.digest == crate::assets::sha256(&crate::swatches::device::display().bytes()?))
+    }
 }
 
 struct SpotUse {
@@ -240,15 +247,9 @@ impl Profiles {
         components: Vec<f64>,
         policy: ProfilePolicy,
     ) -> Result<Process, Error> {
-        self.snapshot_remaining = self
-            .snapshot_remaining
-            .checked_sub(source.encoded.len())
-            .ok_or_else(|| limit("PDF profile declarations exceed the editable snapshot budget"))?;
         let encoding = Endpoint {
             space: source.space,
-            profile: Some(profiles::Profile::Icc {
-                data: source.encoded.clone(),
-            }),
+            profile: Some(self.retain(source)?),
             untagged: Default::default(),
         };
         Ok(Process::Device {
@@ -256,6 +257,16 @@ impl Profiles {
             components,
             intent: policy.intent,
             pdf_black_point: policy.pdf_black_point,
+        })
+    }
+
+    pub fn retain(&mut self, source: &ProfileSpace) -> Result<profiles::Profile, Error> {
+        self.snapshot_remaining = self
+            .snapshot_remaining
+            .checked_sub(source.encoded.len())
+            .ok_or_else(|| limit("PDF profile declarations exceed the editable snapshot budget"))?;
+        Ok(profiles::Profile::Icc {
+            data: source.encoded.clone(),
         })
     }
 }

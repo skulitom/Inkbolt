@@ -72,6 +72,7 @@ pub(super) fn apply(
                 mask: None,
                 artwork_mask: None,
                 filters: vec![],
+                pdf_blending_profile: None,
                 hdr_grade: None,
                 pixel_warp: None,
                 metadata: None,

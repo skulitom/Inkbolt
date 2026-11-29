@@ -231,6 +231,7 @@ impl Importer<'_> {
             knockout_target: Default::default(),
             coverage: crate::coverage::Mode::Smooth {},
             blend: BlendMode::Normal,
+            pdf_blending_profile: None,
             hdr_grade: None,
             pixel_warp: None,
             metadata: None,

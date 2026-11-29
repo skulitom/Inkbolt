@@ -393,11 +393,18 @@ fn read_page(
         text::Fonts::new(options.fonts, control)?,
         control,
     );
-    if let Some(v) = page.get(b"Group".as_slice()) {
-        drawing.page_group(v)?;
-    }
-    drawing.page(page.get(b"Contents".as_slice()), resources, matrix)?;
+    drawing.page(
+        page.get(b"Contents".as_slice()),
+        resources,
+        matrix,
+        page.get(b"Group".as_slice()),
+    )?;
     let native = drawing.native_page()?;
+    let placement_profile = if options.as_placement {
+        drawing.placement_profile()?
+    } else {
+        None
+    };
     let mut document = drawing.document;
     if native && let Some(canvas) = &mut document.vector_canvas {
         canvas.process_space = crate::vector_canvas::ProcessSpace::Cmyk;
@@ -409,7 +416,7 @@ fn read_page(
     document.assets = drawing.images.assets;
     let placement = options
         .as_placement
-        .then(|| crate::page_placement::enclose(&mut document, size))
+        .then(|| crate::page_placement::enclose(&mut document, size, placement_profile))
         .transpose()?;
     crate::model::validate_controlled(&document, control)?;
     if serde_json::to_vec(&document)
@@ -433,6 +440,9 @@ fn read_page(
         "Painted geometry is recovered as editable paths with new item IDs. Original shape types, names, stroke construction and authoring history cannot be inferred.",
         "Selected page artwork is placed in physical points. Page boxes are returned as source coordinates. Metadata and other pages stay in the source file.",
     ];
+    if document.output_profile.is_some() || drawing.used_form_profile {
+        losses.push("PDF delivery retains the RGB blending profile. Raster previews composite the artwork in working sRGB.");
+    }
     if default_transition {
         losses.push("The empty page transition dictionary has the default replacement effect. Presentation settings remain in the source PDF.");
     }
@@ -480,6 +490,14 @@ fn read_page(
         });
         result["page"]["pdf_options"] =
             json!({"color": if native {"native_inks"} else {"native_inks_ungrouped"}});
+    }
+    if document.output_profile.is_some() {
+        result["color_policy"] = json!("retained_ICC_RGB_page_blending_and_source_paints");
+        result["page"]["pdf_options"] = json!({"color":"native_inks"});
+    } else if drawing.used_form_profile {
+        result["color_policy"] = json!("retained_ICC_RGB_form_blending_and_source_paints");
+        result["page"]["pdf_options"] =
+            json!({"color":if native {"native_inks"} else {"native_inks_ungrouped"}});
     }
     if !drawing.images.sources.is_empty() {
         result["image_sources"] = json!(drawing.images.sources);

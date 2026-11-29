@@ -1011,6 +1011,7 @@ pub(crate) fn outline_item(
     let mut parent = original.id.clone();
     let mut additions = Vec::new();
     let template = |id: String, parent: String, content: Content| Item {
+        pdf_blending_profile: None,
         hdr_grade: None,
         pixel_warp: None,
         metadata: None,

@@ -204,7 +204,7 @@ pub fn import(
         }
     }
     drawing.finish()?;
-    let placement = crate::page_placement::enclose(&mut document, size)?;
+    let placement = crate::page_placement::enclose(&mut document, size, None)?;
     crate::model::validate_controlled(&document, control)?;
     if serde_json::to_vec(&document)
         .map_err(|e| invalid(&e.to_string()))?

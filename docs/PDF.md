@@ -158,8 +158,9 @@ comparisons were exact on opaque images and within one 8-bit channel level on
 images with alpha.
 
 Unsupported text operators, inline images, stencil masks, interpolated
-images, preblended soft masks, shadings, CMYK images, remapped color
-spaces, graphics-state masks, knockout, annotations and unsupported blend modes return an error.
+images, preblended soft masks, shadings, CMYK images, remapped gray or CMYK,
+images with a nonworking RGB default, graphics-state masks, knockout,
+annotations and unsupported blend modes return an error.
 Content errors identify the selected page and object, with a byte offset for
 drawing operators. Import applies the classic container reader's object and
 page limits, a 16 MiB source and cumulative decoded-stream budget, and the
@@ -398,25 +399,40 @@ check how agents used the same build.
 
 ### Reopening earlier print proofs
 
-Windows and WSL Linux attempted to reopen 35 distinct Inkbolt PDFs as editable
-frames on source build `c9a1635`. These files came from three earlier
-print-mark acceptance runs and nine native knockout controls. Both hosts
-reopened the same unmarked display page and reported the same first refusal
-on each of the other 34 files.
+Source builds after v0.86.0 retain the exact RGB ICC blending profile on a
+page and on an explicitly calibrated isolated form. An imported placement
+keeps the page profile on the frame. PDF delivery uses that profile when the
+frame moves onto a sheet with a different profile. Pass the import receipt's
+`page.pdf_options` for standalone export. Working-sRGB raster previews can
+differ from the calibrated PDF where translucent colors overlap.
 
-| First refusal | Files |
+A resource dictionary's `DefaultRGB` sets the source profile for RGB fills,
+RGB-based palette entries and RGB spot alternates painted within its scope.
+The profile and original component values stay editable. A nonisolated form
+that changes the enclosing profile, a non-normal blend in a calibrated group,
+and images that need a different RGB sample profile produce a refusal.
+[PDF transparency groups](https://pdf-issues.pdfa.org/32000-2-2020/clause11.html)
+
+Of 35 distinct PDFs from earlier print-mark and knockout tests, **9 now reopen
+as editable frames and export on Windows and WSL Linux**, up from 1 on
+`c9a1635`. The nine exported PDFs and their snapshots were byte-identical
+across hosts. At 72, 144 and 288 dpi, all 165 RGB and separation
+comparisons matched the source exactly. The readers were MuPDF for RGB and
+individual process and spot plates, and Poppler for RGB.
+
+| Outcome on the archived PDFs | Files |
 | --- | ---: |
-| Transparency group color space | 11 |
-| Graphics-state soft mask | 9 |
-| Remapped device color space | 7 |
-| Stroking color-space operator `CS` | 5 |
-| Mixed artwork outside the native page contract | 2 |
+| Reopened and exported | 9 |
+| First refusal at stroking color-space selection (`CS`) | 15 |
+| First refusal at a graphics-state soft mask | 9 |
+| First refusal at mixed artwork outside the native page contract | 2 |
 
-The next import target is the page's RGB blending profile and its resource
-dictionary's `DefaultRGB`. In an independent control, changing the blending
-profile alone changed the translucent overlap in MuPDF and Ghostscript.
-Poppler rendered both controls identically. The controls distinguish readers
-that can detect a dropped profile in this particular document.
+Three separate transfer tests placed a linear RGB frame on sRGB and CMYK
+sheets, and an sRGB frame on a linear RGB sheet. Each test moved the frame,
+exported both positions and reopened each delivery. MuPDF, Ghostscript and
+Poppler matched the independently authored references on all 108 RGB
+comparisons at the three resolutions. Removing just the frame profile changed
+the overlap in MuPDF and Ghostscript. Poppler rendered those controls identically.
 
 ### Opening writer-generated drawing and image pages
 

@@ -34,6 +34,7 @@ pub(super) fn spot_id(plate: &str) -> String {
 pub(super) fn separation(
     drawing: &mut drawing::Drawing,
     parts: &[Value],
+    default_rgb: Option<&std::rc::Rc<icc::ProfileSpace>>,
 ) -> Result<color::FillSpace, Error> {
     let pdf = drawing.pdf;
     let [_, name, base, function] = parts else {
@@ -52,12 +53,18 @@ pub(super) fn separation(
     let base = pdf.resolve(base)?;
     let remaining = &mut drawing.remaining_bytes;
     let control = drawing.control;
-    if let Value::Array(parts) = base
+    let profile = if let Value::Array(parts) = base
         && let Some(family) = parts.first()
         && pdf.resolve(family)?.named(b"ICCBased")
     {
+        Some(drawing.profiles.read(pdf, parts, remaining, control)?)
+    } else if base.named(b"DeviceRGB") {
+        default_rgb.cloned()
+    } else {
+        None
+    };
+    if let Some(profile) = profile {
         use crate::profiles::device::Space;
-        let profile = drawing.profiles.read(pdf, parts, remaining, control)?;
         let components = match profile.space {
             Space::Gray => tint_ramp(pdf, function, [1.], remaining, control)?.to_vec(),
             Space::Rgb => tint_ramp(pdf, function, [1.; 3], remaining, control)?.to_vec(),
