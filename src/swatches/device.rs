@@ -126,6 +126,7 @@ pub(crate) fn apply(
         encoding,
         components,
         intent,
+        pdf_black_point: Default::default(),
     };
     color.validate()?;
     let after = Swatch {

@@ -295,6 +295,37 @@ the cyan, magenta, yellow, black and named spot plates against independently
 authored PDFs. The edit changed the magenta, yellow, black and spot plates
 in both readers. The cyan plate stayed identical.
 
+### Editing fills with embedded color profiles
+
+Source builds after v0.86.0 reopen ICCBased Gray, RGB and CMYK path fills
+and searchable text. Each paint refers to a swatch that holds its original
+ICC bytes, component values and rendering intent. To change the color,
+copy the swatch declaration, edit `definition.color.components` and submit
+it with the `swatch` operation. All artwork using that swatch takes the edit.
+Font binding for editable text follows the same rules as for other labels.
+
+Pass the import receipt's `page.pdf_options` to `document.export`. An
+explicit DeviceCMYK page group uses `native_inks`. A source without a page
+group uses `native_inks_ungrouped`. Adding a group can visibly shift a
+calibrated fill. Inkbolt also preserves whether the source inherited its
+black-point setting or explicitly selected PDF 2.0 `Default` or `OFF`.
+For searchable text, add `"text":"require_searchable"` to those options.
+
+Each profile channel must cover 0 to 1. The optional alternate must be the
+corresponding device space. Ungrouped import accepts opaque normal fills,
+including ordinary RGB artwork alongside calibrated paths, and retains
+clipping. Grouped native pages can also retain fill and group opacity.
+Profiled images, spot alternates using an ICC profile, profiled process
+overprint and explicit black-point compensation `ON` remain unsupported.
+Ungrouped export requires an unmarked page without a document output profile.
+
+Windows and Linux reopened six previously rejected PDFs, changed one component
+in each and delivered byte-identical files. Three source pages were independently
+constructed and three came from the native ink writer. MuPDF and Poppler each
+matched all 72 RGB image comparisons against the sources and separate edited
+references at 72, 144 and 288 dpi. Half the comparisons used a clipped placement.
+Every component edit produced a visible change in both readers.
+
 ### Opening writer-generated drawing and image pages
 
 Some PDF writers select a default font and line spacing before drawing

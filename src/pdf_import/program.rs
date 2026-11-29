@@ -277,7 +277,12 @@ impl Execution {
         }
         // Fill and graphics-state changes between shown strings also apply
         // to subsequent page objects until restored.
-        if self.in_text && !matches!(op, b"g" | b"rg" | b"k" | b"cs" | b"sc" | b"scn" | b"gs") {
+        if self.in_text
+            && !matches!(
+                op,
+                b"g" | b"rg" | b"k" | b"cs" | b"sc" | b"scn" | b"gs" | b"ri"
+            )
+        {
             match op {
                 b"ET" => {
                     args::<0>(operands)?;
@@ -436,7 +441,7 @@ impl Execution {
                     if op != b"n" {
                         d.used_indexed_fill |=
                             matches!(self.state.space, color::FillSpace::Indexed(_));
-                        let paint = self.state.fill_paint(&mut d.swatches)?;
+                        let paint = self.state.fill_paint(&mut d.swatches, &mut d.profiles)?;
                         d.add(
                             self.state.parent.clone(),
                             Content::Vector {
@@ -500,16 +505,10 @@ impl Execution {
             }
             b"cs" => {
                 let cs = name(operands)?;
-                self.state.space = color::FillSpace::select(
-                    d.pdf,
-                    resources,
-                    &cs,
-                    &mut d.swatches,
-                    &mut d.remaining_bytes,
-                    d.control,
-                )?;
+                self.state.space = color::FillSpace::select(d, resources, &cs)?;
                 self.state.values = self.state.space.initial();
             }
+            b"ri" => self.state.intent = icc::intent(&name(operands)?)?,
             b"rg" | b"g" | b"k" | b"sc" | b"scn" => {
                 d.used_device_color_in_path |= !self.path.is_empty();
                 match op {
@@ -518,15 +517,14 @@ impl Execution {
                     b"k" => self.state.space = color::FillSpace::Cmyk,
                     _ => {}
                 }
-                let values = match &self.state.space {
-                    color::FillSpace::Gray
-                    | color::FillSpace::Indexed(_)
-                    | color::FillSpace::Spot(_) => [args::<1>(operands)?[0], 0., 0., 0.],
-                    color::FillSpace::Cmyk => args::<4>(operands)?,
-                    color::FillSpace::Rgb => {
+                let values = match self.state.space.components() {
+                    1 => [args::<1>(operands)?[0], 0., 0., 0.],
+                    4 => args::<4>(operands)?,
+                    3 => {
                         let [r, g, b] = args(operands)?;
                         [r, g, b, 0.]
                     }
+                    _ => unreachable!("PDF fill spaces have one, three or four components"),
                 };
                 if !matches!(self.state.space, color::FillSpace::Indexed(_))
                     && values.iter().any(|v| !(0. ..=1.).contains(v))

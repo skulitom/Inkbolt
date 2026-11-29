@@ -1,6 +1,7 @@
 use super::*;
 use crate::geometry::{map, multiply};
 use crate::model::{BlendMode, Clip, Content, FillRule, Geometry, Item, Matrix, identity};
+use crate::swatches::PdfBlackPoint;
 
 pub(super) struct Drawing<'a> {
     pub pdf: &'a Container<'a>,
@@ -13,10 +14,14 @@ pub(super) struct Drawing<'a> {
     pub mapping: Vec<serde_json::Value>,
     pub images: image::Images,
     pub swatches: print::Swatches,
+    pub profiles: icc::Profiles,
+    pub used_profiles: bool,
+    first_ungrouped_incompatible: Option<(Id, usize)>,
     pub painted_swatches: BTreeSet<String>,
     device_rgb_group: bool,
     device_cmyk_group: bool,
     cmyk_page_group: bool,
+    page_has_group: bool,
     first_incompatible_ink: Option<(Id, usize)>,
     pub used_indexed_fill: bool,
     pub used_device_color_in_path: bool,
@@ -35,6 +40,8 @@ pub(super) struct State {
     pub matrix: Matrix,
     pub values: [f64; 4],
     pub space: color::FillSpace,
+    pub intent: crate::profiles::Intent,
+    black_point: PdfBlackPoint,
     pub blend: BlendMode,
     pub alpha: f64,
     fill_overprint: bool,
@@ -45,8 +52,32 @@ pub(super) struct State {
     clip_bounds: [f64; 4],
 }
 impl State {
-    pub fn fill_paint(&self, swatches: &mut print::Swatches) -> Result<crate::paint::Paint, Error> {
-        let mut paint = self.space.paint(self.values, self.alpha, swatches)?;
+    pub fn fill_paint(
+        &self,
+        swatches: &mut print::Swatches,
+        profiles: &mut icc::Profiles,
+    ) -> Result<crate::paint::Paint, Error> {
+        if !matches!(self.space, color::FillSpace::Profile(_))
+            && (self.intent != crate::profiles::Intent::RelativeColorimetric
+                || self.black_point != PdfBlackPoint::Inherited)
+        {
+            return Err(unsupported(
+                "Explicit PDF black-point policy and nondefault rendering intent require a profiled fill",
+            ));
+        }
+        if self.fill_overprint && matches!(self.space, color::FillSpace::Profile(_)) {
+            return Err(unsupported(
+                "PDF ICCBased process overprint cannot be recovered as device CMYK overprint",
+            ));
+        }
+        let mut paint = self.space.paint(
+            self.values,
+            self.alpha,
+            swatches,
+            profiles,
+            self.intent,
+            self.black_point,
+        )?;
         if self.fill_overprint {
             let crate::paint::Paint::Named(reference) = &mut paint else {
                 return Err(unsupported(
@@ -67,6 +98,7 @@ impl State {
 impl Drawing<'_> {
     pub fn page_group(&mut self, value: &Value) -> Result<(), Error> {
         self.group(value)?;
+        self.page_has_group = true;
         self.cmyk_page_group = self.device_cmyk_group;
         Ok(())
     }
@@ -105,6 +137,24 @@ impl Drawing<'_> {
         }
     }
     pub fn native_page(&self) -> Result<bool, Error> {
+        if self.used_profiles && !self.cmyk_page_group {
+            if self.page_has_group || self.device_rgb_group || self.device_cmyk_group {
+                return Err(unsupported(
+                    "Editable profiled PDF pages require a DeviceCMYK page group or an ungrouped page with inherited form blending spaces",
+                ));
+            }
+            if let Some((id, offset)) = self.first_ungrouped_incompatible {
+                return Err(located(
+                    unsupported(
+                        "Ungrouped profiled PDF pages require opaque normal vector fills or text",
+                    ),
+                    self.page_index,
+                    id,
+                    Some(offset),
+                ));
+            }
+            return Ok(false);
+        }
         let native = self.device_cmyk_group || !self.painted_swatches.is_empty();
         if native {
             if let Some((id, offset)) = self.first_incompatible_ink {
@@ -167,15 +217,19 @@ impl<'a> Drawing<'a> {
             page_size,
             control,
             profile: document.resource_profile,
+            profiles: icc::Profiles::new(document.resource_profile.bytes()),
             document,
             fonts,
             mapping: vec![],
             images: Default::default(),
             swatches: Default::default(),
+            used_profiles: false,
+            first_ungrouped_incompatible: None,
             painted_swatches: Default::default(),
             device_rgb_group: false,
             device_cmyk_group: false,
             cmyk_page_group: false,
+            page_has_group: false,
             first_incompatible_ink: None,
             used_indexed_fill: false,
             used_device_color_in_path: false,
@@ -206,10 +260,25 @@ impl<'a> Drawing<'a> {
         };
         let native_compatible = if let Some(crate::paint::Paint::Named(reference)) = fill {
             self.painted_swatches.insert(reference.swatch.clone());
+            self.used_profiles |= matches!(
+                self.swatches[&reference.swatch].definition,
+                crate::swatches::Definition::Process {
+                    color: crate::swatches::Process::Device { .. }
+                }
+            );
             opacity == 1. && (reference.opacity == 1. || self.cmyk_page_group)
         } else {
             matches!(&content, Content::Group { .. }) && (opacity == 1. || self.cmyk_page_group)
         };
+        let opaque_fill = match fill {
+            Some(crate::paint::Paint::Named(r)) => r.opacity == 1. && r.overprint.is_knockout(),
+            Some(crate::paint::Paint::Solid(rgba)) => rgba[3] == 255,
+            Some(crate::paint::Paint::Precise(color)) => color.rgba[3] == 1.,
+            _ => matches!(&content, Content::Group { .. }),
+        };
+        if !opaque_fill || opacity != 1. || blend != BlendMode::Normal {
+            self.first_ungrouped_incompatible.get_or_insert(loc);
+        }
         if !native_compatible || blend != BlendMode::Normal {
             self.first_incompatible_ink.get_or_insert(loc);
         }
@@ -326,6 +395,8 @@ impl<'a> Drawing<'a> {
             in_isolated_or_faded_form: false,
             values: [0.; 4],
             space: color::FillSpace::Gray,
+            intent: Default::default(),
+            black_point: PdfBlackPoint::Inherited,
             blend: Default::default(),
             parent: None,
             depth: 0,
@@ -345,6 +416,13 @@ impl<'a> Drawing<'a> {
         let id = reference(v)?;
         let d = pdf.stream_dict(id)?;
         if field(d, b"Subtype")?.named(b"Image") {
+            if state.intent != crate::profiles::Intent::RelativeColorimetric
+                || state.black_point != PdfBlackPoint::Inherited
+            {
+                return Err(unsupported(
+                    "Explicit PDF image black-point policy or nondefault rendering intent is unsupported",
+                ));
+            }
             if state.fill_overprint {
                 return Err(unsupported("PDF image overprint is unsupported"));
             }
@@ -499,12 +577,41 @@ pub(super) fn graphics_state(
         .dict()?;
     allowed(
         d,
-        &[b"Type", b"ca", b"CA", b"BM", b"SMask", b"OP", b"op", b"OPM"],
+        &[
+            b"Type",
+            b"ca",
+            b"CA",
+            b"BM",
+            b"SMask",
+            b"OP",
+            b"op",
+            b"OPM",
+            b"RI",
+            b"UseBlackPtComp",
+        ],
     )?;
     for (key, v) in d {
         let v = pdf.resolve(v)?;
         match key.as_slice() {
             b"Type" if v.named(b"ExtGState") => {}
+            b"RI" => {
+                let Value::Name(name) = v else {
+                    return Err(invalid("Expected a PDF rendering intent name"));
+                };
+                state.intent = icc::intent(name)?;
+            }
+            b"UseBlackPtComp" => {
+                if !pdf.declares_pdf_2()? || !(v.named(b"Default") || v.named(b"OFF")) {
+                    return Err(unsupported(
+                        "PDF black-point compensation requires PDF 2.0 Default or OFF",
+                    ));
+                }
+                state.black_point = if v.named(b"Default") {
+                    PdfBlackPoint::ReaderDefault
+                } else {
+                    PdfBlackPoint::Off
+                };
+            }
             b"ca" | b"CA" => {
                 let n = number(v)?;
                 if !(0. ..=1.).contains(&n) {

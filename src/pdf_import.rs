@@ -2,6 +2,7 @@
 mod color;
 mod drawing;
 mod filters;
+mod icc;
 mod image;
 mod print;
 mod program;
@@ -462,6 +463,11 @@ fn read_page(
     }
     if native {
         result["color_policy"] = json!("native_cmyk_and_spot_no_display_conversion");
+    }
+    if drawing.used_profiles {
+        result["color_policy"] = json!("retained_ICC_process_components_and_rendering_intent");
+        result["page"]["pdf_options"] =
+            json!({"color": if native {"native_inks"} else {"native_inks_ungrouped"}});
     }
     if !drawing.images.sources.is_empty() {
         result["image_sources"] = json!(drawing.images.sources);

@@ -132,6 +132,29 @@ class EditablePdfText(unittest.TestCase):
                 self.assertEqual([f['style']['fill'] for f in frames], paints)
                 self.assertEqual(reopened['swatches'], doc['swatches'])
 
+    def test_calibrated_fill_survives_searchable_text_edit(self):
+        from test_profiles_cli import linear_profile
+        font = searchable.font_bytes()
+        self.install(font)
+        objects = label_objects(font)
+        objects[2] = objects[2].replace(b'/Font <<', b'/ColorSpace << /Cal [/ICCBased 10 0 R] >> /Font <<')
+        objects[4] = stream(b'BT /F 10 Tf 1 0 0 1 4 24 Tm /Cal cs .25 .5 .75 scn /Perceptual ri <0002> Tj ET')
+        objects[10] = stream(linear_profile(gamma=2), b'/N 3', compress=True)
+        data = pdf(objects)
+        opened = self.open(data, **self.bind(data))
+        doc = opened['document']
+        label, = doc['items']
+        swatch = label['content']['frame']['style']['fill']['swatch']
+        self.assertEqual(doc['swatches'][swatch]['definition']['color']['intent'], 'perceptual')
+        edited = self.edit(doc, [dict(op='text_range', id=label['id'], start=0, end=1, text='B')])
+        artifact = self.invoke(dict(command='document.export', format='pdf', document=edited,
+            font_root=str(self.store), pdf_options={**opened['page']['pdf_options'], 'text':'require_searchable'}))
+        saved = base64.b64decode(artifact['data'])
+        reopened = self.open(saved, **self.bind(saved))['document']
+        frames = [i['content']['frame'] for i in reopened['items'] if i['content']['type'] == 'text']
+        self.assertEqual([(f['text'], f['style']['fill']['swatch']) for f in frames], [('B', swatch)])
+        self.assertEqual(reopened['swatches'], doc['swatches'])
+
     def test_refuses_mixed_ink_pages_and_unsupported_text_compositing_at_source(self):
         font = searchable.font_bytes()
         self.install(font)

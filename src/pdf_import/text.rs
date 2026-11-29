@@ -238,7 +238,7 @@ impl drawing::Drawing<'_> {
             ));
         }
         self.used_indexed_fill |= matches!(state.space, color::FillSpace::Indexed(_));
-        let paint = state.fill_paint(&mut self.swatches)?;
+        let paint = state.fill_paint(&mut self.swatches, &mut self.profiles)?;
         if let crate::paint::Paint::Named(reference) = &paint
             && !reference.overprint.is_knockout()
         {

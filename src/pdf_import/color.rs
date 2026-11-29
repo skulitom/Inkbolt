@@ -8,17 +8,15 @@ pub(super) enum FillSpace {
     Rgb,
     Cmyk,
     Spot(String),
+    Profile(Rc<icc::ProfileSpace>),
     Indexed(Rc<[[u8; 3]]>),
 }
 
 impl FillSpace {
     pub fn select(
-        pdf: &Container,
+        drawing: &mut drawing::Drawing,
         resources: &Dict,
         name: &[u8],
-        swatches: &mut print::Swatches,
-        remaining: &mut usize,
-        control: &Control,
     ) -> Result<Self, Error> {
         match name {
             b"DeviceGray" => return Ok(Self::Gray),
@@ -29,6 +27,9 @@ impl FillSpace {
             }
             _ => {}
         }
+        let pdf = drawing.pdf;
+        let remaining = &mut drawing.remaining_bytes;
+        let control = drawing.control;
         let value = pdf.resolve(drawing::resource(pdf, resources, b"ColorSpace", name)?)?;
         if value.named(b"DeviceGray") {
             return Ok(Self::Gray);
@@ -41,11 +42,23 @@ impl FillSpace {
         }
         if let Value::Array(parts) = value
             && let Some(family) = parts.first()
-            && pdf.resolve(family)?.named(b"Separation")
         {
-            return Ok(Self::Spot(print::separation(
-                pdf, parts, swatches, remaining, control,
-            )?));
+            let family = pdf.resolve(family)?;
+            if family.named(b"ICCBased") {
+                return drawing
+                    .profiles
+                    .read(pdf, parts, remaining, control)
+                    .map(Self::Profile);
+            }
+            if family.named(b"Separation") {
+                return Ok(Self::Spot(print::separation(
+                    pdf,
+                    parts,
+                    &mut drawing.swatches,
+                    remaining,
+                    control,
+                )?));
+            }
         }
         Ok(Self::Indexed(palette(pdf, value, remaining, control)?))
     }
@@ -58,11 +71,23 @@ impl FillSpace {
         }
     }
 
+    pub fn components(&self) -> usize {
+        match self {
+            Self::Cmyk => 4,
+            Self::Rgb => 3,
+            Self::Profile(p) => p.space.channels(),
+            _ => 1,
+        }
+    }
+
     pub fn paint(
         &self,
         values: [f64; 4],
         alpha: f64,
         swatches: &mut print::Swatches,
+        profiles: &mut icc::Profiles,
+        intent: crate::profiles::Intent,
+        pdf_black_point: crate::swatches::PdfBlackPoint,
     ) -> Result<Paint, Error> {
         let [a, b, c, _] = values;
         let named = |swatch, tint| {
@@ -74,6 +99,12 @@ impl FillSpace {
             })
         };
         let [r, g, b] = match self {
+            Self::Profile(p) => {
+                return Ok(named(
+                    profiles.swatch(p, values, intent, pdf_black_point, swatches)?,
+                    1.,
+                ));
+            }
             Self::Cmyk => {
                 return Ok(named(
                     crate::swatches::import_process_cmyk(swatches, "pdf", values)?,

@@ -31,6 +31,22 @@ fn name(v: &str) -> bool {
             .any(|c| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}'))
 }
 
+/// Author-created managed colors disable compensation. Imported PDF fills can
+/// inherit the graphics state or explicitly request the reader's default.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PdfBlackPoint {
+    #[default]
+    Off,
+    Inherited,
+    ReaderDefault,
+}
+impl PdfBlackPoint {
+    fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(tag = "space", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Process {
@@ -39,6 +55,8 @@ pub enum Process {
         components: Vec<f64>,
         #[serde(default)]
         intent: crate::profiles::Intent,
+        #[serde(default, skip_serializing_if = "PdfBlackPoint::is_off")]
+        pdf_black_point: PdfBlackPoint,
     },
     Srgb {
         components: [f64; 3],
@@ -64,6 +82,7 @@ impl Process {
                 encoding,
                 components,
                 intent,
+                ..
             } => {
                 crate::profiles::device::validate_value(encoding, *intent, components)?;
                 true
@@ -299,6 +318,7 @@ fn resolved_paint(
         encoding,
         components,
         intent,
+        ..
     } = color
     {
         let values = device::tinted(encoding, components, t);
@@ -484,7 +504,14 @@ pub fn validate(d: &Document) -> Result<(), Error> {
     let mut check = |p: &mut Paint| {
         if let Paint::Named(reference) = p {
             reference.validate()?;
-            resolve(&d.swatches, &reference.swatch)?;
+            // Every declaration and tint chain was validated above. A large
+            // shared profile needs no second parse for each painted item.
+            if !d.swatches.contains_key(&reference.swatch) {
+                return Err(Error::new(
+                    "SWATCH_NOT_FOUND",
+                    format!("Swatch {} does not exist", reference.swatch),
+                ));
+            }
         }
         Ok(())
     };

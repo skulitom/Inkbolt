@@ -1,6 +1,6 @@
 //! Original native named-ink PDF operands and resource emission.
 use super::*;
-use crate::swatches::{Overprint, Process, Reference};
+use crate::swatches::{Overprint, PdfBlackPoint, Process, Reference};
 
 pub(super) fn pdf_name(value: &str) -> String {
     use std::fmt::Write;
@@ -20,7 +20,6 @@ pub(super) fn device_space(
     encoding: &crate::profiles::device::Endpoint,
 ) -> Result<String, Error> {
     use crate::profiles::device::Space;
-    writer.explicit_black_point = true;
     if encoding.space == Space::Lab {
         return Ok("[/Lab << /WhitePoint [0.9642 1 0.8249] /Range [-128 127 -128 127] >>]".into());
     }
@@ -167,10 +166,20 @@ pub(super) fn paint(
         },
         _ => "",
     };
-    let black_point = if matches!(p.color, Process::Device { .. }) {
-        " /UseBlackPtComp /OFF"
-    } else {
-        ""
+    let black_point = match p.color {
+        Process::Device {
+            pdf_black_point, ..
+        } => {
+            writer.profiled_process_paints += usize::from(p.spot_id.is_none());
+            writer.reader_black_point |= pdf_black_point != PdfBlackPoint::Off;
+            writer.explicit_black_point |= pdf_black_point != PdfBlackPoint::Inherited;
+            match pdf_black_point {
+                PdfBlackPoint::Inherited => "",
+                PdfBlackPoint::ReaderDefault => " /UseBlackPtComp /Default",
+                PdfBlackPoint::Off => " /UseBlackPtComp /OFF",
+            }
+        }
+        _ => "",
     };
     let gs = writer.add(format!("<< /Type /ExtGState /ca {} /CA {} /BM /Normal /SMask /None /OP {overprint} /op {overprint} /OPM {mode}{intent}{black_point} >>", number(p.opacity)?, number(p.opacity)?))?;
     stream.use_resource("ExtGState", gs, "gs");

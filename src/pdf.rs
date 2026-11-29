@@ -62,6 +62,8 @@ pub enum ColorDelivery {
     #[default]
     Display,
     NativeInks,
+    /// Retain native ink operands without assigning a page blending space.
+    NativeInksUngrouped,
 }
 
 fn unsupported(message: &str) -> Error {
@@ -116,6 +118,7 @@ struct Writer {
     // each reusable resource. Siblings on separate branches do not add depth.
     form_depths: Option<BTreeMap<usize, usize>>,
     native_inks: bool,
+    ungrouped_page: bool,
     swatches: BTreeMap<String, crate::swatches::Swatch>,
     ink_spaces: BTreeMap<String, usize>,
     process_overprint_spaces: BTreeMap<u8, usize>,
@@ -126,9 +129,11 @@ struct Writer {
     page_uses_blends: bool,
     non_normal_modes: BTreeSet<&'static str>,
     device_profiles: BTreeMap<String, usize>,
+    profiled_process_paints: usize,
     blend_space: Option<String>,
     default_rgb: Option<usize>,
     explicit_black_point: bool,
+    reader_black_point: bool,
 }
 impl Writer {
     fn isolated_form(&mut self, stream: &Stream) -> Result<usize, Error> {
@@ -1078,6 +1083,7 @@ fn items(
             None
         };
         stream.ink_entry = item_entry.map(ink_backdrop::Entry::new);
+        let profiled_paints_before = writer.profiled_process_paints;
         item_clip(writer, &mut stream, item, world)?;
         item_paint(writer, &mut stream, document, item, world, resources)
             .map_err(|e| e.at_item(&item.id))?;
@@ -1139,7 +1145,11 @@ fn items(
         } else if native_ink_leaf {
             "/I false".into()
         } else if isolated || knockout_group.is_some() {
-            format!("/I true /CS {}", writer.group_space())
+            if writer.ungrouped_page {
+                "/I true".into()
+            } else {
+                format!("/I true /CS {}", writer.group_space())
+            }
         } else {
             "/I false".into()
         };
@@ -1147,11 +1157,26 @@ fn items(
         // artificial isolated leaf group would erase overprint interaction.
         // Knockout members supply a separate intrinsic footprint. For ordinary
         // containers the PDF group retains the declared isolation.
-        let group = if native_ink_leaf && opacity == 1.0 && mask_state.is_none() {
-            String::new()
-        } else {
-            format!("/Group << /S /Transparency {group} /K false >>")
-        };
+        // Keep the clip of a top-level frame around opaque calibrated paints.
+        // An extra transparency buffer here can add a fringe at the edge of a
+        // path even when the frame and its children have full opacity.
+        let opaque_profile_frame = parent.is_none()
+            && matches!(item.content, Content::Frame { .. })
+            && writer.native_inks
+            && writer.profiled_process_paints > profiled_paints_before
+            && writer.blend_space.is_none()
+            && writer.form_depths.is_none()
+            && !writer.page_has_spot_paint
+            && !writer.page_requires_backdrop;
+        let plain_container = (writer.ungrouped_page && !isolated || opaque_profile_frame)
+            && knockout_group.is_none()
+            && item.blend == BlendMode::Normal;
+        let group =
+            if (native_ink_leaf || plain_container) && opacity == 1.0 && mask_state.is_none() {
+                String::new()
+            } else {
+                format!("/Group << /S /Transparency {group} /K false >>")
+            };
         let id = writer
             .form(
                 &format!(
@@ -1291,7 +1316,13 @@ pub fn export_controlled(
     }
     crate::hdr::reject_page(document)?;
     let source = document;
-    let native_inks = options.color == ColorDelivery::NativeInks;
+    let native_inks = options.color != ColorDelivery::Display;
+    let ungrouped_page = options.color == ColorDelivery::NativeInksUngrouped;
+    if ungrouped_page && (options.marks.is_some() || document.output_profile.is_some()) {
+        return Err(unsupported(
+            "Ungrouped native PDF delivery requires an unmarked page without an output blending profile",
+        ));
+    }
     if !native_inks || document.output_profile.is_some() {
         crate::vector_canvas::reject_rgb_page(document)?;
     }
@@ -1337,6 +1368,7 @@ pub fn export_controlled(
     let mut writer = Writer {
         control: control.cloned().unwrap_or_default(),
         native_inks,
+        ungrouped_page,
         swatches: document.swatches.clone(),
         ..Writer::default()
     };
@@ -1353,6 +1385,7 @@ pub fn export_controlled(
             crate::profiles::Intent::RelativeColorimetric,
         )?;
         writer.blend_space = Some(inks::device_space(&mut writer, &encoding)?);
+        writer.explicit_black_point = true;
         let source_space = inks::device_space(&mut writer, &crate::swatches::device::display())?;
         // Profile streams are deduplicated by their exact ICC bytes. This also
         // admits an explicitly embedded copy of the working profile.
@@ -1391,7 +1424,7 @@ pub fn export_controlled(
         preflight(
             page,
             !native_inks && working_blend_space,
-            native_inks && writer.blend_space.is_none(),
+            native_inks && !ungrouped_page && writer.blend_space.is_none(),
         )?;
         let external = backdrop::needed(page)?;
         writer.form_visits = external.then(BTreeMap::new);
@@ -1563,6 +1596,9 @@ pub fn export_controlled(
             " /Group << /Type /Group /S /Transparency /CS {} /I true /K false >>",
             writer.group_space()
         );
+        if ungrouped_page {
+            page_group.clear();
+        }
         let mut opaque_source = None;
         let (media, bounds, trim, mark_space) = if let Some(layout) = &marked {
             if writer.page_requires_backdrop && (!native_inks || writer.blend_space.is_some()) {
@@ -1707,6 +1743,7 @@ pub fn export_controlled(
     let grid_mask_samples = writer.grid_mask_samples;
     let version = writer.version();
     let black_point = writer.explicit_black_point;
+    let reader_black_point = writer.reader_black_point;
     let corrected_endpoints = writer.corrected_blend_endpoints();
     let blend_modes = writer.non_normal_modes.clone();
     let gradient_opacity_masks = writer.gradient_opacity_masks;
@@ -1764,18 +1801,25 @@ pub fn export_controlled(
     if corrected_endpoints {
         result["losses"].as_array_mut().unwrap().push(json!("ColorBurn and ColorDodge use PDF 2.0 endpoint rules. Readers using the earlier formulas can render a white backdrop channel burned with black as black, or a black backdrop channel dodged with white as white."));
     }
-    if black_point {
-        result["pdf"]["black_point_compensation"] =
-            json!("explicit_OFF_for_managed_paints_and_calibrated_page_sources");
-        result["losses"].as_array_mut().unwrap().push(json!("Managed color uses PDF 2.0 UseBlackPtComp OFF to preserve the declared conversion policy. Older consumers may ignore this setting. Lookup interpolation and legacy v2 perceptual black normalization can differ across color engines."));
+    if black_point || reader_black_point {
+        if reader_black_point {
+            result["pdf"]["black_point_compensation"] = json!("per_paint_inherited_Default_or_OFF");
+            result["losses"].as_array_mut().unwrap().push(json!("Managed fills with the PDF default black-point policy follow the reader's conversion settings. The Inkbolt display preview uses its own profile conversion without black-point compensation."));
+        } else {
+            result["pdf"]["black_point_compensation"] =
+                json!("explicit_OFF_for_managed_paints_and_calibrated_page_sources");
+            result["losses"].as_array_mut().unwrap().push(json!("Managed color uses PDF 2.0 UseBlackPtComp OFF to preserve the declared conversion policy. Older consumers may ignore this setting. Lookup interpolation and legacy v2 perceptual black normalization can differ across color engines."));
+        }
     }
     if volume.is_some() {
         result["losses"].as_array_mut().unwrap().push(json!("Dimensional artwork is delivered as projected painted vector faces. Retain the snapshot for editable profiles, extrusion, rotation, camera and material controls."));
     }
     if native_inks {
-        result["pdf"]["color"] = json!(
+        result["pdf"]["color"] = json!(if ungrouped_page {
+            "native_named_inks;no_page_blending_group"
+        } else {
             "native_named_inks;DeviceCMYK_blending;consumer_process_conversion_without_output_profile"
-        );
+        });
         result["pdf"]["color_delivery"] = json!(options.color);
         result["losses"][2] = json!(
             "Native PDF color conversion, edge antialiasing and image sampling depend on the consumer; this is not an output-profile proof or exact-pixel guarantee."
