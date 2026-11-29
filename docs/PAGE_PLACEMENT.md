@@ -93,8 +93,33 @@ after transfer and translation.
 MuPDF 1.29.0 and Ghostscript 9.55.0 each matched all 18 raster comparisons
 at 72, 144 and 288 dpi. These covered each source, the two-copy sheet and the
 sheet after the move. Ghostscript also read the original EPS directly.
-Poppler 26.11.0 produced identical pixels for the PDF and EPS workflows.
-Against the independently drawn references, it differed along rectangle
+At 72, 144 and 288 dpi, Poppler 26.11.0 produced identical pixels for the
+PDF and EPS workflows. Against directly drawn rectangles, it differed along
 edges by up to 32 of 255 per channel. At 72 dpi this affected five pixels
-on the figure and 19 on each sheet. At 288 dpi it affected 20 and 76
-respectively.
+on the figure and 19 on each sheet.
+
+Separate controls reproduced the clipping and group isolation of each
+source. The PDF shapes extend past the crop and the EPS shapes end at its
+edge. Across the figure and both sheets at 72, 96, 144, 288 and 300 dpi,
+Poppler matched every pixel in all 30 comparisons with the corresponding
+independently authored control. At 96 and 300 dpi the two source geometries
+rasterized differently along their boundaries. On the moved sheet at 300 dpi
+this affected 265 pixels, with a largest channel difference of 244 of 255.
+
+## Agent trials on Windows
+
+Two fresh Codex CLI 0.160.0 sessions used the same v0.86.0 Git installation,
+prompt and files. Each model had one attempt with medium reasoning. Both used
+local CLI discovery to import the second PDF page and the EPS, keep both as
+editable clipped frames, and move only the EPS. All pixels matched in each
+of the three delivered PNGs. Each agent rendered the earlier saved revision
+after the move, and an independent read reopened both revisions unchanged.
+
+| Runtime model | Native CLI calls | First observed correct PNG | Client solve time | Input + output tokens |
+| --- | ---: | ---: | ---: | ---: |
+| gpt-6.1-sol | 34 | 81.5 s | 84.0 s | 210,241 |
+| gpt-6-luna | 34 | 106.3 s | 134.8 s | 560,363 |
+
+Timing starts at client launch. The preview time is the first completed client
+event that observed the expected file hash. Token totals include cached input
+once. These individual trials establish that both agents completed this task.
