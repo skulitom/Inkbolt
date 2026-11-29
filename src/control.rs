@@ -11,6 +11,20 @@ use std::{
     },
     time::{Duration, Instant},
 };
+
+// Used only in a dedicated publication-test subprocess.
+#[cfg(test)]
+pub(crate) static TEST_DEADLINE_CLOCK: std::sync::OnceLock<std::sync::Mutex<Instant>> =
+    std::sync::OnceLock::new();
+
+fn deadline_now() -> Instant {
+    #[cfg(test)]
+    if let Some(clock) = TEST_DEADLINE_CLOCK.get() {
+        return *clock.lock().unwrap();
+    }
+    Instant::now()
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
@@ -51,7 +65,7 @@ impl Control {
         hooks: Arc<dyn JobHooks>,
     ) -> Self {
         Self {
-            deadline: Some(Instant::now() + Duration::from_millis(timeout_ms)),
+            deadline: Some(deadline_now() + Duration::from_millis(timeout_ms)),
             workspace: workspace.cloned(),
             hooks: Some(hooks),
             ..Default::default()
@@ -137,7 +151,7 @@ impl Control {
         }
         let requested = options
             .timeout_ms
-            .map(|ms| Instant::now() + Duration::from_millis(ms));
+            .map(|ms| deadline_now() + Duration::from_millis(ms));
         let deadline = match (self.deadline, requested) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -173,7 +187,7 @@ impl Control {
                 "Operation cancelled before publication",
             ));
         }
-        if self.deadline.is_some_and(|t| Instant::now() >= t) {
+        if self.deadline.is_some_and(|t| deadline_now() >= t) {
             return Err(Error::new(
                 "TIMEOUT",
                 "Operation deadline reached before publication",

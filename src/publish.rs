@@ -754,6 +754,12 @@ fn fault_point(stage: &str) {
         while !root.join("release").exists() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        if stage == "before_publish"
+            && let Some(clock) = crate::control::TEST_DEADLINE_CLOCK.get()
+        {
+            *clock.lock().unwrap() +=
+                std::time::Duration::from_millis(tests::PUBLICATION_TIMEOUT_MS);
+        }
     }
 }
 
@@ -764,6 +770,7 @@ mod tests {
         process::{Child, Command, Stdio},
         time::{Duration, Instant},
     };
+    pub(super) const PUBLICATION_TIMEOUT_MS: u64 = 500;
     struct Owned {
         root: PathBuf,
         child: Option<Child>,
@@ -824,13 +831,15 @@ mod tests {
                 .env("INKBOLT_PUBLISH_TEST_STAGE", stage)
                 .env("INKBOLT_PUBLISH_TEST_MODE", mode)
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(Stdio::inherit())
                 .spawn()
                 .unwrap(),
         );
         let start = Instant::now();
         while !owned.root.join("ready").exists() {
-            assert!(owned.child.as_mut().unwrap().try_wait().unwrap().is_none());
+            if let Some(status) = owned.child.as_mut().unwrap().try_wait().unwrap() {
+                panic!("Publication worker exited {status} before {stage} in {mode} mode");
+            }
             assert!(start.elapsed() < Duration::from_secs(20));
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -855,8 +864,13 @@ mod tests {
         };
         let root = PathBuf::from(root);
         let mode = std::env::var("INKBOLT_PUBLISH_TEST_MODE").unwrap();
+        if mode == "timeout" {
+            crate::control::TEST_DEADLINE_CLOCK
+                .set(std::sync::Mutex::new(Instant::now()))
+                .unwrap();
+        }
         let control = Control::new(&crate::control::Options {
-            timeout_ms: (mode == "timeout").then_some(500),
+            timeout_ms: (mode == "timeout").then_some(PUBLICATION_TIMEOUT_MS),
             cancel_file: Some(root.join("cancel")),
         })
         .unwrap();
@@ -881,8 +895,6 @@ mod tests {
             assert!(!owned.root.join("result.png").exists());
             if mode == "cancel" {
                 fs::write(owned.root.join("cancel"), b"cancel").unwrap();
-            } else {
-                std::thread::sleep(Duration::from_millis(550));
             }
             finish(&mut owned);
             assert!(!owned.root.join("result.png").exists());
