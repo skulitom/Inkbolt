@@ -9,6 +9,12 @@ Reports retain explicit platform skip counts and reasons separately from tests
 actually executed; unsupported jobs and unavailable memory measurements do not
 count as Linux feature passes.
 
+The verifier counts tests in already discovered modules before it schedules
+them. Package discovery, custom loaders and skipped imports still use their
+normal filename patterns. In three fresh processes per implementation, the
+median time to count the same 3,150 tests fell from 5.34 to 1.19 seconds on
+Windows and from 3.75 to 3.30 seconds on Linux under WSL2.
+
 | Need | Command |
 | --- | --- |
 | Default change-aware check | `python tools/verify.py` |

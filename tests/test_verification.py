@@ -23,6 +23,26 @@ class VerificationTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
+    def test_python_counts_keep_imported_cases_custom_discovery_and_skipped_modules(self):
+        names = ['test_count_origin', 'test_count_imported', 'test_count_hook', 'test_count_skip']
+        self.write('tests/test_count_origin.py', 'import unittest\nclass Sample(unittest.TestCase):\n    def test_first(self): pass\n')
+        self.write('tests/test_count_imported.py', 'from test_count_origin import Sample\n')
+        self.write('tests/test_count_hook.py', 'from test_count_origin import Sample\npatterns=[]\n'
+                   'def load_tests(loader, tests, pattern):\n    patterns.append(pattern)\n    return tests\n')
+        self.write('tests/test_count_skip.py', 'import unittest\nraise unittest.SkipTest("unavailable fixture")\n')
+        with patch.object(verify, 'ROOT', self.root), patch.object(sys, 'path', sys.path.copy()):
+            try:
+                self.assertEqual(verify.python_counts(names), dict.fromkeys(names, 1))
+                self.assertEqual(sys.modules[names[2]].patterns, ['test_*.py','test_count_hook.py'])
+                # A test package can contribute another module matching the same filename.
+                self.write('tests/count_package/__init__.py', '')
+                self.write('tests/count_package/test_count_origin.py', 'from test_count_origin import Sample\n')
+                counts = verify.python_counts(names)
+                self.assertEqual(counts, {**dict.fromkeys(names, 1), 'test_count_origin': 2})
+            finally:
+                for name in [*names, 'count_package', 'count_package.test_count_origin']:
+                    sys.modules.pop(name, None)
+
     def test_installed_suite_retains_subprocess_results_skips_and_failures(self):
         module = 'test_installed_release_sample'
         self.write(f'tests/{module}.py',

@@ -106,11 +106,25 @@ def checked_result(row, expected=None, rust=False):
 
 
 def python_counts(modules):
+    directory = ROOT / 'tests'
     loader = unittest.TestLoader()
-    suite = loader.discover(str(ROOT / 'tests'), pattern='test_*.py')
+    suite = loader.discover(str(directory), pattern='test_*.py')
     if loader.errors:
         raise RuntimeError('\n'.join(loader.errors))
-    counts = {name: unittest.TestLoader().discover(str(ROOT / 'tests'), pattern=name + '.py').countTestCases() for name in modules}
+    # A package can contribute tests to several filename patterns. A module's
+    # load_tests hook or import-level SkipTest also needs normal discovery.
+    packages = any((path / '__init__.py').is_file() for path in directory.iterdir() if path.is_dir())
+    counts = {}
+    for name in modules:
+        module = sys.modules.get(name)
+        counter = unittest.TestLoader()
+        if packages or module is None or getattr(module, 'load_tests', None) is not None:
+            tests = counter.discover(str(directory), pattern=name + '.py')
+        else:
+            tests = counter.loadTestsFromModule(module, pattern=name + '.py')
+        if counter.errors:
+            raise RuntimeError('\n'.join(counter.errors))
+        counts[name] = tests.countTestCases()
     if sum(counts.values()) != suite.countTestCases() or any(n <= 0 for n in counts.values()):
         raise RuntimeError('Incomplete Python module discovery')
     return counts
