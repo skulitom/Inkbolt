@@ -211,10 +211,13 @@ Display rendering requires an explicit preview or color conversion. The
 supported Separation functions run linearly from paper to full ink. Inkbolt
 reads type 2 declarations and recognizes type 4 expressions whose four
 outputs it can establish symbolically. Source builds after v0.86.0 retain
-fill opacity when the page declares a DeviceCMYK transparency group.
-The `fill` operation can change `opacity` independently of a spot's `tint`.
-Native fills require normal blending and unit group opacity. Mixed RGB and
-native artwork, overprint, conflicting plate definitions and unsupported
+fill and group opacity when the page declares a DeviceCMYK transparency
+group. The `fill` operation can change `opacity` independently of a spot's
+`tint`. For a faded form, use the `properties` operation on the recovered
+group. Its opacity applies once to the combined artwork, including where
+children overlap. Isolated and nonisolated groups retain their mode and
+clipping. Native inks require normal blending. Mixed RGB and native artwork,
+overprint, knockout groups, conflicting plate definitions and unsupported
 tint curves receive an error.
 [Independent plate checks](DEVELOPMENT_STATUS.md#reopening-print-colors-for-editing)
 

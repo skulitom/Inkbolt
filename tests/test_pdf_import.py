@@ -185,6 +185,37 @@ class EditablePdfPage(unittest.TestCase):
         self.assertEqual(missing['code'],'UNSUPPORTED')
         self.assertEqual(missing['details']['object'],6)
 
+    def test_native_form_opacity_stays_on_the_group_when_its_children_overlap(self):
+        page_group = b'/Group << /S /Transparency /I true /CS /DeviceCMYK >>'
+        resources = b'<< /XObject << /Art 5 0 R >> /ExtGState << /Fade << /ca .375 /CA .75 >> >> >>'
+        inside = b'1 0 0 0 k 1 1 12 10 re f /Child gs 0 1 0 0 k 5 5 12 10 re f'
+        program = b'0 0 1 0 k 0 0 40 30 re f q /Fade gs /Art Do Q 2 2 4 5 re f'
+        for isolated in (True, False):
+            with self.subTest(isolated=isolated):
+                group = b'/I true /CS /DeviceCMYK' if isolated else b'/I false'
+                fields = (b'/Subtype /Form /BBox [2 2 16 15] /Group << /S /Transparency '+group+
+                          b' >> /Resources << /ExtGState << /Child << /ca .625 >> >> >>')
+                objects = page_objects(program, fields=page_group, resources=resources)
+                objects[5] = stream(inside, fields)
+                doc = self.read(pdf(objects))['document']
+                owner, = (item for item in doc['items'] if item['content']['type']=='group')
+                self.assertEqual(owner['content']['isolated'], isolated)
+                self.assertEqual(owner['opacity'], .375)
+                self.assertIsNotNone(owner['clip'])
+                children = [item for item in doc['items'] if item.get('parent')==owner['id']]
+                self.assertEqual([i['content']['fill']['opacity'] for i in children], [1,.625])
+                self.assertEqual(doc['items'][-1]['content']['fill']['opacity'], 1)
+                revised = self.edit(doc,[dict(op='properties',id=owner['id'],opacity=.5)])
+                output = self.invoke(dict(command='document.export',document=revised,format='pdf',
+                                          pdf_options=dict(color='native_inks')))
+                reopened = self.read(base64.b64decode(output['data']))['document']
+                recovered, = (i for i in reopened['items'] if i['content']['type']=='group' and i['opacity']==.5)
+                self.assertEqual(recovered['content']['isolated'], isolated)
+                self.assertEqual([i['content']['fill']['opacity'] for i in reopened['items']
+                                  if i['content']['type']=='vector'], [1,1,.625,1])
+                objects[3] = page_objects(program,resources=resources)[3]
+                self.assertEqual(self.read(pdf(objects),1)['code'], 'UNSUPPORTED')
+
     def test_unpainted_text_and_wrapped_content_preserve_editable_form_and_stream_location(self):
         resources = b'<< /Font << /Heading 7 0 R >> /XObject << /Box 6 0 R >> >>'
         objects = page_objects(b'', fields=b'/Trans 8 0 R', resources=resources)

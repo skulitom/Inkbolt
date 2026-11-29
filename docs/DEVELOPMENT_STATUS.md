@@ -163,6 +163,17 @@ with page-local definitions. Its separation device rendered the inherited spot
 into process ink on the source files, even with the spot enabled explicitly.
 For plate comparisons in that reader, declare the spot in the page's resources.
 
+Ten more original pages placed overlapping process and spot paths in a
+clipped form over colored paper. Both isolated and nonisolated forms retained
+group opacity at 0%, 25%, 50%, 87.5% and 100%. Editing the group to 50%
+preserved a child's 62.5% fill opacity and 75% spot tint. Windows and Linux
+produced identical editable documents and all 20 PDF exports. At 144 dpi,
+MuPDF 1.29 and Ghostscript 9.55 each matched every sample on all 100
+process and spot plate comparisons against the originals or their edits.
+Two nested sheets also retained independent inner and outer opacity. After
+editing both groups, the four deliveries matched another 20 plates in
+each reader.
+
 ## Reopening searchable labels for editing
 
 PyMuPDF 1.28.0 wrote a page containing “AB fi” and a whole embedded TrueType

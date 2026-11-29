@@ -85,7 +85,7 @@ impl Drawing<'_> {
             if let Some((id, offset)) = self.first_incompatible_ink {
                 return Err(located(
                     unsupported(
-                        "Native PDF pages require normal process or spot fills and unit group opacity. Translucent fills require an explicit DeviceCMYK page group",
+                        "Native PDF pages require normal process or spot fills. Translucent fills and groups require an explicit DeviceCMYK page group",
                     ),
                     self.page_index,
                     id,
@@ -174,17 +174,17 @@ impl<'a> Drawing<'a> {
         }
         let id = format!("pdf-{}", self.document.items.len() + 1);
         let native_compatible = match &content {
-            Content::Group { .. } => true,
+            Content::Group { .. } => opacity == 1. || self.cmyk_page_group,
             Content::Vector {
                 fill: Some(crate::paint::Paint::Named(reference)),
                 ..
             } => {
                 self.painted_swatches.insert(reference.swatch.clone());
-                reference.opacity == 1. || self.cmyk_page_group
+                opacity == 1. && (reference.opacity == 1. || self.cmyk_page_group)
             }
             _ => false,
         };
-        if !native_compatible || opacity != 1. || blend != BlendMode::Normal {
+        if !native_compatible || blend != BlendMode::Normal {
             self.first_incompatible_ink.get_or_insert(loc);
         }
         self.document.items.push(Item {
