@@ -57,9 +57,9 @@ line that painted each recovered path.
 
 | Artwork | Supported operators |
 | --- | --- |
-| Paths | `newpath`, `moveto`, `lineto`, `curveto`, `closepath` |
+| Paths | `newpath`, `moveto`, `lineto`, `curveto`, `closepath`. Source builds after v0.86.0 also read `rmoveto`, `rlineto` and `rcurveto` |
 | Fills | `fill`, `eofill`, `rectfill`, `setgray`, `setrgbcolor` |
-| Placement and state | `translate`, `scale`, `gsave`, `grestore` between paths |
+| Placement and state | `translate`, `scale`, `gsave`, `grestore` between paths. Source builds after v0.86.0 also read `rotate` in degrees |
 | Page ending | One optional `showpage` after balanced artwork |
 
 Operands are literal numbers. Curves retain their control points. Fractional
@@ -67,6 +67,14 @@ gray and RGB values survive as native paint. The receipt lists the source
 information retained only in the EPS file. Procedure definitions, binary
 previews, external resources, internal clipping paths, strokes, images and
 text receive an explicit refusal. [Format description](https://www.loc.gov/preservation/digital/formats/fdd/fdd000246.shtml)
+
+Relative offsets are measured from the current point in EPS coordinates.
+All three offsets of a relative cubic use the same starting point.
+`closepath` returns the current point to the beginning of that subpath.
+A rotated, scaled drawing using these operators recovered the same paths
+as a separately authored drawing in sheet coordinates. Ghostscript 9.55
+rendered both EPS originals and the Windows and Linux PDF exports identically
+at 72, 144 and 288 dpi.
 
 ## Placement measurements
 

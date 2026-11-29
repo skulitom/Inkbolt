@@ -33,6 +33,8 @@ pub(super) struct Drawing {
     state: State,
     saved: Vec<State>,
     path: Vec<PathCommand>,
+    current: Point,
+    subpath_start: Point,
     operands: Vec<f64>,
     tokens: usize,
     shown: bool,
@@ -48,6 +50,8 @@ impl Drawing {
             },
             saved: vec![],
             path: vec![],
+            current: [0.; 2],
+            subpath_start: [0.; 2],
             operands: vec![],
             tokens: 0,
             shown: false,
@@ -82,6 +86,25 @@ impl Drawing {
         } else {
             Err(limit("EPS point exceeds coordinate bounds"))
         }
+    }
+    fn path_point(&self, x: f64, y: f64, relative: bool) -> Result<Point, Error> {
+        if relative {
+            if self.path.is_empty() {
+                return Err(invalid("Relative EPS path operator needs a current point"));
+            }
+            Ok([self.current[0] + x, self.current[1] + y])
+        } else {
+            Ok([x, y])
+        }
+    }
+    fn resume_closed_path(&mut self) -> Result<(), Error> {
+        if matches!(self.path.last(), Some(PathCommand::Close {})) {
+            let [x, y] = self.current;
+            self.path.push(PathCommand::Move {
+                to: self.point(x, y)?,
+            });
+        }
+        Ok(())
     }
     fn paint(
         &mut self,
@@ -147,28 +170,39 @@ impl Drawing {
                     self.args::<0>()?;
                     self.path.clear();
                 }
-                "moveto" | "lineto" => {
+                "moveto" | "rmoveto" | "lineto" | "rlineto" => {
                     let [x, y] = self.args()?;
+                    let [x, y] = self.path_point(x, y, token.starts_with('r'))?;
                     let to = self.point(x, y)?;
-                    if token == "moveto" {
+                    if matches!(token, "moveto" | "rmoveto") {
                         self.path.push(PathCommand::Move { to });
+                        self.subpath_start = [x, y];
                     } else if !self.path.is_empty() {
+                        self.resume_closed_path()?;
                         self.path.push(PathCommand::Line { to });
                     } else {
                         return Err(invalid("EPS lineto needs a current point"));
                     }
+                    self.current = [x, y];
                 }
-                "curveto" if !self.path.is_empty() => {
+                "curveto" | "rcurveto" if !self.path.is_empty() => {
                     let [a, b, c, d, x, y] = self.args()?;
+                    let relative = token == "rcurveto";
+                    let [a, b] = self.path_point(a, b, relative)?;
+                    let [c, d] = self.path_point(c, d, relative)?;
+                    let [x, y] = self.path_point(x, y, relative)?;
+                    self.resume_closed_path()?;
                     self.path.push(PathCommand::Cubic {
                         control1: self.point(a, b)?,
                         control2: self.point(c, d)?,
                         to: self.point(x, y)?,
                     });
+                    self.current = [x, y];
                 }
                 "closepath" if !self.path.is_empty() => {
                     self.args::<0>()?;
                     self.path.push(PathCommand::Close {});
+                    self.current = self.subpath_start;
                 }
                 "fill" | "eofill" => {
                     self.args::<0>()?;
@@ -222,12 +256,18 @@ impl Drawing {
                         .pop()
                         .ok_or_else(|| invalid("Unmatched EPS grestore"))?;
                 }
-                "translate" | "scale" if self.path.is_empty() => {
-                    let [x, y] = self.args()?;
-                    let matrix = if token == "translate" {
-                        [1., 0., 0., 1., x, y]
+                "translate" | "scale" | "rotate" if self.path.is_empty() => {
+                    let matrix = if token == "rotate" {
+                        let [degrees] = self.args()?;
+                        // The measurement basis rotates axes in the opposite direction.
+                        crate::dimensions::basis(-(degrees % 360.))?
                     } else {
-                        [x, 0., 0., y, 0., 0.]
+                        let [x, y] = self.args()?;
+                        if token == "translate" {
+                            [1., 0., 0., 1., x, y]
+                        } else {
+                            [x, 0., 0., y, 0., 0.]
+                        }
                     };
                     self.state.matrix = geometry::multiply(self.state.matrix, matrix);
                     if !self.state.matrix.iter().all(|v| v.is_finite()) {

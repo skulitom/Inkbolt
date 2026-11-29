@@ -104,6 +104,34 @@ class PagePlacement(unittest.TestCase):
         self.assertEqual(curve['fill']['rgba'], [.5,.5,.5,1])
         self.assertEqual(items[2]['content']['fill']['rgba'], [1,0,0,1])
 
+    def test_eps_relative_paths_and_rotation_use_the_source_current_point(self):
+        import math
+        path = self.folder / 'turn.eps'
+        def open_program(program):
+            path.write_bytes(eps(program, b'0 0 48 40'))
+            return self.invoke(dict(command='eps.import', source_path=str(path), id='art',
+                                    color_policy='encoded_srgb'))['document']
+
+        prefix = b'gsave 29 5 translate -270 rotate 2 1 scale '
+        relative = open_program(prefix + b'2 3 moveto 7 0 rlineto 1 1 1 4 -3 4 rcurveto '
+                                b'closepath 1 4 rlineto 1 1 rlineto closepath '
+                                b'9 1 rmoveto 2 -1 rlineto 0 3 rlineto closepath eofill '
+                                b'grestore 1 2 3 4 rectfill')
+        absolute = open_program(prefix + b'2 3 moveto 9 3 lineto 10 4 10 7 6 7 curveto '
+                                b'closepath 2 3 moveto 3 7 lineto 4 8 lineto closepath '
+                                b'11 4 moveto 13 3 lineto 13 6 lineto closepath eofill '
+                                b'grestore 1 2 3 4 rectfill')
+        self.assertEqual(relative, absolute)
+        self.assertEqual(self.pixels(relative, 2), self.pixels(absolute, 2))
+        curves = relative['items'][1]['content']['geometry']['commands']
+        self.assertEqual(curves[0]['to'], [26,31])
+        self.assertEqual(curves[2], dict(verb='cubic', control1=[25,15], control2=[22,15], to=[22,23]))
+        self.assertEqual(relative['items'][2]['content']['geometry']['commands'][0]['to'], [1,38])
+        oblique = open_program(b'10 5 translate 30 rotate 4 0 moveto 2 1 rlineto 0 1 rlineto fill')
+        x, y = oblique['items'][1]['content']['geometry']['commands'][1]['to']
+        self.assertAlmostEqual(x, 10 + 3 * math.sqrt(3) - .5)
+        self.assertAlmostEqual(y, 35 - 3 - math.sqrt(3)/2)
+
     def test_rotated_print_page_keeps_its_named_ink_on_transfer(self):
         objects = page_objects(b'/Ink cs .5 scn 3 2 10 6 re f',
                                fields=b'/CropBox [3 2 13 8] /Rotate 90 /UserUnit 2',
@@ -131,6 +159,8 @@ class PagePlacement(unittest.TestCase):
         cases = [eps(b'0 0 moveto 1 1 lineto stroke'), eps(b'/f { fill } def'),
                  eps(b'%%BeginDocument: nested\n0 0 1 1 rectfill\n%%EndDocument'),
                  eps(b'0 0 moveto gsave grestore fill'), eps(b'gsave'), eps(b'1 2'),
+                 eps(b'1 2 rmoveto'), eps(b'0 0 moveto newpath 1 2 rlineto'),
+                 eps(b'1 1 3 4 rectfill 1 2 3 4 5 6 rcurveto'), eps(b'0 0 moveto 30 rotate'),
                  eps(b'showpage 2 2 1 1 rectfill'), eps(b'grestore'), eps(b'1e999 2 moveto fill'),
                  eps(b'%%Trailer\n1 2 3 4 rectfill'), eps(b'%%Page: first 1\n%%Page: second 2'),
                  eps(b'', extra=b'%%HiResBoundingBox: -1 0 16 12\n'), eps(b'', bounds=b'(atend)'),

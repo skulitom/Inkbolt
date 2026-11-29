@@ -1400,7 +1400,7 @@ fn capability_report() -> Value {
     capabilities["eps"] = json!({
         "command":"eps.import","version":"EPSF-3.0","format":"ASCII",
         "bounds":"header_BoundingBox_optional_contained_HiResBoundingBox","source_bytes":svg_import::MAX_BYTES,
-        "colors":["setgray","setrgbcolor"],"operators":["newpath","moveto","lineto","curveto","closepath","fill","eofill","rectfill","gsave","grestore","translate","scale","showpage"],
+        "colors":["setgray","setrgbcolor"],"operators":["newpath","moveto","rmoveto","lineto","rlineto","curveto","rcurveto","closepath","fill","eofill","rectfill","gsave","grestore","translate","scale","rotate","showpage"],
         "placement":{"root":"placement.item_id","units":"points","operation":"transfer","clip":"declared_bounds"},
         "unsupported":["procedures","external_resources","binary_sections","strokes","fonts","images","internal_clip_paths"]
     });
