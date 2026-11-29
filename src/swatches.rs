@@ -120,6 +120,38 @@ pub struct Swatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_colorant: Option<String>,
 }
+
+/// Reuse the exact four components when a source format sets a process fill.
+pub(crate) fn import_process_cmyk(
+    swatches: &mut BTreeMap<String, Swatch>,
+    source: &str,
+    components: [f64; 4],
+) -> Result<String, Error> {
+    let [c, m, y, k] = components.map(|v| if v == 0.0 { 0 } else { v.to_bits() });
+    let id = format!("{source}-process-{c:016x}{m:016x}{y:016x}{k:016x}");
+    if !swatches.contains_key(&id) {
+        if swatches.len() >= MAX_SWATCHES {
+            return Err(Error::new(
+                "RESOURCE_LIMIT",
+                "Process paint exceeds the named swatch limit",
+            ));
+        }
+        swatches.insert(
+            id.clone(),
+            Swatch {
+                name: "Process CMYK".into(),
+                pdf_colorant: None,
+                definition: Definition::Process {
+                    color: Process::Cmyk {
+                        components,
+                        preview_srgb: None,
+                    },
+                },
+            },
+        );
+    }
+    Ok(id)
+}
 impl Swatch {
     pub(crate) fn pdf_name(&self, id: &str) -> String {
         self.pdf_colorant

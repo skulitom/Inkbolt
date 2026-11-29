@@ -74,7 +74,12 @@ impl FillSpace {
             })
         };
         let [r, g, b] = match self {
-            Self::Cmyk => return Ok(named(print::process(swatches, values)?, 1.)),
+            Self::Cmyk => {
+                return Ok(named(
+                    crate::swatches::import_process_cmyk(swatches, "pdf", values)?,
+                    1.,
+                ));
+            }
             Self::Spot(id) => return Ok(named(id.clone(), a)),
             Self::Gray => [a; 3],
             Self::Rgb => [a, b, c],

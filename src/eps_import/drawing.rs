@@ -24,9 +24,50 @@ pub(super) fn number(token: &str) -> Result<f64, Error> {
 }
 
 #[derive(Clone, Copy)]
+enum Color {
+    Rgb([f64; 3]),
+    Cmyk([f64; 4]),
+}
+
+impl Color {
+    fn paint(self, document: &mut Document) -> Result<Paint, Error> {
+        use crate::vector_canvas::ProcessSpace;
+        let space = match self {
+            Self::Rgb(_) => ProcessSpace::Rgb,
+            Self::Cmyk(_) => ProcessSpace::Cmyk,
+        };
+        let canvas = document
+            .vector_canvas
+            .as_mut()
+            .ok_or_else(|| invalid("EPS requires a vector canvas"))?;
+        if !document.items.is_empty() && canvas.process_space != space {
+            return Err(unsupported(
+                "Mixed CMYK and display-color EPS fills are unsupported",
+            ));
+        }
+        canvas.process_space = space;
+        Ok(match self {
+            Self::Rgb([r, g, b]) => Paint::Precise(Precise {
+                rgba: [r, g, b, 1.],
+            }),
+            Self::Cmyk(components) => Paint::Named(crate::swatches::Reference {
+                swatch: crate::swatches::import_process_cmyk(
+                    &mut document.swatches,
+                    "eps",
+                    components,
+                )?,
+                tint: 1.,
+                opacity: 1.,
+                overprint: Default::default(),
+            }),
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
 struct State {
     matrix: Matrix,
-    rgb: [f64; 3],
+    color: Color,
 }
 
 pub(super) struct Drawing {
@@ -46,7 +87,7 @@ impl Drawing {
         Self {
             state: State {
                 matrix,
-                rgb: [0.; 3],
+                color: Color::Rgb([0.; 3]),
             },
             saved: vec![],
             path: vec![],
@@ -119,7 +160,7 @@ impl Drawing {
             return Err(limit("EPS item limit exceeded"));
         }
         let id = format!("eps-{}", document.items.len() + 1);
-        let [r, g, b] = self.state.rgb;
+        let fill = self.state.color.paint(document)?;
         let geometry = Geometry::Path {
             commands: std::mem::take(&mut self.path),
         };
@@ -128,9 +169,7 @@ impl Drawing {
             Content::Vector {
                 geometry,
                 fill_rule,
-                fill: Some(Paint::Precise(Precise {
-                    rgba: [r, g, b, 1.],
-                })),
+                fill: Some(fill),
                 stroke: None,
             },
         ));
@@ -240,7 +279,10 @@ impl Drawing {
                             "EPS color components must be in the unit range",
                         ));
                     }
-                    self.state.rgb = rgb;
+                    self.state.color = Color::Rgb(rgb);
+                }
+                "setcmykcolor" => {
+                    self.state.color = Color::Cmyk(self.args()?.map(|v| v.clamp(0., 1.)));
                 }
                 "gsave" if self.path.is_empty() => {
                     self.args::<0>()?;

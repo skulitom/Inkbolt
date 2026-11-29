@@ -1,10 +1,12 @@
 """Exercise both page formats through imports, editable transfers and history."""
 from contextlib import closing
+import base64
 import hashlib
 from pathlib import Path
 import tempfile
 import unittest
 
+from advertised_limits import capabilities
 from native_vector_fixture import pdf
 from synthetic_eps import eps
 from test_boards_cli import BoardCliTests
@@ -154,6 +156,55 @@ class PagePlacement(unittest.TestCase):
         self.assertEqual(exported['swatches']['pages'][0]['spots'][0]['pdf_name'], 'Marine')
         self.assertEqual(path.read_bytes(), data)
 
+    def test_eps_process_inks_remain_editable_after_placement_and_pdf_export(self):
+        path = self.folder / 'press.eps'
+        data = eps(b'1 0 0 setrgbcolor .25 .5 0 .125 setcmykcolor 0 0 4 3 rectfill\n'
+                   b'gsave -1 0 2 1 setcmykcolor 4 0 4 3 rectfill grestore\n'
+                   b'8 0 4 3 rectfill 1 setgray')
+        path.write_bytes(data)
+        opened = self.invoke(dict(command='eps.import', source_path=str(path), id='press', color_policy='encoded_srgb'))
+        doc = opened['document']
+        self.assertEqual(opened['color_policy'], 'native_cmyk_no_display_conversion')
+        self.assertEqual(doc['vector_canvas']['process_space'], 'cmyk')
+        def inks(document):
+            return [document['swatches'][i['content']['fill']['swatch']]['definition']['color']
+                    for i in document['items'] if i['content']['type'] == 'vector']
+        process = dict(space='cmyk', components=[.25,.5,0,.125])
+        black_yellow = dict(space='cmyk', components=[0,0,1,1])
+        self.assertEqual(inks(doc), [process, black_yellow, process])
+        self.assertEqual(len(doc['swatches']), 2)
+        self.assertEqual(self.invoke(dict(command='document.render', document=doc), 1)['code'], 'SWATCH_PREVIEW_REQUIRED')
+        root = opened['placement']['item_id']
+        sheet = self.invoke(dict(command='document.create', id='sheet', kind='vector', width=32, height=20))
+        sheet['resolution_ppi'] = 72
+        operations = [dict(op='transfer', transfer=dict(source=doc, ids=[root], prefix='press')),
+                      dict(op='transform', id='press-'+root, matrix=[1,0,0,1,3,2])]
+        placed = self.invoke(dict(command='document.edit', document=sheet, expected_revision=0, operations=operations))['document']
+        first = next(i['content']['fill']['swatch'] for i in placed['items'] if i['content']['type']=='vector')
+        revised = dict(space='cmyk', components=[1,0,.5,0])
+        updated = self.invoke(dict(command='document.edit', document=placed, expected_revision=placed['revision'], operations=[
+            dict(op='swatch', id=first, swatch=dict(name='Revised ink', definition=dict(type='process', color=revised)))
+        ]))['document']
+        exported = self.invoke(dict(command='document.export', document=updated, format='pdf', pdf_options=dict(color='native_inks')))
+        delivered = self.folder / 'press.pdf'
+        delivered.write_bytes(base64.b64decode(exported['data'], validate=True))
+        reopened = self.invoke(dict(command='pdf.import', id='returned', source_path=str(delivered), color_policy='encoded_srgb'))
+        self.assertEqual(inks(reopened['document']), [revised, black_yellow, revised])
+        self.assertEqual(path.read_bytes(), data)
+
+    def test_eps_counts_distinct_painted_process_colors_at_the_swatch_limit(self):
+        count = capabilities()['swatches']['max_swatches']
+        path = self.folder / 'inks.eps'
+        fills = [f'{n/count} 0 0 0 setcmykcolor 0 0 1 1 rectfill'.encode() for n in range(count)]
+        repeated = b'-0 0 0 0 setcmykcolor 0 0 1 1 rectfill'
+        unused = b'1 1 1 1 setcmykcolor'
+        path.write_bytes(eps(b'\n'.join([*fills, repeated, unused])))
+        request = dict(command='eps.import', id='ink', source_path=str(path),
+                       color_policy='encoded_srgb', resource_profile='large_vector')
+        self.assertEqual(len(self.invoke(request)['document']['swatches']), count)
+        path.write_bytes(eps(b'\n'.join([*fills, unused, b'0 0 1 1 rectfill'])))
+        self.assertEqual(self.invoke(request, 1)['code'], 'RESOURCE_LIMIT')
+
     def test_eps_refuses_unrepresented_content_and_malformed_inputs_without_output(self):
         path = self.folder/'source.eps'
         cases = [eps(b'0 0 moveto 1 1 lineto stroke'), eps(b'/f { fill } def'),
@@ -161,6 +212,8 @@ class PagePlacement(unittest.TestCase):
                  eps(b'0 0 moveto gsave grestore fill'), eps(b'gsave'), eps(b'1 2'),
                  eps(b'1 2 rmoveto'), eps(b'0 0 moveto newpath 1 2 rlineto'),
                  eps(b'1 1 3 4 rectfill 1 2 3 4 5 6 rcurveto'), eps(b'0 0 moveto 30 rotate'),
+                 eps(b'1 0 0 setcmykcolor'), eps(b'0 0 0 1 setcmykcolor 0 0 1 1 rectfill 0 setgray 1 1 1 1 rectfill'),
+                 eps(b'0 0 1 setrgbcolor 0 0 1 1 rectfill 1 0 0 0 setcmykcolor 1 1 1 1 rectfill'),
                  eps(b'showpage 2 2 1 1 rectfill'), eps(b'grestore'), eps(b'1e999 2 moveto fill'),
                  eps(b'%%Trailer\n1 2 3 4 rectfill'), eps(b'%%Page: first 1\n%%Page: second 2'),
                  eps(b'', extra=b'%%HiResBoundingBox: -1 0 16 12\n'), eps(b'', bounds=b'(atend)'),

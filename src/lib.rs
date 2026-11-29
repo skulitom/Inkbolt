@@ -1400,9 +1400,10 @@ fn capability_report() -> Value {
     capabilities["eps"] = json!({
         "command":"eps.import","version":"EPSF-3.0","format":"ASCII",
         "bounds":"header_BoundingBox_optional_contained_HiResBoundingBox","source_bytes":svg_import::MAX_BYTES,
-        "colors":["setgray","setrgbcolor"],"operators":["newpath","moveto","rmoveto","lineto","rlineto","curveto","rcurveto","closepath","fill","eofill","rectfill","gsave","grestore","translate","scale","rotate","showpage"],
+        "colors":["setgray","setrgbcolor","setcmykcolor"],"process_color":"editable_native_CMYK_on_process_only_drawings",
+        "operators":["newpath","moveto","rmoveto","lineto","rlineto","curveto","rcurveto","closepath","fill","eofill","rectfill","gsave","grestore","translate","scale","rotate","showpage"],
         "placement":{"root":"placement.item_id","units":"points","operation":"transfer","clip":"declared_bounds"},
-        "unsupported":["procedures","external_resources","binary_sections","strokes","fonts","images","internal_clip_paths"]
+        "unsupported":["procedures","external_resources","binary_sections","strokes","fonts","images","internal_clip_paths","mixed_CMYK_and_display_fills"]
     });
     capabilities["pdf"]["editable_import"] = json!({
         "command":"pdf.import","selection":"one_page_by_zero_based_index",

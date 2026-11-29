@@ -58,7 +58,7 @@ line that painted each recovered path.
 | Artwork | Supported operators |
 | --- | --- |
 | Paths | `newpath`, `moveto`, `lineto`, `curveto`, `closepath`. Source builds after v0.86.0 also read `rmoveto`, `rlineto` and `rcurveto` |
-| Fills | `fill`, `eofill`, `rectfill`, `setgray`, `setrgbcolor` |
+| Fills | `fill`, `eofill`, `rectfill`, `setgray`, `setrgbcolor`. Source builds after v0.86.0 also read `setcmykcolor` on process-only drawings |
 | Placement and state | `translate`, `scale`, `gsave`, `grestore` between paths. Source builds after v0.86.0 also read `rotate` in degrees |
 | Page ending | One optional `showpage` after balanced artwork |
 
@@ -75,6 +75,24 @@ A rotated, scaled drawing using these operators recovered the same paths
 as a separately authored drawing in sheet coordinates. Ghostscript 9.55
 rendered both EPS originals and the Windows and Linux PDF exports identically
 at 72, 144 and 288 dpi.
+
+### CMYK fills
+
+A drawing painted entirely in CMYK gets one editable process swatch for
+each distinct combination of cyan, magenta, yellow and black. The import
+receipt returns `native_cmyk_no_display_conversion`. Components outside
+zero to one are clipped to that range. Moving the frame preserves the
+swatches. Edit a swatch to change every path using it, then export PDF with
+`pdf_options.color` set to `native_inks`. For a screen preview, supply a
+display conversion or a `preview_srgb` value. A drawing that paints both
+display colors and CMYK returns a line-specific refusal. Unused color
+settings do not affect the result. [Native ink delivery](PDF.md#editing-process-and-spot-fills)
+
+Windows and Linux produced identical snapshots and PDFs for the original
+frame, two copies on a print sheet, a move and a swatch edit on one copy.
+Against independently drawn sheets at 72, 144 and 288 dpi, MuPDF matched
+all 48 process-plate comparisons at every sample. Ghostscript matched all
+60, including a direct comparison with the original EPS.
 
 ## Placement measurements
 

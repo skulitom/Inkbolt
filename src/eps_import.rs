@@ -214,11 +214,16 @@ pub fn import(
         return Err(limit("EPS exceeds editable snapshot budget"));
     }
     control.check()?;
+    let color_policy = if document.swatches.is_empty() {
+        "caller_declared_encoded_srgb"
+    } else {
+        "native_cmyk_no_display_conversion"
+    };
     Ok(
         json!({"document":document,"placement":placement,"mapping":drawing.mapping,
         "page":{"bounding_box":header.bounds,"hires_bounding_box":header.hires,"source_to_document":[1.,0.,0.,-1.,-l,t]},
         "source":{"sha256":crate::assets::sha256(&bytes),"bytes":bytes.len(),"modified":false},
-        "color_policy":"caller_declared_encoded_srgb",
+        "color_policy":color_policy,
         "losses":["Filled paths and their paint remain editable. Source comments, program structure and original item names are not stored in the document."]}),
     )
 }

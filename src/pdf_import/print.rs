@@ -27,23 +27,6 @@ fn cmyk(components: [f64; 4]) -> Process {
     }
 }
 
-pub(super) fn process(swatches: &mut Swatches, components: [f64; 4]) -> Result<String, Error> {
-    let [c, m, y, k] = components.map(|v| if v == 0.0 { 0 } else { v.to_bits() });
-    let id = format!("pdf-process-{c:016x}{m:016x}{y:016x}{k:016x}");
-    declare(
-        swatches,
-        &id,
-        Swatch {
-            name: "Process CMYK".into(),
-            pdf_colorant: None,
-            definition: Definition::Process {
-                color: cmyk(components),
-            },
-        },
-    )?;
-    Ok(id)
-}
-
 pub(super) fn separation(
     pdf: &Container,
     parts: &[Value],
