@@ -120,6 +120,60 @@ class EditablePdfPage(unittest.TestCase):
                 self.assertEqual([i['content']['fill']['tint'] for i in saved['items']
                                   if i['content']['type'] == 'vector'], [1, 1, 1, .375, 1, 1])
 
+    def test_native_path_overprint_inherits_modes_in_plain_forms_and_survives_edits(self):
+        state = (b'/ExtGState << /Mode << /OPM 1 >> /Enable << /OP true >> '
+                 b'/Zero << /OPM 0 >> /Off << /OP true /op false >> /On << /OP false /op true >> >>')
+        colors = b'/ColorSpace << /Ink [/Separation /Marine /DeviceCMYK 5 0 R] >>'
+        res = b'<< ' + state + b' ' + colors + b' /XObject << /Art 6 0 R >> >>'
+        program = (b'0 1 0 0 k 0 0 20 16 re f q /Mode gs /Enable gs /Art Do Q '
+                   b'/Ink cs .5 scn 12 0 4 4 re f')
+        objects = page_objects(program, resources=res)
+        objects[5] = b'<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 .25 0 0] /N 1 >>'
+        objects[6] = stream(b'1 0 0 0 k 0 0 4 4 re f /Zero gs 4 0 4 4 re f '
+                            b'q /Off gs 8 0 4 4 re f Q /Mode gs /On gs /Ink cs .75 scn 12 0 4 4 re f',
+                            b'/Subtype /Form /BBox [1 1 15 4] /Resources << '+state+b' '+colors+b' >>')
+        def paths(doc):
+            return [i for i in doc['items'] if i['content']['type']=='vector']
+        def policies(doc):
+            return [i['content']['fill'].get('overprint','knockout') for i in paths(doc)]
+        doc = self.read(pdf(objects))['document']
+        self.assertEqual(policies(doc), ['knockout','preserve_nonzero','preserve','knockout','preserve_nonzero','knockout'])
+        path = paths(doc)[1]
+        paint = dict(path['content']['fill'], overprint='knockout')
+        changed = self.edit(doc, [dict(op='fill', id=path['id'], paint=paint)])
+        result = self.invoke(dict(command='document.export', document=changed, format='pdf', pdf_options=dict(color='native_inks')))
+        self.assertEqual(result['swatches']['pages'][0]['spots'][0]['pdf_name'], 'Marine')
+        reopened = self.read(base64.b64decode(result['data']))['document']
+        self.assertEqual(policies(reopened), policies(changed))
+        self.assertEqual([i['content']['fill']['tint'] for i in paths(reopened)], [1,1,1,1,.75,.5])
+
+    def test_unrepresented_overprint_is_refused_at_the_drawing_operation(self):
+        active = b'/ExtGState << /On << /op true /OPM 1 >> >>'
+        for state, paint in [(b'/op 1',b'0 g'),(b'/OPM 2',b'1 0 0 0 k'),
+                             (b'/OP true',b'1 0 0 rg'),(b'/op true /ca .5',b'1 0 0 0 k'),
+                             (b'/op true /BM /Multiply',b'1 0 0 0 k')]:
+            with self.subTest(state=state, paint=paint):
+                obj = page_objects(b'/G gs '+paint+b' 0 0 2 2 re f',resources=b'<< /ExtGState << /G << '+state+b' >> >> >>')
+                err = self.read(pdf(obj),1)
+                self.assertIn(err['code'], ('UNSUPPORTED','INVALID_PDF'))
+                self.assertEqual(err['details']['object'],4)
+        res = b'<< '+active+b' /XObject << /Art 5 0 R >> >>'
+        group = b'/Subtype /Form /BBox [0 0 2 2] /Group << /S /Transparency /CS /DeviceCMYK /I true >>'
+        for before, content, fields in [(b'/On gs ', b'1 0 0 0 k 0 0 2 2 re f', group),
+                                        (b'', b'/On gs 1 0 0 0 k 0 0 2 2 re f', group),
+                                        (b'/On gs ', bytes([128]), b'/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray')]:
+            obj = page_objects(before+b'/Art Do',resources=res)
+            obj[5] = stream(content,fields)
+            self.assertEqual(self.read(pdf(obj),1)['code'],'UNSUPPORTED')
+        faded = res.replace(b'/On <<', b'/Fade << /ca .5 >> /On <<')
+        obj = page_objects(b'/Fade gs /Art Do', resources=faded,
+                           fields=b'/Group << /S /Transparency /CS /DeviceCMYK >>')
+        obj[5] = stream(b'/On gs 1 0 0 0 k 0 0 2 2 re f', group.replace(b'/I true', b'/I false'))
+        err = self.read(pdf(obj),1)
+        self.assertEqual(err['code'],'UNSUPPORTED')
+        self.assertIn('overprint',err['message'])
+        self.assertEqual(err['details']['object'],5)
+
     def test_print_color_refusals_do_not_relabel_plates_or_approximate_tints(self):
         ramp = b'<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [.25 .5 0 .125] /N 1 >>'
         calc = b'/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]'

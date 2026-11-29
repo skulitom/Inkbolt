@@ -35,9 +35,32 @@ pub(super) struct State {
     pub space: color::FillSpace,
     pub blend: BlendMode,
     pub alpha: f64,
+    fill_overprint: bool,
+    overprint_mode: crate::swatches::Overprint,
+    in_isolated_or_faded_form: bool,
     pub parent: Option<String>,
     depth: usize,
     clip_bounds: [f64; 4],
+}
+impl State {
+    pub fn fill_paint(&self, swatches: &mut print::Swatches) -> Result<crate::paint::Paint, Error> {
+        let mut paint = self.space.paint(self.values, self.alpha, swatches)?;
+        if self.fill_overprint {
+            let crate::paint::Paint::Named(reference) = &mut paint else {
+                return Err(unsupported(
+                    "PDF fill overprint requires native process or spot ink",
+                ));
+            };
+            if self.alpha != 1. || self.blend != BlendMode::Normal || self.in_isolated_or_faded_form
+            {
+                return Err(unsupported(
+                    "PDF overprint requires an opaque normal path in an unfaded, nonisolated form",
+                ));
+            }
+            reference.overprint = self.overprint_mode;
+        }
+        Ok(paint)
+    }
 }
 impl Drawing<'_> {
     pub fn page_group(&mut self, value: &Value) -> Result<(), Error> {
@@ -293,6 +316,9 @@ impl<'a> Drawing<'a> {
             leading: 0.,
             matrix,
             alpha: 1.,
+            fill_overprint: false,
+            overprint_mode: crate::swatches::Overprint::Preserve,
+            in_isolated_or_faded_form: false,
             values: [0.; 4],
             space: color::FillSpace::Gray,
             blend: Default::default(),
@@ -314,6 +340,9 @@ impl<'a> Drawing<'a> {
         let id = reference(v)?;
         let d = pdf.stream_dict(id)?;
         if field(d, b"Subtype")?.named(b"Image") {
+            if state.fill_overprint {
+                return Err(unsupported("PDF image overprint is unsupported"));
+            }
             let (content, dimensions) = self
                 .images
                 .placement(
@@ -383,6 +412,13 @@ impl<'a> Drawing<'a> {
             ));
         }
         let composite = if is_group.is_some() {
+            if state.fill_overprint {
+                return Err(unsupported(
+                    "PDF transparency-form invocation overprint is unsupported",
+                ));
+            }
+            next.in_isolated_or_faded_form |=
+                is_group == Some(true) || next.alpha != 1. || next.blend != BlendMode::Normal;
             let composite = (next.alpha, next.blend);
             next.alpha = 1.;
             next.blend = Default::default();
@@ -490,8 +526,21 @@ pub(super) fn graphics_state(
                 }
             }
             b"SMask" if v.named(b"None") => {}
-            b"OP" | b"op" if matches!(v, Value::Bool(false)) => {}
-            b"OPM" if matches!(v, Value::Integer(0)) => {}
+            b"OP" | b"op" => {
+                let Value::Bool(enabled) = v else {
+                    return Err(invalid("PDF overprint flag must be boolean"));
+                };
+                if key == b"op" || !d.contains_key(b"op".as_slice()) {
+                    state.fill_overprint = *enabled;
+                }
+            }
+            b"OPM" => {
+                state.overprint_mode = match v {
+                    Value::Integer(0) => crate::swatches::Overprint::Preserve,
+                    Value::Integer(1) => crate::swatches::Overprint::PreserveNonzero,
+                    _ => return Err(unsupported("PDF overprint mode must be zero or one")),
+                };
+            }
             _ => {
                 return Err(unsupported(&format!(
                     "Unsupported PDF graphics state /{}",

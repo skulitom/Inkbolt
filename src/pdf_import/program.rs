@@ -412,11 +412,7 @@ impl Execution {
                     if op != b"n" {
                         d.used_indexed_fill |=
                             matches!(self.state.space, color::FillSpace::Indexed(_));
-                        let paint = self.state.space.paint(
-                            self.state.values,
-                            self.state.alpha,
-                            &mut d.swatches,
-                        )?;
+                        let paint = self.state.fill_paint(&mut d.swatches)?;
                         d.add(
                             self.state.parent.clone(),
                             Content::Vector {

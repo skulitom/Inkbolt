@@ -226,9 +226,7 @@ impl drawing::Drawing<'_> {
                 "Native print text is unsupported in editable PDF import",
             ));
         }
-        let paint = state
-            .space
-            .paint(state.values, state.alpha, &mut self.swatches)?;
+        let paint = state.fill_paint(&mut self.swatches)?;
         let mut frame = layout::Frame {
             text,
             width: crate::model::MAX_COORDINATE,

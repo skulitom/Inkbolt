@@ -217,9 +217,26 @@ group. The `fill` operation can change `opacity` independently of a spot's
 group. Its opacity applies once to the combined artwork, including where
 children overlap. Isolated and nonisolated groups retain their mode and
 clipping. Native inks require normal blending. Mixed RGB and native artwork,
-overprint, knockout groups, conflicting plate definitions and unsupported
+knockout groups, conflicting plate definitions and unsupported
 tint curves receive an error.
 [Independent plate checks](DEVELOPMENT_STATUS.md#reopening-print-colors-for-editing)
+
+Opaque process and spot paths carry their fill overprint settings through a
+plain form and its clip, or within a nonisolated group at full opacity.
+A nonstroking `op` flag takes precedence over `OP`.
+With overprint enabled, mode 0 becomes `preserve` and mode 1 becomes
+`preserve_nonzero`. A saved graphics state restores the flag and mode
+independently. Edit the path's named fill to change its overprint policy,
+then export with `pdf_options.color` set to `native_inks`. Overprint applied
+to a group as a whole, inside isolated or faded groups, or to images or text
+receives a located refusal.
+
+Windows and Linux reopened four original sheets, changed one process path
+from mode 1 overprint to knockout, and exported all eight versions. At 72,
+144 and 288 dpi, Ghostscript and MuPDF each matched all 120 comparisons of
+the cyan, magenta, yellow, black and named spot plates against independently
+authored PDFs. The edit changed the magenta, yellow, black and spot plates
+in both readers. The cyan plate stayed identical.
 
 ### Opening writer-generated drawing and image pages
 
