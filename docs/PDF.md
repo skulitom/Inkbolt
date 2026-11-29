@@ -522,8 +522,10 @@ exteriors, with full-page channel differences of up to 33. Windows and Linux
 emitted identical snapshots, PDF bytes and RGBA previews. Four archived
 proofs with white backdrops now reach a nested soft mask.
 
-With explicit process-plate import, Windows and Linux reopened and exported
-31 of the 35 proofs and produced identical snapshots and PDF bytes. At 72,
+The v0.86.0 Windows and Linux downloads each reopened and exported one of
+the 35 proofs. With explicit process-plate import, Windows and Linux
+reopened and exported 31 of the same proofs and produced identical
+snapshots and PDF bytes. At 72,
 144 and 288 dpi, MuPDF and Poppler matched all 558 RGB and separation
 comparisons, and Ghostscript matched all 561 RGB and plate comparisons.
 Four proofs still require an active soft mask inside another mask source.
@@ -536,7 +538,7 @@ groups. With two overlapping paths under a proportional mask, MuPDF rendered
 the overlap differently when the original file left one mask active across
 both paints. Poppler agreed on the masked overlap. Its rasterization of two
 unmasked rectangle edges differed by up to 32 channel levels at 72 dpi.
-The exact print-proof comparisons above apply to those 29 files.
+The print-proof counts above refer to the archived files admitted on each build.
 
 Two Codex CLI trials used Windows build `53dadb4`. Each received a PDF
 whose vector mask covered overlapping process and Lagoon spot shapes at

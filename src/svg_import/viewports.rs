@@ -273,6 +273,7 @@ impl Importer<'_> {
         let empty = layout.size.contains(&0.0);
         let clipped = props.get("overflow") != Some(&"visible");
         let clip = (!empty && clipped).then(|| Clip {
+            pdf_form_box: false,
             geometry: Geometry::Rect {
                 x: 0.0,
                 y: 0.0,

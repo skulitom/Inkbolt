@@ -683,6 +683,7 @@ impl Definitions {
                         geometry::relative_transform(b.text_placement, &[clip.transform])?
                     };
                     document.items[b.index].clip = Some(Clip {
+                        pdf_form_box: false,
                         geometry: clip.geometry.clone(),
                         fill_rule: clip.rule,
                         transform,

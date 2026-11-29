@@ -84,6 +84,7 @@ impl Frame {
     }
     pub fn clip(&self) -> Clip {
         Clip {
+            pdf_form_box: false,
             geometry: self.geometry(),
             fill_rule: FillRule::Nonzero,
             transform: identity(),

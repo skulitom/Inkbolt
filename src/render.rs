@@ -571,6 +571,7 @@ fn text_pixels(
     if let Some(geometry) = crate::text::clip_geometry(&item.content, layout) {
         let mut clipped = item.clone();
         clipped.clip = Some(Clip {
+            pdf_form_box: false,
             geometry,
             fill_rule: FillRule::Nonzero,
             transform: identity(),

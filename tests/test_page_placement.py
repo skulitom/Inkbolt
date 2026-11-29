@@ -8,6 +8,7 @@ import unittest
 
 from advertised_limits import capabilities
 from native_vector_fixture import pdf
+from pdf_reader import Pdf
 from synthetic_eps import eps
 import test_boards_cli
 from test_mcp import Client
@@ -155,6 +156,60 @@ class PagePlacement(unittest.TestCase):
                                     pdf_options=dict(color='native_inks')))
         self.assertEqual(exported['swatches']['pages'][0]['spots'][0]['pdf_name'], 'Marine')
         self.assertEqual(path.read_bytes(), data)
+
+    def test_placed_cmyk_page_uses_its_form_box_for_an_axis_aligned_crop(self):
+        group = b'/Group << /S /Transparency /CS /DeviceCMYK /I true >>'
+        def imported(name, paint, fields, placement=False):
+            path = self.folder / (name + '.pdf')
+            path.write_bytes(pdf(page_objects(paint, fields=fields)))
+            return self.invoke(dict(command='pdf.import', id=name, source_path=str(path),
+                                    as_placement=placement, color_policy='encoded_srgb'))
+
+        figure = imported('figure', b'0 1 0 0 k 0 0 48 40 re f',
+                          group + b' /CropBox [3 2 13 8]', True)
+        sheet = imported('sheet', b'1 0 0 0 k 0 0 48 40 re f', group)
+        root = figure['placement']['item_id']
+        transfer = dict(op='transfer', transfer=dict(source=figure['document'], ids=[root], prefix='art'))
+        for matrix, bounds in [([1.25,0,0,1,4,8], [4,8,16.5,14]),
+                               ([0,-1,1,0,-2,13], [0,3,4,13]),
+                               ([1,.25,0,1,4,8], None)]:
+            with self.subTest(matrix=matrix):
+                move = dict(op='transform', id='art-' + root, matrix=matrix)
+                placed = self.invoke(dict(command='document.edit', document=sheet['document'],
+                                          expected_revision=0, operations=[transfer, move]))['document']
+                artifact = self.invoke(dict(command='document.export', document=placed, format='pdf',
+                                            pdf_options=sheet['page']['pdf_options']))
+                output = Pdf(artifact)
+                groups = [(obj['BBox'], output.streams[key]) for key, obj in output.objects.items()
+                          if isinstance(obj, dict) and obj.get('Subtype') == 'Form'
+                          and obj.get('Group', {}).get('CS') == 'DeviceCMYK']
+                if bounds:
+                    cropped, = [data for box, data in groups if box == bounds]
+                    self.assertNotIn(b'W n', cropped)
+                    delivery = self.folder / 'delivery.pdf'
+                    delivery.write_bytes(output.data)
+                    reopened = self.invoke(dict(command='pdf.import', id='again', source_path=str(delivery),
+                                                color_policy='encoded_srgb'))
+                    owner, = [item for item in reopened['document']['items']
+                              if (item.get('clip') or {}).get('pdf_form_box')]
+                    self.assertEqual(owner['pdf_device_blending_space'], 'cmyk')
+                    returned = Pdf(self.invoke(dict(command='document.export', document=reopened['document'],
+                                                    format='pdf', pdf_options=reopened['page']['pdf_options'])))
+                    boxes = [obj['BBox'] for obj in returned.objects.values()
+                             if isinstance(obj, dict) and obj.get('Subtype') == 'Form']
+                    self.assertIn(bounds, boxes)
+                    frame_clip = dict(geometry=dict(shape='rect', x=1, y=1, width=2, height=2),
+                                      fill_rule='even_odd')
+                    clipped = self.invoke(dict(command='document.edit', document=placed,
+                                               expected_revision=placed['revision'],
+                                               operations=[dict(op='clip', id='art-' + root, clip=frame_clip)]))
+                    both = Pdf(self.invoke(dict(command='document.export', document=clipped['document'],
+                                                format='pdf', pdf_options=sheet['page']['pdf_options'])))
+                    frame, = [both.streams[key] for key, obj in both.objects.items()
+                              if isinstance(obj, dict) and obj.get('BBox') == bounds]
+                    self.assertIn(b'W* n', frame)
+                else:
+                    self.assertTrue(any(box == [0,0,48,40] and b'W n' in data for box, data in groups))
 
     def test_eps_process_inks_remain_editable_after_placement_and_pdf_export(self):
         path = self.folder / 'press.eps'

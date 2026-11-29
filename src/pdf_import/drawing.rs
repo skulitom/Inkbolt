@@ -642,6 +642,7 @@ impl<'a> Drawing<'a> {
                 knockout: false,
             },
             clip.map(|(geometry, fill_rule)| Clip {
+                pdf_form_box: false,
                 geometry,
                 fill_rule,
                 transform: identity(),
@@ -893,6 +894,11 @@ impl<'a> Drawing<'a> {
         if let Some(group) = group.filter(|g| g.isolated) {
             let item = self.document.items.last_mut().expect("isolated PDF group");
             item.pdf_device_blending_space = group.device;
+            if group.device == Some(crate::vector_canvas::ProcessSpace::Cmyk)
+                && let Some(clip) = &mut item.clip
+            {
+                clip.pdf_form_box = true;
+            }
             if let Some(profile) = group.profile {
                 item.pdf_blending_profile = Some(self.profiles.retain(&profile)?);
             }
@@ -929,16 +935,7 @@ fn rectangle_bounds(geometry: &Geometry) -> Option<[f64; 4]> {
         },
         _ => return None,
     };
-    let horizontal = a[1] == b[1] && b[0] == c[0] && c[1] == d[1] && d[0] == a[0];
-    let vertical = a[0] == b[0] && b[1] == c[1] && c[0] == d[0] && d[1] == a[1];
-    (horizontal || vertical).then(|| {
-        [
-            a[0].min(c[0]),
-            a[1].min(c[1]),
-            a[0].max(c[0]),
-            a[1].max(c[1]),
-        ]
-    })
+    crate::geometry::axis_aligned_box([a, b, c, d])
 }
 
 pub(super) fn graphics_state(

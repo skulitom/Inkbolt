@@ -1047,6 +1047,7 @@ pub(crate) fn outline_item(
             },
         );
         item.clip = Some(Clip {
+            pdf_form_box: false,
             geometry,
             fill_rule: FillRule::Nonzero,
             transform: identity(),

@@ -216,6 +216,9 @@ impl KnockoutTarget {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Clip {
+    /// Preserve a PDF form boundary when the transformed clip is an axis-aligned box.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pdf_form_box: bool,
     pub geometry: Geometry,
     #[serde(default)]
     pub fill_rule: FillRule,

@@ -942,8 +942,14 @@ fn item_clip(
     stream: &mut Stream,
     item: &Item,
     world: Matrix,
+    use_form_box: bool,
 ) -> Result<(), Error> {
-    if let Some(c) = item.clip.as_ref().filter(|c| c.enabled) {
+    let frame = matches!(item.content, Content::Frame { .. });
+    if let Some(c) = item
+        .clip
+        .as_ref()
+        .filter(|c| c.enabled && (frame || !use_form_box))
+    {
         clip(
             writer,
             stream,
@@ -952,10 +958,49 @@ fn item_clip(
             c.fill_rule,
         )?;
     }
-    if let Content::Frame { frame } = &item.content {
+    if !use_form_box && let Content::Frame { frame } = &item.content {
         clip(writer, stream, &frame.geometry(), world, FillRule::Nonzero)?;
     }
     Ok(())
+}
+
+fn process_form_box(item: &Item, world: Matrix, page: &Document) -> Result<Option<String>, Error> {
+    if item.pdf_device_blending_space != Some(crate::vector_canvas::ProcessSpace::Cmyk) {
+        return Ok(None);
+    }
+    let (points, matrix) = match &item.content {
+        Content::Frame { frame } => {
+            let [w, h] = frame.size();
+            ([[0., 0.], [w, 0.], [w, h], [0., h]], world)
+        }
+        Content::Group { .. } => {
+            let Some(c) = item.clip.as_ref().filter(|c| c.enabled && c.pdf_form_box) else {
+                return Ok(None);
+            };
+            let Geometry::Polygon { points } = &c.geometry else {
+                return Ok(None);
+            };
+            let Ok(corners) = points.as_slice().try_into() else {
+                return Ok(None);
+            };
+            (corners, geometry::multiply(world, c.transform))
+        }
+        _ => return Ok(None),
+    };
+    let Some([left, top, right, bottom]) =
+        geometry::axis_aligned_box(points.map(|p| geometry::map(matrix, p)))
+    else {
+        return Ok(None);
+    };
+    let bounds = [
+        left.max(0.),
+        top.max(0.),
+        right.min(f64::from(page.width)),
+        bottom.min(f64::from(page.height)),
+    ];
+    (bounds[0] < bounds[2] && bounds[1] < bounds[3])
+        .then(|| numbers(&bounds))
+        .transpose()
 }
 
 fn item_paint(
@@ -1213,7 +1258,20 @@ fn items(
         };
         stream.ink_entry = item_entry.map(ink_backdrop::Entry::new);
         let profiled_paints_before = writer.profiled_paints;
-        item_clip(writer, &mut stream, item, world)?;
+        // A placed CMYK page is a form with its own crop. For a rectangular
+        // crop in sheet coordinates, let the form's BBox clip it exactly once.
+        // Knockout footprint streams and the sole-page fast path keep their clips.
+        let form_box = if writer.native_inks
+            && !stream.scalar_artwork
+            && !(sole_ink_root && matches!(item.content, Content::Frame { .. }))
+            && writer.form_depths.is_none()
+            && writer.form_visits.is_none()
+        {
+            process_form_box(item, world, document)?
+        } else {
+            None
+        };
+        item_clip(writer, &mut stream, item, world, form_box.is_some())?;
         item_paint(writer, &mut stream, document, item, world, resources)
             .map_err(|e| e.at_item(&item.id))?;
         // Both streams start with the same geometric clip and frame background.
@@ -1326,7 +1384,7 @@ fn items(
             .form(
                 &format!(
                     "/Type /XObject /Subtype /Form /FormType 1 /BBox [{}] /Resources {} {group}",
-                    writer.page_bbox,
+                    form_box.as_deref().unwrap_or(&writer.page_bbox),
                     stream.dictionary(None)
                 ),
                 &stream,

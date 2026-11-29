@@ -59,6 +59,22 @@ page without a blending group paints through its clip onto the sheet. An
 isolated form with an explicit DeviceRGB or DeviceCMYK blending space
 retains that space. [Editing registration marks](PDF.md#editing-registration-marks)
 
+On a native-ink sheet, an axis-aligned DeviceCMYK frame can use the PDF
+form's bounding box for its crop. An additional clip applied by the editor
+still cuts the artwork inside that box. When Inkbolt reopens the delivered
+sheet, `clip.pdf_form_box` identifies the original boundary on the isolated
+group. Oblique frames and sheets that require knockout or external backdrop
+processing use a geometric clipping path.
+
+Windows placed a 15-patch CMYK page over a named spot ink and backed up
+the session. WSL Linux restored it, moved the frame and scaled its width
+to 125%. Retrying the edit returned the same receipt. Windows restored
+the Linux backup and undid the move. Each restored revision exported the
+same PDF bytes as its counterpart. MuPDF, Poppler and Ghostscript matched
+all 117 RGB and plate comparisons against independently drawn sheets at
+72, 144 and 288 dpi. Reopening the two exported PDFs and exporting them
+again matched all 78 comparisons against the same references.
+
 To preserve the physical size at a different destination resolution, use
 `destination_ppi / 72` for both diagonal scale factors. A later move needs
 only the copied root ID and its new transform. The saved revision contains

@@ -117,7 +117,7 @@ fn member(
     }
     let mut clipping = stream(writer);
     let commands_before = writer.commands;
-    item_clip(writer, &mut clipping, item, world)?;
+    item_clip(writer, &mut clipping, item, world, false)?;
     let clip_commands = writer.commands - commands_before;
     let mut clip_emitted = false;
     let mut body = stream(writer);

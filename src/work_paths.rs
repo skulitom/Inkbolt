@@ -283,6 +283,7 @@ pub(crate) fn clip_from_path(
     let transform =
         geometry::relative_transform(scene::world_transform(document, target)?, &[world])?;
     document.items[target].clip = Some(Clip {
+        pdf_form_box: false,
         geometry,
         fill_rule,
         transform,
