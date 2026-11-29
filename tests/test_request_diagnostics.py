@@ -109,6 +109,34 @@ class RequestDiagnosticTests(unittest.TestCase):
         self.assertNotIn('path', error['details'])
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_file_destinations_on_export_point_to_create_only_publication(self):
+        doc = self.document()
+        outputs = [
+            {'format': 'snapshot', 'file_name': 'editable.json'},
+            {'format': 'pdf', 'file_name': 'proof.pdf', 'pdf_options': {'color': 'native_inks'}},
+        ]
+        with closing(Client(('--tools', 'core'))) as client:
+            client.initialize()
+            for output in outputs:
+                for scoped in (False, True):
+                    for destination in (output, {'output': output}):
+                        args = {'document': doc, 'format': output['format'], **destination}
+                        error = self.cli('document.export', **args, scoped=scoped, error='INVALID_REQUEST')
+                        self.assertEqual(error['details']['reason'], 'export_file_destination')
+                        self.assertNotIn(output['file_name'], json.dumps(error))
+                        self.assertEqual(error['details']['schema_lookup'],
+                                         dict(command='schema.lookup', name='document.publish', select='field:output'))
+                        self.assertTrue(self.cli(**error['details']['schema_lookup'], scoped=scoped))
+                        routed = client.tool('run', command='document.export', arguments=args)
+                        self.assertEqual(routed['structuredContent']['error'], error)
+        self.assertEqual(list(self.root.iterdir()), [])
+        for output in outputs:
+            self.cli('document.publish', document=doc, output=output)
+            saved = (self.root / output['file_name']).read_bytes()
+            self.assertTrue(saved)
+            self.cli('document.publish', document=doc, output=output, error='OUTPUT_EXISTS')
+            self.assertEqual((self.root / output['file_name']).read_bytes(), saved)
+
     def test_cmyk_working_space_points_to_vector_process_setting(self):
         doc = self.document()
         doc['vector_canvas'] = dict(origin_px=[0, 0], size_px=[2, 2], process_space='cmyk')

@@ -1,6 +1,6 @@
 //! Shared JSON preparation for CLI and stdio. The typed snapshot API remains available.
 use crate::{
-    Error, Request,
+    Error,
     control::{Control, Options},
     schema,
     sessions::{self, Resources},
@@ -199,8 +199,7 @@ pub fn execute(
     });
     if workspace.is_none() && !has_reference {
         let command = diagnostics::command(&value);
-        let request = serde_json::from_value(value)
-            .map_err(|cause| diagnostics::invalid_arguments(command.as_deref(), cause))?;
+        let request = diagnostics::decode(value, command.as_deref())?;
         return crate::responses::execute(request, context, response_mode, review);
     }
     let command = value
@@ -311,8 +310,7 @@ pub fn execute(
             ),
         ));
     }
-    let request: Request = serde_json::from_value(value)
-        .map_err(|cause| diagnostics::invalid_arguments(Some(&command), cause))?;
+    let request = diagnostics::decode(value, Some(&command))?;
     let mut result = crate::responses::execute(request, &context, response_mode, review)?;
     if let Some(w) = workspace
         && command == "capabilities"

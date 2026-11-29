@@ -85,7 +85,29 @@ fn missing_field(command: &str, field: &str) -> Option<Value> {
     Some(details)
 }
 
-pub(super) fn invalid_arguments(command: Option<&str>, cause: serde_json::Error) -> Error {
+pub(super) fn decode(value: Value, command: Option<&str>) -> Result<crate::Request, Error> {
+    let export_to_file = command == Some("document.export")
+        && ["output", "file_name", "output_root"]
+            .into_iter()
+            .any(|field| value.get(field).is_some());
+    serde_json::from_value(value).map_err(|cause| {
+        if export_to_file {
+            let mut error = Error::new(
+                "INVALID_REQUEST",
+                "To save a file, use document.publish with document and output. Put format, file_name and any pdf_options inside output. Choose a new filename.",
+            );
+            error.details = Some(Box::new(json!({
+                "reason":"export_file_destination",
+                "schema_lookup":{"command":"schema.lookup","name":"document.publish","select":"field:output"}
+            })));
+            error
+        } else {
+            invalid_arguments(command, cause)
+        }
+    })
+}
+
+fn invalid_arguments(command: Option<&str>, cause: serde_json::Error) -> Error {
     let command = command.filter(|name| schema::request_variant(name).is_some());
     let mut fallback = Error::new(
         "INVALID_REQUEST",

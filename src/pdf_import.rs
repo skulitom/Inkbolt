@@ -486,28 +486,17 @@ fn read_page(
         } else {
             "retained_ICC_process_components_and_rendering_intent"
         });
-        result["page"]["pdf_options"] =
-            json!({"color": if native {"native_inks"} else {"native_inks_ungrouped"}});
     }
     if document.output_profile.is_some() {
         result["color_policy"] = json!("retained_ICC_RGB_page_blending_and_source_paints");
-        result["page"]["pdf_options"] = json!({"color":"native_inks"});
     } else if drawing.used_form_profile {
         result["color_policy"] = json!("retained_ICC_RGB_form_blending_and_source_paints");
-        result["page"]["pdf_options"] =
-            json!({"color":if native {"native_inks"} else {"native_inks_ungrouped"}});
     }
     if drawing.used_registration {
         result["page"]["registration_ink"] = json!("All");
         if result["color_policy"] == "caller_declared_encoded_srgb" {
             result["color_policy"] =
                 json!("retained_registration_ink_and_caller_declared_display_colors");
-        }
-        if !drawing.page_has_group {
-            result["page"]["pdf_options"] = json!({"color":"native_inks_ungrouped"});
-        } else if result["page"].get("pdf_options").is_none() {
-            result["page"]["pdf_options"] =
-                json!({"color":if native {"native_inks"} else {"native_inks_ungrouped"}});
         }
     }
     if drawing.device_rgb_on_cmyk {
@@ -516,7 +505,21 @@ fn read_page(
             result["color_policy"] =
                 json!("retained_device_RGB_and_native_inks_in_CMYK_page_group");
         }
-        result["page"]["pdf_options"] = json!({"color":"native_inks"});
+    }
+    if native
+        || document.output_profile.is_some()
+        || drawing.used_form_profile
+        || drawing.used_profiles
+        || drawing.used_registration
+    {
+        let grouped = document.output_profile.is_some() || native && drawing.page_has_group;
+        result["page"]["pdf_options"] =
+            json!({"color":if grouped {"native_inks"} else {"native_inks_ungrouped"}});
+        if options.as_placement {
+            result["placement"]["pdf_delivery"] = json!(
+                "After transfer, use the destination sheet's PDF options. page.pdf_options describes this source page."
+            );
+        }
     }
     if !drawing.images.sources.is_empty() {
         result["image_sources"] = json!(drawing.images.sources);

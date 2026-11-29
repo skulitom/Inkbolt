@@ -467,6 +467,23 @@ moved and reopened deliveries matched independently drawn references at
 Poppler and Ghostscript. Removing an unnecessary transparency group at
 the frame edge was necessary to preserve plate coverage there.
 
+On `7110560`, a separate ungrouped sheet with a spot background and a
+fractional registration stroke matched all 39 RGB and plate comparisons
+in the same three readers. In diagnostic copies of the nine refused
+proofs, removing the graphics-state masks let four open. The other five
+also require overprint inside an isolated or faded form.
+
+Two Windows Codex CLI trials asked for the stretched frame, a print PDF
+and a reusable snapshot. Luna imported both inputs but made four rejected
+attempts to save files through `document.export`. It delivered neither
+file. Sol saved the correct editable frame and every plate matched. It
+applied the placed page's ungrouped PDF option to the receiving sheet,
+which changed MuPDF's RGB preview at all three resolutions. Its snapshot
+matched the reference when exported using the receiving sheet's options.
+The trials took 33 and 22 engine calls respectively. Two earlier attempts
+stopped before their first engine call because the trial recorder could
+not write inside its workspace.
+
 The verification manifest for `c8c4114` has SHA-256
 `8065928f5f2fb2b65bc2ed9ab717b66612e2edefeeda15a87d15d4970e1e8def`.
 

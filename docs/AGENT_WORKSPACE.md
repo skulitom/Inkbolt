@@ -67,6 +67,11 @@ References are supported in top-level snapshot arguments only. Nested `transfer.
 
 ## Snapshot file input
 
+`document.export` returns encoded data in its reply. To save a file, use
+`document.publish`. Put `format`, `file_name` and any `pdf_options` inside
+`output`. A rejected export with file destination fields points to the
+publication schema. Creating the file requires a separate publication request.
+
 To save an editable JSON file, copy the [publication request](../examples/publish-snapshot.json)
 into your workspace. Replace its `document` value with the `document_ref` for
 the saved revision you want and choose a new output filename. Run

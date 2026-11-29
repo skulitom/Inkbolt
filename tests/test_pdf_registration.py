@@ -82,6 +82,14 @@ class RegistrationTests(unittest.TestCase):
                                     pdf_options=opened['page']['pdf_options']))
         self.assertNotIn('Group', Pdf(delivery).pages[0])
 
+    def test_receiving_sheet_reports_its_own_pdf_options_before_transfer(self):
+        for fields, mode in ((CMYK_GROUP, 'native_inks'), (b'', 'native_inks_ungrouped')):
+            sheet = self.open(b'0 .5 1 0 k 0 0 48 40 re f', fields=fields)
+            self.assertEqual(sheet['page']['pdf_options'], {'color': mode})
+            self.assertNotIn('placement', sheet)
+        marks = self.open(b'/Reg CS .5 SCN 2 w 1 2 m 8 2 l S', as_placement=True)
+        self.assertIn('destination sheet', marks['placement']['pdf_delivery'])
+
     def test_rgb_operands_remain_rgb_on_a_cmyk_sheet(self):
         opened = self.open(b'.25 .5 .75 rg 0 0 6 4 re f 0 1 0 .25 k 8 0 6 4 re f',
                            fields=CMYK_GROUP, as_placement=True)
