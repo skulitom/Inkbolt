@@ -1,5 +1,6 @@
 """Verification must be fast without turning missing or stale checks into passes."""
 from contextlib import redirect_stdout, redirect_stderr
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 import io
 import json
 import os
@@ -259,6 +260,20 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual((failed['status'], failed['exit_code']), ('failed', 7))
         self.assertIn('test-error', failed['output'])
         self.assertNotIn('memory', failed)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux process-group states')
+    def test_group_cleanup_waits_for_live_members_and_accepts_unreaped_exit(self):
+        with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.buffer.read(1)'],
+                              start_new_session=True, stdin=subprocess.PIPE) as child:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                done = pool.submit(process.wait_for_group_exit, child.pid)
+                try:
+                    with self.assertRaises(FutureTimeout):
+                        done.result(timeout=.1)
+                finally:
+                    child.stdin.close()
+                # Do not reap the child until the group wait has returned.
+                done.result(timeout=2)
 
     def test_optional_memory_distinguishes_unavailable_from_zero_and_preserves_default_results(self):
         command = [sys.executable, '-c', "print('completed')"]

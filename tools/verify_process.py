@@ -147,11 +147,43 @@ class WindowsJob:
         return memory if observe_memory else None
 
 
+def wait_for_group_exit(pgid):
+    """Wait for signalled group members to finish their last filesystem work."""
+    deadline = time.monotonic() + 3
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return
+        if sys.platform.startswith('linux'):
+            # An init process can retain zombies, which still have a group ID.
+            # Their file descriptors are closed and they cannot run again.
+            for path in Path('/proc').iterdir():
+                if not path.name.isdecimal():
+                    continue
+                try:
+                    if os.getpgid(int(path.name)) != pgid:
+                        continue
+                    # The parenthesized command name can itself contain ')'.
+                    fields = (path / 'stat').read_bytes().rsplit(b')', 1)[1].split()
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                except PermissionError:
+                    break  # Cannot confirm this member has finished.
+                if int(fields[2]) == pgid and fields[0] not in (b'Z', b'X'):
+                    break
+            else:
+                return
+        if time.monotonic() >= deadline:
+            raise TimeoutError('Owned process group did not finish cleanup within three seconds')
+        time.sleep(.01)
+
+
 def run(argv, root, timeout=None, env=None, observe_memory=False, *, separate_stderr=False):
     """Return captured output/status; timeout never grants a passing result.
 
     Close the entire owned tree even on ordinary completion (fixtures must clean
-    up their own persistent workers). No process lookup or name-based killing.
+    up their own persistent workers). Signals target the owned job or group.
     Optional memory covers the whole command tree, including this Python launcher
     and client, through cleanup. It is not an engine-only or resident-set metric.
     """
@@ -195,6 +227,8 @@ def run(argv, root, timeout=None, env=None, observe_memory=False, *, separate_st
                 process.wait(timeout=5)
                 if process.stdin and not process.stdin.closed:
                     process.stdin.close()
+                if not job:
+                    wait_for_group_exit(process.pid)
         # unittest writes its verbose status and count on stderr. A test can
         # print between those writes. Keep complete lines from both streams.
         parts = []
