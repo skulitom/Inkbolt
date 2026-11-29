@@ -441,6 +441,9 @@ and stacking order. Each saved an editable snapshot that reproduced its PDF
 byte for byte on WSL Linux. GPT-6 Luna took 27 engine calls and 92 seconds.
 GPT-6.1 Sol took 22 calls and 90 seconds. Each model ran this task once.
 
+The verification manifest for `c8c4114` has SHA-256
+`8065928f5f2fb2b65bc2ed9ab717b66612e2edefeeda15a87d15d4970e1e8def`.
+
 ### Editing registration marks
 
 Registration ink prints at the requested tint on every process and spot
@@ -484,8 +487,32 @@ The trials took 33 and 22 engine calls respectively. Two earlier attempts
 stopped before their first engine call because the trial recorder could
 not write inside its workspace.
 
-The verification manifest for `c8c4114` has SHA-256
-`8065928f5f2fb2b65bc2ed9ab717b66612e2edefeeda15a87d15d4970e1e8def`.
+On `ddb4c71`, the receiving sheet's import receipt supplies its PDF export
+options. A file destination on a rejected `document.export` request now
+points to `document.publish`. Replaying all four earlier rejections returned
+that guidance on Windows and WSL Linux.
+
+Each model repeated the frame placement once with the same inputs and
+settings. Both delivered the editable snapshot and the matching print PDF.
+At 72, 144 and 288 dpi, all six plates and both readers' RGB renderings
+matched the reference. Each Windows snapshot reproduced its delivered PDF
+byte for byte on WSL Linux.
+
+| Codex CLI trial | Engine calls | Rejected calls | CLI response bytes | Seconds |
+| --- | ---: | ---: | ---: | ---: |
+| GPT-6 Luna | 36 | 7 | 254,057 | 254 |
+| GPT-6.1 Sol | 25 | 1 | 77,490 | 83 |
+
+Both agents chose the receiving sheet's native-ink options. Neither needed
+the new export error during its successful trial. Each used more calls than
+in its earlier attempt.
+
+Both hosts passed all 301 thorough checks on each feature build. The
+verification manifests have SHA-256
+`c46086dabb6bc5cc765051bff34fb6783a9cef5b81c91582b0111ce4b780a4a2`
+for `7110560` and
+`ea3fc204a46dc671cfdd98973bc5aaf396011a5ca7f07d038f45be8d3917da82`
+for `ddb4c71`.
 
 ### Opening writer-generated drawing and image pages
 
