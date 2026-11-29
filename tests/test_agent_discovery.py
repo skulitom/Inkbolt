@@ -143,6 +143,33 @@ class AgentDiscoveryTests(unittest.TestCase):
                             call(repeat)
                     self.assertEqual((source_file.read_bytes(), image_file.read_bytes()), (saved, raw))
 
+    def test_operation_fields_list_the_inputs_of_each_edit_and_find_matching_names(self):
+        def lookup(**query):
+            return invoke(dict(command='schema.lookup', **query))
+
+        actual = lookup(name='operation.fields')['result']['operations']
+        expected = {}
+        for variant in lookup(name='operation', full=True)['result']['schema']['oneOf']:
+            properties = variant['properties']
+            name = properties['op']['const']
+            required = set(variant.get('required', []))
+            expected[name] = dict(required=sorted(required - {'op'}),
+                                  optional=sorted(set(properties) - required - {'op'}))
+        self.assertEqual(actual, expected)
+        index = lookup(name='index')['result']
+        self.assertEqual(index['operation_fields']['name'], 'operation.fields')
+        self.assertIn('operation.fields', subprocess.check_output([str(EXE), '--help'], text=True))
+        with closing(Client(('--tools', 'essentials'))) as client:
+            client.initialize()
+            for select in ('mask', 'selection', 'no_such_edit', index['operation_fields']['select']):
+                query = dict(name='operation.fields', select=select)
+                result = lookup(**query)['result']
+                self.assertEqual(client.success('schema.lookup', **query), result)
+                self.assertEqual(result['operations'], {n:v for n,v in expected.items() if select in n})
+        self.assertIn('mask_from_selection', actual)
+        for options in (dict(select=''), dict(select='  '), dict(full=True)):
+            self.assertEqual(lookup(name='operation.fields', **options)['error']['code'], 'INVALID_REQUEST')
+
     def test_command_fields_match_cli_mcp_and_the_workspace_validation_schema(self):
         index = invoke(dict(command='schema.lookup', name='index'))['result']
         query = index['command_fields']

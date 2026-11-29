@@ -148,6 +148,17 @@ pub fn arguments(command: &str, compact: bool) -> Option<Value> {
     Some(complete(described_root(command)?, compact))
 }
 
+fn input_names(root: &Value, tag: Option<&str>) -> Value {
+    let required = root["required"].as_array();
+    let (required, optional): (Vec<_>, Vec<_>) = root["properties"]
+        .as_object()
+        .expect("generated arguments have named properties")
+        .keys()
+        .filter(|key| Some(key.as_str()) != tag)
+        .partition(|key| required.is_some_and(|list| list.iter().any(|v| v == key.as_str())));
+    json!({"required":required,"optional":optional})
+}
+
 fn command_fields(select: Option<&str>, workspace: bool) -> Result<Value, Error> {
     let mut rows = Map::new();
     for name in commands().filter(|name| {
@@ -160,16 +171,7 @@ fn command_fields(select: Option<&str>, workspace: bool) -> Result<Value, Error>
         if workspace {
             crate::workspace::describe_essentials(&mut root);
         }
-        let required = root["required"].as_array();
-        let (required, optional): (Vec<_>, Vec<_>) = root["properties"]
-            .as_object()
-            .expect("command arguments are an object")
-            .keys()
-            .partition(|key| required.is_some_and(|list| list.iter().any(|v| v == key.as_str())));
-        rows.insert(
-            name.into(),
-            json!({"required":required,"optional":optional}),
-        );
+        rows.insert(name.into(), input_names(&root, None));
     }
     if rows.is_empty() {
         return Err(Error::new(
@@ -374,6 +376,23 @@ pub(crate) fn lookup_in_workspace(
             ),
         ));
     }
+    if name == "operation.fields" {
+        if force_full || select.is_some_and(|s| s.trim().is_empty()) {
+            return Err(Error::new(
+                "INVALID_REQUEST",
+                "Omit select or supply part of an operation name. For a full operation schema, use name operation and select its exact name.",
+            ));
+        }
+        let operations: Map<_, _> = variants(&full()["$defs"]["Operation"])
+            .into_iter()
+            .filter(|(_, op, _)| select.is_none_or(|query| op.contains(query)))
+            .map(|(tag, op, schema)| (op.to_owned(), input_names(schema, Some(tag))))
+            .collect();
+        return Ok(
+            json!({"name":name,"select":select,"detail":"operation_fields","operations":operations,
+            "usage":"Each key is an op value. Look up name operation with that key as select for its validation schema. Omit select here to list all edits."}),
+        );
+    }
     if name == "command.fields" {
         if force_full {
             return Err(Error::new(
@@ -423,7 +442,8 @@ pub(crate) fn lookup_in_workspace(
             "screen_quickstart":lookup_request("screen.quickstart", None),
             "handoff_quickstart":lookup_request("handoff.quickstart", None),
             "command_fields":lookup_request("command.fields", Some("session")),
-            "usage":"Use command.fields with select job or session for required and optional input names. Look up a command or type by name for details. Use full:true for a validation schema."}),
+            "operation_fields":lookup_request("operation.fields", Some("fill")),
+            "usage":"Use command.fields for command inputs, or operation.fields to find edits whose names contain select. Look up a command or type by name for details. Use full:true for a validation schema."}),
         );
     }
     let root_type = TYPES

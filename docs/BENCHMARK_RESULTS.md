@@ -151,6 +151,40 @@ measured the cost of finding the operations needed for this task.
 | Original acquisition manifests and capture audit | `d3347f2e611ad1c421f2bca08d4504492343fa9dd1a9deaf6c4075de31223b79` |
 | B20 Linux decode audit, PyAV 14.2.0 | `c71b5c94db3e8929f8bb2275e99d6e3b1a72b0413872303e58f9ef12b606a55e` |
 
+## Finding the edits for a foreground mask
+
+Ten fresh B08 trials used the original masking prompt and the same client,
+model settings, fixtures and judges as the standard task. Five used an
+optimized Windows build from `47fea38`. Five used that source with the
+new operation lookup and its discovery text. The starting condition
+alternated within each pair. All ten agents chose the CLI.
+[Original masking task](../tools/benchmark_prompts/B08.md) · [Decision recorded before the trials](https://github.com/skulitom/Inkbolt/commit/7bdbd4d42ac19ee94b15a360d1f13300be255d89)
+
+| Five attempts per condition | Original discovery | With operation lookup |
+| --- | ---: | ---: |
+| Complete workflows | 5/5 | 5/5 |
+| Median input plus output tokens | 275,822 | 222,799 |
+| Median shell commands | 10 | 8 |
+| Median shell output plus serialized MCP replies, bytes | 73,183 | 57,394 |
+| Median seconds to client observation of an accepted preview | 51.0 | 47.6 |
+| Median solve time, seconds | 72.5 | 72.0 |
+
+Each candidate agent searched both `mask` and `selection`. The lookups
+returned 820 and 796 bytes respectively on Windows and Linux, excluding
+the newline. Each control agent requested the 9,850-byte operation outline
+at least once. Candidate agents completed the task without fetching it.
+Median tokens fell 19.2% and median response bytes fell 21.6%. Both fell
+in every pair. The result supports keeping the lookup for this workflow.
+[Operation lookup](AGENT_DISCOVERY.md#focused-schemas)
+
+All ten captures reproduced their verdicts on replay. On Windows and Linux,
+an independent polygon check found the expected 56 selected pixels in every
+snapshot. Each historical image retained the original 256 pixels. Moving
+the reopened layer two pixels also moved its mask, kept the selection fixed
+and preserved the original layer samples. These ten trials are additional
+to the standard twenty-task comparison. Trial and artifact audit SHA-256
+`10b2fe41b5dae673c38b4614d9c8b03c898272a43f96fd57f8734d54ef7f543b`.
+
 ## When agents declare the PNG pixel format
 
 The original twenty-task run contains 16 complete rejection replies from

@@ -116,6 +116,18 @@ revision using the returned snapshot and PNG requests.
 
 ## Focused schemas
 
+In source builds after v0.85.1, use `operation.fields` to find edits by a
+case-sensitive substring of their name.
+
+```json
+{"command":"schema.lookup","name":"operation.fields","select":"mask"}
+```
+
+Each key in `operations` is an `op` value. Its entry lists the edit's required
+and optional inputs. Omit `select` to list every edit. A search with no matches
+returns an empty object in `operations`. To get an input's type, allowed values
+or nested structure, look up the matching edit by name.
+
 If you know which edit you need, request its operation by name. For example,
 this returns the inputs for cloning a patch, including the sampling and
 transform fields.

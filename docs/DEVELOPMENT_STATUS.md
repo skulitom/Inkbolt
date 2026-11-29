@@ -21,6 +21,15 @@ shell and MCP response bytes, time to the first accepted preview and every
 failed attempt. Retain the new interface if agents find it, all five candidate
 workflows pass and both median tokens and median response bytes fall.
 
+All ten trials passed. All five candidate agents used the new lookup for
+both `mask` and `selection`. Median tokens fell 19.2% and median response
+bytes fell 21.6%. Windows and Linux independently reopened and edited every
+result. Keep the lookup. [Trials, traffic and editability checks](BENCHMARK_RESULTS.md#finding-the-edits-for-a-foreground-mask)
+
+The discovery change and explicit PNG settings passed all 298 verification
+stages together on each host. Windows executed 3,088 Python tests with 47
+platform skips. Linux under WSL executed 3,040 with 95 skips.
+
 ## Reducing discovery cost for layout variants
 
 The twenty-task comparison found its largest matched token ratio on B12.
@@ -42,7 +51,7 @@ checks. Broad catalog changes and automatic examples stay outside this test.
 All ten trials passed. The hint reduced median tokens by 32.8% and median
 response volume by 22.3%. Median time to the accepted preview rose from
 76.2 to 79.9 seconds. Retain the lookups in the variants guide. B08 masking
-is the next candidate for a closer look at discovery costs. Schema-related
+prompted the follow-up above. Schema-related
 commands accounted for 326,179 of its 387,641 shell-output bytes in the
 standard run. [Layout trial and independent edit checks](BENCHMARK_RESULTS.md#finding-the-layout-variant-operations) · [B08 measurements](BENCHMARK_RESULTS.md#linked-text-and-foreground-masks-on-0851)
 
