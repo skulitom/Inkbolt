@@ -326,6 +326,32 @@ matched all 72 RGB image comparisons against the sources and separate edited
 references at 72, 144 and 288 dpi. Half the comparisons used a clipped placement.
 Every component edit produced a visible change in both readers.
 
+Each of the three independently constructed pages was also transferred into a
+larger blue sheet and moved eight points right and six points down. All 18
+comparisons matched independent placements across the same readers and
+resolutions. These checks used MuPDF 1.29.0 and Poppler 26.11.0. Source commit
+`df99fe5` passed all 300 thorough stages on both Windows x64 and WSL Linux x64.
+
+#### Agent trials on a profiled PDF
+
+The task was to change cyan from 0.125 to 0.75, retain the other three
+components and the embedded profile, and deliver a PDF and an editable snapshot.
+Two fresh attempts per model used Codex CLI 0.160.0 on Windows with the same
+task and engine build. The first attempts ran concurrently. The repeats ran
+one at a time.
+
+| Model | First attempt | Individual repeat |
+| --- | --- | --- |
+| GPT-6.1 Sol | Reported a shell startup problem and ended before calling Inkbolt | Delivered both files in 84 seconds with 23 native calls |
+| GPT-6 Luna | Reopened the source but ended after nine native calls without delivering either file | Delivered both files in 84 seconds with 24 native calls |
+
+Each repeat passed eight checks. Both PDF readers matched the separately
+edited reference at all three resolutions. WSL Linux exported a byte-identical
+PDF from each agent's delivered snapshot. These four attempts record two
+completed workflows. The scripted acceptance and agent trial report SHA-256
+values are `34a49cfe7212724247866723baba9becbe0b0e0b2f91d48c3ac3c5d3151c20aa`
+and `2250fc9fa5edcf7bcc1f7bfe86d0c45d9828690240ea1e69f88f70651dee34ae`.
+
 ### Opening writer-generated drawing and image pages
 
 Some PDF writers select a default font and line spacing before drawing
@@ -810,7 +836,9 @@ white can produce white. The corrected results are white and black respectively.
 
 An explicit document `output_profile` embeds its exact RGB ICC bytes as the page and isolated artwork groups' blending space. Gradient opacity masks use DeviceGray so their values remain scalar opacity. The profile must support both conversion directions. Every resource scope maps otherwise untyped RGB paint and images to the fixed builtin sRGB profile through `DefaultRGB`; retained managed paints keep their source profiles and per-paint intent. No source numbers are rewritten. Physical Lab and profiled grayscale/CMYK paints retain their declared interpretation. Untagged CMYK paint and spot alternates fail in this calibrated RGB mode; assign an explicit printing condition or use the native process delivery contract. An explicit CMYK vector canvas also requires its native delivery policy.
 
-Managed paint and calibrated page sources explicitly disable optional black-point compensation through PDF 2.0 `UseBlackPtComp OFF`. The file header and receipt declare version 2.0. Older consumers can ignore this setting, and different lookup interpolation or legacy v2 perceptual black normalization can still change appearance. See the [PDF Association application note](https://pdfa.org/resource/pdf-2-0-application-note-001-black-point-compensation/) for the format control. Native ink delivery without a page profile retains its DeviceCMYK blending contract. Flattened print, native plate and independent ink-recipe paths retain their separate output-profile rules.
+Author-created managed paints and calibrated page sources disable optional black-point compensation with PDF 2.0 `UseBlackPtComp OFF`. Imported ICC fills retain their inherited or explicit setting. The file header and receipt declare PDF 2.0 when an explicit black-point setting is emitted. Older consumers can ignore this setting, and lookup interpolation or legacy v2 perceptual black normalization can affect appearance. [PDF Association application note](https://pdfa.org/resource/pdf-2-0-application-note-001-black-point-compensation/)
+
+Native ink delivery uses DeviceCMYK page blending by default. A profiled source page with no blending group can retain that choice through `native_inks_ungrouped`. Flattened print, native plate and independent ink-recipe paths retain their separate output-profile rules.
 
 ## Content compression
 
