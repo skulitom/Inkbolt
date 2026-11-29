@@ -14,8 +14,11 @@ from test_cli import EXE
 from test_editing_cli import png_pixels
 
 
-def invoke(request):
-    p = subprocess.run([str(EXE)], input=json.dumps(request).encode(), capture_output=True, timeout=20)
+def invoke(request, *, workspace=None):
+    args = [str(EXE)]
+    if workspace is not None:
+        args.extend(['--workspace', str(workspace)])
+    p = subprocess.run(args, input=json.dumps(request).encode(), capture_output=True, timeout=20)
     assert p.stderr == b"", p.stderr
     result = json.loads(p.stdout)
     assert p.returncode == (0 if result['ok'] else 1)

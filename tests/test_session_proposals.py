@@ -13,6 +13,7 @@ import test_agent_workspace as workspace
 from test_mcp import Client
 from mcp_artifacts import restore
 from test_editing_cli import png_pixels
+from test_sessions_cli import invoke
 
 
 def box():
@@ -178,8 +179,24 @@ class SessionProposalTests(unittest.TestCase):
             predicted=restore(response)['result']
             self.assertEqual(predicted,self.proposal(action,preview=True))
             proposal=predicted['proposal']
-            def commit(_):return self.cli('session.apply_proposal',proposal=proposal,action=action,response_mode='compact')
-            with ThreadPoolExecutor(max_workers=2) as pool: outcomes=list(pool.map(commit,range(2)))
+            request = dict(command='session.apply_proposal', proposal=proposal, action=action, response_mode='compact')
+            database, = (self.root / '.inkbolt' / 'sessions').glob('*.sqlite3')
+            with closing(sqlite3.connect(database)) as db:
+                db.execute('BEGIN IMMEDIATE')
+                busy = invoke(request, workspace=self.root)
+                self.assertEqual(busy['error']['code'], 'SESSION_BUSY')
+                db.rollback()
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                pending = [pool.submit(invoke, request, workspace=self.root) for _ in range(2)]
+                replies = [future.result() for future in pending]
+            self.assertTrue(any(reply['ok'] for reply in replies), replies)
+            outcomes = []
+            for reply in replies:
+                if not reply['ok']:
+                    self.assertEqual(reply['error']['code'], 'SESSION_BUSY')
+                    reply = invoke(request, workspace=self.root)
+                self.assertTrue(reply['ok'], reply)
+                outcomes.append(reply['result'])
             self.assertEqual(sorted(o['replayed'] for o in outcomes),[False,True])
             self.assertEqual(outcomes[0]['receipt_summary'],outcomes[1]['receipt_summary'])
             self.assertEqual(outcomes[0]['document_ref']['revision'],1)
