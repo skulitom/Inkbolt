@@ -18,7 +18,9 @@ The release workflow on `main` builds separate native macOS archives for
 Apple silicon and Intel. Each runner verifies its Rust host target and tests
 the extracted executable. Maintainers can select `macos_intel_only` in the
 Verify workflow to run the full source suite on Intel without repeating the
-three regular CI jobs. The release includes archives for both Mac architectures.
+three regular CI jobs. Set `source_revision` to the full release commit SHA
+when `main` has advanced. The verification artifact includes the checked-out
+commit. The Intel source job allows two hours for the full suite.
 
 ## v0.85.1 platform checks
 
