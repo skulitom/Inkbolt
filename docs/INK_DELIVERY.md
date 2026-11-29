@@ -2,8 +2,9 @@
 
 For combined ordered page, trim, bleed and ink delivery, see [PREPRESS.md](PREPRESS.md).
 
-Named paints retain `overprint:"knockout"` (default), `"preserve"` or
-`"preserve_nonzero"`. These controls are independent of tint and opacity.
+Named paints retain `overprint:"knockout"` (default), `"preserve"`,
+`"preserve_nonzero"`, or an explicit selection of process plates. These
+controls are independent of tint and opacity.
 Snapshots, transfer, atomic edits and durable history keep them with the paint.
 Names remain labels; the base swatch ID determines a spot's ink identity.
 
@@ -57,6 +58,12 @@ than publication's shorthand `artboard_id`.
   components leave underlying ink untouched. A spot always addresses its own
   channel, including zero tint, while preserving other channels when overprinting.
   Outlined strokes retain their own paint's controls independently of fills.
+- A CMYK process paint can select plates in cyan, magenta, yellow, black
+  order, for example `"overprint":{"process_plates":[true,false,true,false]}`.
+  At least one flag must be true and omitted components must have zero tint.
+  The selected plates receive the paint's tint, including zero, at its
+  effective opacity. All other plates retain the underlying ink. Native
+  PDF stores the selection in a DeviceN color space.
 - Process overprint requires explicit CMYK. RGB, encoded gray and Lab process
   overprint fails because the engine has no implicit separation conversion.
   Converting a spot to one of these process spaces retains the paint control;

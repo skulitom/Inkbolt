@@ -64,6 +64,25 @@ fn alternate(writer: &mut Writer, color: &Process) -> Result<(String, Vec<f64>, 
     })
 }
 
+pub(crate) fn process_tint_program(mask: u8) -> String {
+    // The alternate inserts a zero at each omitted CMYK component, from
+    // the last component backwards so the supplied tints keep their order.
+    let mut program = String::from("{ ");
+    if mask == 0 {
+        program.push_str("pop ");
+    }
+    for i in (0..4).rev() {
+        if mask & (1 << i) == 0 {
+            program.push_str("0 ");
+            if i < 3 {
+                program.push_str(&format!("{} 1 roll ", 4 - i));
+            }
+        }
+    }
+    program.push('}');
+    program
+}
+
 /// Name the process plates explicitly inside knockout page forms. Converting
 /// a DeviceCMYK paint into the group's color space can otherwise erase a spot
 /// even when overprint is set. DeviceN addresses exactly the listed plates.
@@ -81,7 +100,7 @@ fn overprint_process(
         .zip(values)
         .enumerate()
     {
-        if v != 0.0 || policy != Overprint::PreserveNonzero {
+        if policy.addresses_process(i, v) {
             mask |= 1 << i;
             names.push(name);
             tints.push(v);
@@ -94,21 +113,7 @@ fn overprint_process(
     let space = if let Some(&id) = writer.process_overprint_spaces.get(&mask) {
         id
     } else {
-        // The alternate inserts a zero at each omitted CMYK component, from
-        // the last component backwards so the supplied tints keep their order.
-        let mut program = String::from("{ ");
-        if mask == 0 {
-            program.push_str("pop ");
-        }
-        for i in (0..4).rev() {
-            if mask & (1 << i) == 0 {
-                program.push_str("0 ");
-                if i < 3 {
-                    program.push_str(&format!("{} 1 roll ", 4 - i));
-                }
-            }
-        }
-        program.push('}');
+        let program = process_tint_program(mask);
         let function = writer.stream(
             &format!(
                 "/FunctionType 4 /Domain [{}] /Range [0 1 0 1 0 1 0 1]",
@@ -220,7 +225,10 @@ pub(super) fn paint(
             Process::Srgb { .. } | Process::Gray { .. } => stream
                 .content
                 .push_str(&format!("{} rg\n", numbers(&values)?)),
-            Process::Cmyk { .. } if overprint && writer.form_depths.is_some() => {
+            Process::Cmyk { .. }
+                if matches!(p.overprint, Overprint::ProcessPlates(_))
+                    || overprint && writer.form_depths.is_some() =>
+            {
                 overprint_process(writer, stream, &values, p.overprint)?;
             }
             Process::Cmyk { .. } => stream

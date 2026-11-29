@@ -119,6 +119,20 @@ class InkDeliveryTests(unittest.TestCase):
         self.assertEqual(p[0]['values'],[1,0,0,0]);self.assertEqual(p[0]['state']['OPM'],1)
         self.assertEqual(p[1]['space'][1],'Inkbolt.second');self.assertEqual(p[1]['values'],[.5]);self.assertEqual(p[1]['state']['OPM'],0)
 
+    def test_explicit_plates_validate_the_paint_and_swatch_together(self):
+        doc = self.document()
+        for swatch, flags in (
+            (cmyk([0,0,0,0]), [False]*4),
+            (cmyk([1,.5,0,0]), [True,False,False,False]),
+            (cmyk([1,0,0,0], spot=True), [True]*4),
+            (swatches.process(components=[1,0,0]), [True]*4),
+        ):
+            with self.subTest(swatch=swatch, flags=flags):
+                doc['swatches']['ink'] = swatch
+                doc['items'][0]['content']['fill']['overprint'] = {'process_plates': flags}
+                err = self.invoke(dict(command='document.validate', document=doc), 1)
+                self.assertEqual(err['code'], 'INVALID_SWATCH')
+
     def test_real_group_isolation_and_item_opacity_are_retained(self):
         for isolated in [False,True]:
             g=dict(id='group',content=dict(type='group',isolated=isolated),opacity=.625)

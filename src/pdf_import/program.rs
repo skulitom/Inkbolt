@@ -89,23 +89,51 @@ impl Program {
         let (start, id) = self.starts[self.starts.partition_point(|(p, _)| *p <= at) - 1];
         (id, at - start)
     }
-    pub fn run(&self, drawing: &mut Drawing, resources: &Dict, state: State) -> Result<(), Error> {
-        let mut execution = Execution {
-            state,
-            saved: vec![],
-            path: vec![],
-            current: None,
-            start: None,
-            clip: None,
-            in_text: false,
-            text_matrix: crate::model::identity(),
-            line_matrix: crate::model::identity(),
-            painted_text: false,
-        };
-        let mut at = 0;
+    pub fn run(self, drawing: &mut Drawing, resources: &Dict, state: State) -> Result<(), Error> {
+        // Suspend the caller while a form runs. Even the full admitted nesting
+        // depth consumes only one native interpreter frame on every platform.
+        let mut frames = vec![Frame {
+            program: self,
+            resources,
+            execution: Execution::new(state),
+            scope: None,
+        }];
+        while let Some(frame) = frames.last_mut() {
+            if let Some((name, loc)) =
+                frame
+                    .program
+                    .advance(drawing, frame.resources, &mut frame.execution)?
+            {
+                let form = drawing
+                    .xobject(frame.resources, &name, &frame.execution.state, loc)
+                    .map_err(|e| located(e, drawing.page_index, loc.0, Some(loc.1)))?;
+                if let Some(form) = form {
+                    frames.push(Frame {
+                        program: form.program,
+                        resources: form.resources,
+                        execution: Execution::new(form.state),
+                        scope: Some(form.scope),
+                    });
+                }
+            } else {
+                if let Some(scope) = frame.scope.take() {
+                    drawing.leave_form(scope);
+                }
+                frames.pop();
+            }
+        }
+        Ok(())
+    }
+
+    fn advance(
+        &self,
+        drawing: &mut Drawing,
+        resources: &Dict,
+        execution: &mut Execution,
+    ) -> Result<Option<Invocation>, Error> {
+        let mut at = execution.at;
         let mut operands = Vec::new();
         let mut text_operand = None;
-        let mut text_nodes = 0;
         while let Some(&c) = self.bytes.get(at) {
             if space(c) {
                 at += 1;
@@ -135,7 +163,7 @@ impl Program {
                     vector_native::pdf_read::object_at(
                         &self.bytes,
                         &mut at,
-                        &mut text_nodes,
+                        &mut execution.text_nodes,
                         drawing.control,
                     )
                     .map_err(fail)?,
@@ -179,16 +207,29 @@ impl Program {
             if text_operand.is_some() && !matches!(token, b"Tj" | b"TJ" | b"'" | b"\"") {
                 return Err(fail(unsupported("Unsupported PDF text-showing operator")));
             }
-            execution
-                .step(
+            let between_paths = execution.path.is_empty() && execution.clip.is_none();
+            let result = match token {
+                b"Do" if between_paths && !execution.in_text => {
+                    execution.at = at;
+                    return Ok(Some((name(&operands).map_err(fail)?, loc)));
+                }
+                b"gs" if between_paths => drawing::graphics_state(
+                    drawing,
+                    resources,
+                    &name(&operands).map_err(fail)?,
+                    &mut execution.state,
+                    loc,
+                ),
+                _ => execution.step(
                     drawing,
                     resources,
                     token,
                     &operands,
                     text_operand.take().as_ref(),
                     loc,
-                )
-                .map_err(|e| located(e, page, loc.0, Some(loc.1)))?;
+                ),
+            };
+            result.map_err(|e| located(e, page, loc.0, Some(loc.1)))?;
             operands.clear();
         }
         if text_operand.is_some()
@@ -206,11 +247,22 @@ impl Program {
                 Some(offset),
             ));
         }
-        Ok(())
+        Ok(None)
     }
 }
 
+type Invocation = (Vec<u8>, (Id, usize));
+
+struct Frame<'a> {
+    program: Program,
+    resources: &'a Dict,
+    execution: Execution,
+    scope: Option<drawing::FormScope>,
+}
+
 struct Execution {
+    at: usize,
+    text_nodes: usize,
     in_text: bool,
     text_matrix: crate::model::Matrix,
     line_matrix: crate::model::Matrix,
@@ -223,6 +275,23 @@ struct Execution {
     clip: Option<FillRule>,
 }
 impl Execution {
+    fn new(state: State) -> Self {
+        Self {
+            state,
+            at: 0,
+            text_nodes: 0,
+            saved: vec![],
+            path: vec![],
+            current: None,
+            start: None,
+            clip: None,
+            in_text: false,
+            text_matrix: crate::model::identity(),
+            line_matrix: crate::model::identity(),
+            painted_text: false,
+        }
+    }
+
     fn move_text_line(&mut self, x: f64, y: f64) {
         self.line_matrix = multiply(self.line_matrix, [1., 0., 0., 1., x, y]);
         self.text_matrix = self.line_matrix;
@@ -676,12 +745,16 @@ impl Execution {
                 }
                 let values = match self.state.space.components() {
                     1 => [args::<1>(operands)?[0], 0., 0., 0.],
+                    2 => {
+                        let [a, b] = args(operands)?;
+                        [a, b, 0., 0.]
+                    }
                     4 => args::<4>(operands)?,
                     3 => {
                         let [r, g, b] = args(operands)?;
                         [r, g, b, 0.]
                     }
-                    _ => unreachable!("PDF fill spaces have one, three or four components"),
+                    _ => unreachable!("PDF fill spaces have one to four components"),
                 };
                 if !matches!(self.state.space, color::FillSpace::Indexed(..))
                     && values.iter().any(|v| !(0. ..=1.).contains(v))
@@ -691,8 +764,6 @@ impl Execution {
                 self.state.values = values;
                 self.state.mask_fill_declared = true;
             }
-            b"gs" => drawing::graphics_state(d, resources, &name(operands)?, &mut self.state, loc)?,
-            b"Do" => d.xobject(resources, &name(operands)?, &self.state, loc)?,
             _ => {
                 return Err(unsupported(&format!(
                     "Unsupported PDF drawing operator {}",

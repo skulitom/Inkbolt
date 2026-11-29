@@ -15,6 +15,7 @@ mod backdrop;
 mod combined;
 mod ink_backdrop;
 mod inks;
+pub(crate) use inks::process_tint_program;
 mod knockout;
 mod marks;
 mod opacity;

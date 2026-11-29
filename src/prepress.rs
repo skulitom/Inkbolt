@@ -331,9 +331,8 @@ impl Context<'_> {
                 } else {
                     values[..4].copy_from_slice(&self.process(&p.color, p.tint)?);
                     for c in 0..4 {
-                        addressed[c] = p.overprint != swatches::Overprint::PreserveNonzero
-                            || !matches!(p.color, swatches::Process::Cmyk { .. })
-                            || values[c] != 0.0;
+                        addressed[c] = !matches!(p.color, swatches::Process::Cmyk { .. })
+                            || p.overprint.addresses_process(c, values[c]);
                     }
                 }
                 p.opacity

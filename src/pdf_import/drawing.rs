@@ -45,6 +45,18 @@ struct Group {
     profile: Option<Rc<icc::ProfileSpace>>,
     device: Option<ProcessSpace>,
 }
+
+pub(super) struct Form<'a> {
+    pub program: program::Program,
+    pub resources: &'a Dict,
+    pub state: State,
+    pub scope: FormScope,
+}
+
+pub(super) struct FormScope {
+    id: Id,
+    enclosing: Option<Rc<icc::ProfileSpace>>,
+}
 #[derive(Clone)]
 pub(super) struct State {
     pub font: Option<Id>,
@@ -65,9 +77,10 @@ pub(super) struct State {
     fill_overprint: bool,
     overprint_mode: crate::swatches::Overprint,
     in_isolated_or_faded_form: bool,
+    native_cmyk_page: bool,
     pub mask_source: Option<crate::artwork_masks::Mode>,
     pub mask_fill_declared: bool,
-    soft_mask: Option<crate::artwork_masks::Mask>,
+    soft_mask: Option<Rc<crate::artwork_masks::Mask>>,
     pub parent: Option<String>,
     depth: usize,
     clip_bounds: [f64; 4],
@@ -121,9 +134,14 @@ impl State {
         profiles: &mut icc::Profiles,
     ) -> Result<crate::paint::Paint, Error> {
         if let Some(mode) = self.mask_source {
-            if self.fill_overprint || self.blend != BlendMode::Normal {
+            let named_alpha = mode == crate::artwork_masks::Mode::Alpha
+                && matches!(
+                    self.space,
+                    color::FillSpace::ProcessPlates(_) | color::FillSpace::Spot(_)
+                );
+            if self.fill_overprint && !named_alpha || self.blend != BlendMode::Normal {
                 return Err(unsupported(
-                    "PDF mask artwork requires normal fills without overprint",
+                    "PDF mask artwork requires normal fills; only alpha masks admit named-plate overprint",
                 ));
             }
             let gray = match mode {
@@ -165,6 +183,11 @@ impl State {
                 "PDF ICCBased process overprint cannot be recovered as device CMYK overprint",
             ));
         }
+        if matches!(self.space, color::FillSpace::ProcessPlates(_)) && !self.fill_overprint {
+            return Err(unsupported(
+                "Explicit PDF process plates require a nonstroking overprint",
+            ));
+        }
         let mut paint = self.space.paint(
             self.values,
             self.alpha,
@@ -178,13 +201,24 @@ impl State {
                     "PDF fill overprint requires native process or spot ink",
                 ));
             };
-            if self.alpha != 1. || self.blend != BlendMode::Normal || self.in_isolated_or_faded_form
+            let named_plate = self.native_cmyk_page
+                && matches!(
+                    self.space,
+                    color::FillSpace::ProcessPlates(_) | color::FillSpace::Spot(_)
+                );
+            if self.blend != BlendMode::Normal
+                || !named_plate && (self.alpha != 1. || self.in_isolated_or_faded_form)
             {
                 return Err(unsupported(
-                    "PDF overprint requires an opaque normal path in an unfaded, nonisolated form",
+                    "PDF overprint requires normal blending; opacity or isolation requires named plates on a DeviceCMYK page",
                 ));
             }
-            reference.overprint = self.overprint_mode;
+            reference.overprint = match self.space {
+                color::FillSpace::ProcessPlates(plates) => {
+                    crate::swatches::Overprint::ProcessPlates(plates)
+                }
+                _ => self.overprint_mode,
+            };
         }
         Ok(paint)
     }
@@ -464,7 +498,7 @@ impl<'a> Drawing<'a> {
                     "PDF graphics-state masks currently require vector paint or a transparency group",
                 ));
             }
-            let mut mask = mask.clone();
+            let mut mask = mask.as_ref().clone();
             mask.transform = crate::geometry::relative_transform(transform, &[mask.transform])?;
             Some(Box::new(mask))
         } else {
@@ -686,6 +720,7 @@ impl<'a> Drawing<'a> {
             fill_overprint: false,
             overprint_mode: crate::swatches::Overprint::Preserve,
             in_isolated_or_faded_form: false,
+            native_cmyk_page: self.cmyk_page_group,
             values: [0.; 4],
             space: color::FillSpace::Gray,
             default_rgb,
@@ -702,13 +737,16 @@ impl<'a> Drawing<'a> {
         };
         program.run(self, resources, state)
     }
-    pub fn xobject(
+    pub fn xobject<'r>(
         &mut self,
-        resources: &Dict,
+        resources: &'r Dict,
         name: &[u8],
         state: &State,
         loc: (Id, usize),
-    ) -> Result<(), Error> {
+    ) -> Result<Option<Form<'r>>, Error>
+    where
+        'a: 'r,
+    {
         let pdf = self.pdf;
         let v = resource(pdf, resources, b"XObject", name)?;
         let id = reference(v)?;
@@ -758,7 +796,7 @@ impl<'a> Drawing<'a> {
                 transform,
                 loc,
             )?;
-            return Ok(());
+            return Ok(None);
         }
         if self.active.len() >= bounds::MAX_DEPTH || !self.active.insert(id) {
             return Err(limit("Repeated or deep PDF form invocation"));
@@ -836,7 +874,9 @@ impl<'a> Drawing<'a> {
         if corners.iter().flatten().any(|p| !p.is_finite()) {
             return Err(limit("PDF form bounds overflow"));
         }
-        let mask = is_group.and_then(|_| next.soft_mask.take());
+        let mask = is_group
+            .and_then(|_| next.soft_mask.take())
+            .map(Rc::unwrap_or_clone);
         self.enter_group(
             &mut next,
             Some((
@@ -859,10 +899,17 @@ impl<'a> Drawing<'a> {
         }
         let mut program = program::Program::default();
         program.append(id, self.decode(id)?);
-        program.run(self, local, next)?;
-        self.blend_profile = enclosing;
-        self.active.remove(&id);
-        Ok(())
+        Ok(Some(Form {
+            program,
+            resources: local,
+            state: next,
+            scope: FormScope { id, enclosing },
+        }))
+    }
+
+    pub fn leave_form(&mut self, scope: FormScope) {
+        self.blend_profile = scope.enclosing;
+        self.active.remove(&scope.id);
     }
 }
 
@@ -971,7 +1018,12 @@ pub(super) fn graphics_state(
             }
             b"SMask" if v.named(b"None") => state.soft_mask = None,
             b"SMask" if state.mask_source.is_none() => {
-                state.soft_mask = Some(drawing.read_mask(v.dict()?, resources, state, loc)?);
+                state.soft_mask = Some(Rc::new(drawing.read_mask(
+                    v.dict()?,
+                    resources,
+                    state,
+                    loc,
+                )?));
             }
             b"OP" | b"op" => {
                 let Value::Bool(enabled) = v else {

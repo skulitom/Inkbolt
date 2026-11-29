@@ -1,4 +1,4 @@
-//! Opaque process paints and linear one-dimensional spot tints.
+//! Process plate selections and named spot paints with linear tint ramps.
 use super::*;
 use crate::swatches::{Definition, Process, Swatch};
 
@@ -29,6 +29,112 @@ fn cmyk(components: [f64; 4]) -> Process {
 
 pub(super) fn spot_id(plate: &str) -> String {
     format!("pdf-spot-{}", crate::assets::sha256(plate.as_bytes()))
+}
+
+/// Admit a process-only DeviceN when its alternate copies the named inputs
+/// into the matching CMYK positions and fills the missing channels with zero.
+pub(super) fn process_plates(
+    drawing: &mut drawing::Drawing,
+    parts: &[Value],
+) -> Result<[bool; 4], Error> {
+    let pdf = drawing.pdf;
+    let [_, names, alternate, function] = parts else {
+        return Err(unsupported(
+            "PDF process DeviceN requires colorants, a CMYK alternate and a tint projection",
+        ));
+    };
+    let Value::Array(names) = pdf.resolve(names)? else {
+        return Err(invalid("Expected PDF DeviceN colorant names"));
+    };
+    if !pdf.resolve(alternate)?.named(b"DeviceCMYK") || !(1..=4).contains(&names.len()) {
+        return Err(unsupported(
+            "PDF DeviceN requires one to four process colorants and a DeviceCMYK alternate",
+        ));
+    }
+    let mut plates = [false; 4];
+    let mut next = 0;
+    for v in names {
+        let v = pdf.resolve(v)?;
+        let i = [b"Cyan".as_slice(), b"Magenta", b"Yellow", b"Black"]
+            .iter()
+            .position(|name| v.named(name))
+            .filter(|&i| i >= next)
+            .ok_or_else(|| {
+                unsupported("PDF DeviceN colorants must be a unique ordered CMYK subset")
+            })?;
+        plates[i] = true;
+        next = i + 1;
+    }
+    let (id, f) = if let Value::Ref(id) = function
+        && let Ok(f) = pdf.stream_dict(*id)
+    {
+        (*id, f)
+    } else {
+        pdf.resolve(function)?.dict()?;
+        return Err(unsupported("PDF DeviceN requires a calculator stream"));
+    };
+    if !matches!(pdf.resolve(field(f, b"FunctionType")?)?, Value::Integer(4)) {
+        return Err(unsupported(
+            "PDF DeviceN requires a supported calculator tint projection",
+        ));
+    }
+    allowed(
+        f,
+        &[
+            b"FunctionType",
+            b"Domain",
+            b"Range",
+            b"Length",
+            b"Filter",
+            b"DecodeParms",
+        ],
+    )?;
+    let Value::Array(domain) = pdf.resolve(field(f, b"Domain")?)? else {
+        return Err(invalid("Expected PDF DeviceN tint domain"));
+    };
+    if domain.len() != 2 * names.len()
+        || numbers::<8>(pdf, field(f, b"Range")?)? != [0., 1., 0., 1., 0., 1., 0., 1.]
+    {
+        return Err(unsupported(
+            "PDF DeviceN requires a unit CMYK tint projection",
+        ));
+    }
+    for (i, v) in domain.iter().enumerate() {
+        if number(pdf.resolve(v)?)? != (i % 2) as f64 {
+            return Err(unsupported(
+                "PDF DeviceN tint inputs require unit intervals",
+            ));
+        }
+    }
+    let bytes = filters::stream(
+        pdf,
+        id,
+        bounds::MAX_TINT_FUNCTION_BYTES,
+        &mut drawing.remaining_bytes,
+        drawing.control,
+    )?;
+    drawing.remaining_bytes -= bytes.len();
+    let fail = || unsupported("Unsupported PDF DeviceN tint projection");
+    let white = ['\0', '\t', '\n', '\x0c', '\r', ' '];
+    let body = std::str::from_utf8(&bytes)
+        .map_err(|_| fail())?
+        .trim_matches(white)
+        .strip_prefix('{')
+        .and_then(|v| v.strip_suffix('}'))
+        .ok_or_else(fail)?;
+    let mask = plates
+        .iter()
+        .enumerate()
+        .fold(0, |mask, (i, &p)| mask | (u8::from(p) << i));
+    let expected = crate::pdf::process_tint_program(mask);
+    if !body
+        .split(white)
+        .filter(|t| !t.is_empty())
+        .eq(expected.trim_matches(['{', '}']).split_ascii_whitespace())
+    {
+        return Err(fail());
+    }
+    Ok(plates)
 }
 
 pub(super) fn separation(

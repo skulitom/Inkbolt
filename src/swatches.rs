@@ -225,8 +225,18 @@ pub enum Overprint {
     Knockout,
     Preserve,
     PreserveNonzero,
+    /// Explicit process colorants in cyan, magenta, yellow, black order.
+    /// A selected zero tint still addresses (clears) its plate.
+    ProcessPlates([bool; 4]),
 }
 impl Overprint {
+    pub(crate) fn addresses_process(self, channel: usize, tint: f64) -> bool {
+        match self {
+            Self::ProcessPlates(plates) => plates[channel],
+            Self::PreserveNonzero => tint != 0.,
+            Self::Knockout | Self::Preserve => true,
+        }
+    }
     pub fn is_knockout(&self) -> bool {
         *self == Self::Knockout
     }
@@ -257,6 +267,24 @@ pub(crate) fn native(
         Definition::Process { color } | Definition::Spot { alternate: color } => color.clone(),
         Definition::Tint { .. } => unreachable!(),
     };
+    if let Overprint::ProcessPlates(plates) = reference.overprint {
+        let Process::Cmyk { components, .. } = &color else {
+            return Err(invalid(
+                "Explicit process plates require a CMYK process swatch",
+            ));
+        };
+        if resolved.spot_id.is_some()
+            || !plates.contains(&true)
+            || plates
+                .iter()
+                .zip(components)
+                .any(|(&selected, &v)| !selected && v != 0.)
+        {
+            return Err(invalid(
+                "Explicit process plates require a nonempty CMYK selection with zero unselected components",
+            ));
+        }
+    }
     if let Some(policy) = reference.profile_policy {
         policy.apply(&mut color)?;
     }
@@ -544,6 +572,9 @@ pub fn validate(d: &Document) -> Result<(), Error> {
                     "SWATCH_NOT_FOUND",
                     format!("Swatch {} does not exist", reference.swatch),
                 ));
+            }
+            if matches!(reference.overprint, Overprint::ProcessPlates(_)) {
+                native(&d.swatches, reference)?;
             }
             if let Some(policy) = reference.profile_policy {
                 let checked = checked_policies

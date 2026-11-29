@@ -305,6 +305,64 @@ class EditablePdfPage(unittest.TestCase):
         self.assertEqual(policies(reopened), policies(changed))
         self.assertEqual([i['content']['fill']['tint'] for i in paths(reopened)], [1,1,1,1,.75,.5])
 
+    def test_explicit_process_plates_keep_zero_tints_and_unaddressed_inks(self):
+        from test_vector_plates_cli import VectorPlateTests
+        base = [.25, .375, .5, .75]
+        fields = b'/Group << /S /Transparency /CS /DeviceCMYK /I true >>'
+        cases = [
+            (b'/Black', b'{0 2 1 roll 0 3 1 roll 0 4 1 roll}', [0], [3]),
+            (b'/Cyan /Yellow', b'{0 0 3 1 roll}', [.875, 0], [0, 2]),
+            (b'/Cyan /Magenta /Black', b'{0 2 1 roll}', [.5, 0, .25], [0, 1, 3]),
+            (b'/Cyan /Magenta /Yellow /Black', b'{}', [0, .5, .25, 0], [0, 1, 2, 3]),
+        ]
+        for names, projection, tints, addressed in cases:
+            for mode in (0, 1):
+                with self.subTest(names=names, mode=mode):
+                    resources = (b'<< /ColorSpace << /P [/DeviceN ['+names+b'] /DeviceCMYK 5 0 R] >> '
+                                 b'/ExtGState << /On << /op true /ca .5 /OPM %d >> >> >>' % mode)
+                    program = (b'.25 .375 .5 .75 k 0 0 48 40 re f /On gs /P cs ' +
+                               b' '.join(str(x).encode() for x in tints) + b' scn 0 0 24 40 re f')
+                    obj = page_objects(program, resources=resources, fields=fields)
+                    obj[5] = stream(projection, b'/FunctionType 4 /Domain ['+b'0 1 '*len(tints)+
+                                    b'] /Range [0 1 0 1 0 1 0 1]', compress=True)
+                    result = self.read(pdf(obj), as_placement=True)
+                    doc = result['document']
+                    path = [i for i in doc['items'] if i['content']['type'] == 'vector'][-1]
+                    paint = path['content']['fill']
+                    self.assertEqual(paint['overprint'], {'process_plates': [c in addressed for c in range(4)]})
+                    expected = base.copy()
+                    for channel, tint in zip(addressed, tints):
+                        expected[channel] = (expected[channel]+tint)/2
+                    probe = VectorPlateTests.plates(self, doc, samples=[[2, 2]])['samples'][0]['ink_fractions']
+                    for actual, target in zip(probe, expected, strict=True):
+                        self.assertAlmostEqual(actual, target, places=5)
+                    delivered = self.invoke(dict(command='document.export', format='pdf', document=doc,
+                                                 pdf_options=result['page']['pdf_options']))
+                    saved = self.read(base64.b64decode(delivered['data']))['document']
+                    self.assertEqual([i['content']['fill']['overprint'] for i in saved['items']
+                                      if i['content'].get('fill', {}).get('overprint')], [paint['overprint']])
+                    obj[5] = stream(projection.replace(b'}', b' 0 mul}'), b'/FunctionType 4 /Domain ['+
+                                    b'0 1 '*len(tints)+b'] /Range [0 1 0 1 0 1 0 1]')
+                    self.assertEqual(self.read(pdf(obj), 1)['code'], 'UNSUPPORTED')
+                    if len(tints) == 1:
+                        obj[5] = b'<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>'
+                        self.assertEqual(self.read(pdf(obj), 1)['code'], 'UNSUPPORTED')
+
+    def test_nested_form_programs_reach_the_reader_depth_boundary(self):
+        for depth in (32, 33):
+            objects = page_objects(b'/Child Do', resources=b'<< /XObject << /Child 5 0 R >> >>')
+            for i in range(5, 5+depth):
+                fields = b'/Subtype /Form /BBox [0 0 48 40]'
+                last = i == 4+depth
+                if not last:
+                    fields += b' /Resources << /XObject << /Child %d 0 R >> >>' % (i+1)
+                objects[i] = stream(b'1 g 0 0 2 2 re f' if last else b'/Child Do', fields)
+            if depth == 32:
+                doc = self.read(pdf(objects))['document']
+                self.assertEqual(len(doc['items']), 1)
+            else:
+                self.assertEqual(self.read(pdf(objects), 1)['code'], 'RESOURCE_LIMIT')
+
     def test_unrepresented_overprint_is_refused_at_the_drawing_operation(self):
         active = b'/ExtGState << /On << /op true /OPM 1 >> >>'
         for state, paint in [(b'/op 1',b'0 g'),(b'/OPM 2',b'1 0 0 0 k'),

@@ -303,9 +303,30 @@ A nonstroking `op` flag takes precedence over `OP`.
 With overprint enabled, mode 0 becomes `preserve` and mode 1 becomes
 `preserve_nonzero`. A saved graphics state restores the flag and mode
 independently. Edit the path's named fill to change its overprint policy,
-then export with `pdf_options.color` set to `native_inks`. Overprint applied
-to a group as a whole, inside isolated or faded groups, or to images or text
-receives a located refusal.
+then export with `pdf_options.color` set to `native_inks`. On a DeviceCMYK
+page, a named spot with a DeviceCMYK alternate or a path with explicit
+process plates can also overprint at partial opacity and inside isolated or
+faded forms. Ordinary DeviceCMYK overprint still requires the opaque path
+and unfaded context above. Overprint on a group as a whole, an image or
+a text run receives a located refusal.
+
+A process DeviceN path can address any nonempty subset of cyan, magenta,
+yellow and black in that order. For example, the imported paint of a
+cyan-and-yellow path has `"overprint":{"process_plates":[true,false,true,false]}`.
+At full opacity, a zero yellow tint clears the yellow plate while the
+existing magenta and black inks show through. The import accepts a DeviceCMYK
+alternate with a unit-range calculator that inserts zero components for
+omitted colorants. Native PDF export and `document.prepress` both use the
+saved selection. Named-plate overprint inside an alpha mask contributes the
+path's opacity to that mask.
+
+A separate clipped sheet exercised all 15 nonempty process-plate selections.
+Changing the cyan-and-yellow path's opacity from 50% to 87.5% preserved the
+other fourteen paints. The original and edited deliveries matched independently
+authored PDFs on all 66 RGB and process-channel comparisons at 72, 144 and
+288 dpi in MuPDF, Poppler and Ghostscript. Ghostscript's separation output
+showed the edit on the yellow plate alone. Windows and Linux produced identical
+snapshots and PDF files for each version.
 
 Windows and Linux reopened four original sheets, changed one process path
 from mode 1 overprint to knockout, and exported all eight versions. At 72,
@@ -483,6 +504,12 @@ and delivered pages. Poppler matched all sampled masked interiors and
 exteriors, with full-page channel differences of up to 33. Windows and Linux
 emitted identical snapshots, PDF bytes and RGBA previews. Four archived
 proofs with white backdrops now reach a nested soft mask.
+
+With explicit process-plate import, Windows and Linux reopened and exported
+31 of the 35 proofs and produced identical snapshots and PDF bytes. At 72,
+144 and 288 dpi, MuPDF and Poppler matched all 558 RGB and separation
+comparisons, and Ghostscript matched all 561 RGB and plate comparisons.
+Four proofs still require an active soft mask inside another mask source.
 
 Six smaller display-PDF controls distinguish ordinary forms from transparency
 groups. With two overlapping paths under a proportional mask, MuPDF rendered
