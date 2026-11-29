@@ -275,7 +275,9 @@ impl Execution {
             }
             return Ok(());
         }
-        if self.in_text {
+        // Fill and graphics-state changes between shown strings also apply
+        // to subsequent page objects until restored.
+        if self.in_text && !matches!(op, b"g" | b"rg" | b"k" | b"cs" | b"sc" | b"scn" | b"gs") {
             match op {
                 b"ET" => {
                     args::<0>(operands)?;

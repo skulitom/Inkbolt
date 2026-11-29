@@ -237,15 +237,13 @@ impl drawing::Drawing<'_> {
                 "Editable PDF text requires an opaque normal fill",
             ));
         }
-        if matches!(
-            state.space,
-            color::FillSpace::Cmyk | color::FillSpace::Spot(_)
-        ) {
-            return Err(unsupported(
-                "Native print text is unsupported in editable PDF import",
-            ));
-        }
+        self.used_indexed_fill |= matches!(state.space, color::FillSpace::Indexed(_));
         let paint = state.fill_paint(&mut self.swatches)?;
+        if let crate::paint::Paint::Named(reference) = &paint
+            && !reference.overprint.is_knockout()
+        {
+            return Err(unsupported("PDF text overprint is unsupported"));
+        }
         let mut frame = layout::Frame {
             text,
             width: crate::model::MAX_COORDINATE,

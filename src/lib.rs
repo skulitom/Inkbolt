@@ -1416,7 +1416,7 @@ fn capability_report() -> Value {
         "presentation":"absent_null_or_empty_page_transition",
         "catalog_info":"null_or_producer_string_only;retained_in_source",
         "text_objects":"unpainted_BT_ET_with_Tf_and_TL",
-        "editable_text":{"operators":["Tj","TJ","Tf","TL","Tm","Td","TD","T*","Tc","Tw","'","\""],"storage":"one_native_text_frame_per_nonempty_shown_string","paint":"opaque_normal_gray_or_rgb","static_fonts":["symbolic_TrueType_Mac_byte_codes","Identity-H_CIDFontType2","explicit_name_keyed_OpenType_CFF","horizontal_CID_keyed_OpenType_CFF"],"requires":["explicit_ToUnicode","licensed_font_binding_by_embedded_sha256","matching_cluster_placement_advances_and_outlines"],"receipt":"font_sources"},
+        "editable_text":{"operators":["Tj","TJ","Tf","TL","Tm","Td","TD","T*","Tc","Tw","'","\""],"storage":"one_native_text_frame_per_nonempty_shown_string","paint":"opaque_normal_device_or_indexed_display_fill;process_CMYK_or_Separation_on_native_pages;no_text_overprint","fill_state_between_strings":["g","rg","k","cs","sc","scn","gs"],"static_fonts":["symbolic_TrueType_Mac_byte_codes","Identity-H_CIDFontType2","explicit_name_keyed_OpenType_CFF","horizontal_CID_keyed_OpenType_CFF"],"requires":["explicit_ToUnicode","licensed_font_binding_by_embedded_sha256","matching_cluster_placement_advances_and_outlines"],"receipt":"font_sources"},
         "blend_modes":blending::MODES.iter().filter_map(|mode| pdf::blend_name(*mode)).collect::<Vec<_>>(),
         "color_burn_and_dodge":"PDF_2.0_header_or_catalog_version",
         "images":{"samples":"DeviceGray_DeviceRGB_or_Indexed","bits_per_component":[1,2,4,8],
@@ -1746,7 +1746,8 @@ fn capability_report() -> Value {
         "print_jobs": false,
         "calibrated_page":"document_RGB_output_profile;managed_source_profiles;explicit_PDF2_BPC_OFF",
         "prepared_plates":"pdf_options.prepress;flattened_process_and_spot_planes_with_marks",
-        "unsupported": ["editable_native_ink_PDF_reimport", "embedded_text_fonts"]
+        "editable_import": "pdf.editable_import.print_fills_and_editable_text",
+        "unsupported": ["arbitrary_prepress_PDF_reimport", "text_overprint_reimport"]
     });
     capabilities["print_cmyk"] = json!({
         "delivery":"pdf_options.print;flattened_ICCBased_CMYK8_images",

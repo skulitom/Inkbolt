@@ -198,16 +198,17 @@ impl<'a> Drawing<'a> {
             return Err(limit("PDF editable item limit exceeded"));
         }
         let id = format!("pdf-{}", self.document.items.len() + 1);
-        let native_compatible = match &content {
-            Content::Group { .. } => opacity == 1. || self.cmyk_page_group,
-            Content::Vector {
-                fill: Some(crate::paint::Paint::Named(reference)),
-                ..
-            } => {
-                self.painted_swatches.insert(reference.swatch.clone());
-                opacity == 1. && (reference.opacity == 1. || self.cmyk_page_group)
-            }
-            _ => false,
+        let fill = match &content {
+            Content::Vector { fill, .. } => fill.as_ref(),
+            // Each shown string has one fill. Its word-spacing ranges share it.
+            Content::Text { frame } => Some(&frame.style.fill),
+            _ => None,
+        };
+        let native_compatible = if let Some(crate::paint::Paint::Named(reference)) = fill {
+            self.painted_swatches.insert(reference.swatch.clone());
+            opacity == 1. && (reference.opacity == 1. || self.cmyk_page_group)
+        } else {
+            matches!(&content, Content::Group { .. }) && (opacity == 1. || self.cmyk_page_group)
         };
         if !native_compatible || blend != BlendMode::Normal {
             self.first_incompatible_ink.get_or_insert(loc);

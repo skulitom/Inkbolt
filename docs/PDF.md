@@ -204,12 +204,34 @@ page. Against the original files, the largest RGB channel difference was
 exactly. Its renderer drew both versions of the CFF control identically,
 so that control supplied no independent edit check in Ghostscript.
 
-Supported labels use opaque gray or RGB fill, an explicit ToUnicode map and
-a static TrueType or OpenType CFF program. Horizontal matrices, line moves
+Supported labels use an opaque normal fill, an explicit ToUnicode map and
+a static TrueType or OpenType CFF program. Display pages admit gray, RGB and
+supported Indexed fills. Print pages admit the process and spot fills described
+below. Horizontal matrices, line moves
 and leading are retained. Symbolic byte-encoded TrueType, horizontal CID
 TrueType, explicitly named CFF glyphs and horizontal CID CFF are supported.
 Text clipping, vertical writing and unsupported
 encodings return a located error. [Recovery measurements](DEVELOPMENT_STATUS.md#reopening-searchable-labels-for-editing)
+
+### Editing a print label
+
+Source builds after v0.86.0 reopen DeviceCMYK and named Separation labels on
+supported native-ink pages. The recovered text style references the same swatch
+as a path painted with that ink. Each text run retains its own spot tint, even
+when the PDF switches ink between two strings in one text object. To revise
+the wording, use `text_range` on the mapped item. Export with
+`pdf_options.color` set to `native_inks` and `pdf_options.text` set to
+`require_searchable` to deliver selectable lettering on its plate.
+Direct text overprint, translucent text fill and mixed RGB and native pages
+receive a located error.
+
+Windows and Linux produced byte-identical editable snapshots and searchable
+PDFs for a TrueType sheet and a CFF sheet before and after a one-letter edit.
+MuPDF recovered all three source letters at their original positions on each
+sheet. At 72, 144 and 288 dpi, MuPDF and Ghostscript each matched all 60
+source-to-export comparisons across cyan, magenta, yellow, black and the
+named spot. The edit changed only the spot plate. Ghostscript distinguished
+the two CFF letters at 144 dpi. MuPDF distinguished them at all three sizes.
 
 ### Editing process and spot fills
 

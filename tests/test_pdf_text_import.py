@@ -50,6 +50,17 @@ def byte_label_objects(font, show):
     return objects
 
 
+def ink_label_objects(font, *, cff=False, last=None):
+    a, b = (b'<20>', b'<21>') if cff else (b'<0002>', b'<0003>')
+    objects = byte_label_objects(font, a + b' Tj') if cff else label_objects(font)
+    objects[2] = objects[2].replace(b'/Font <<', b'/ColorSpace << /Ink [/Separation /Marine /DeviceCMYK '
+        b'<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [.25 .5 0 .125] /N 1 >>] >> '
+        b'/ExtGState << /On << /op true >> /Fade << /ca .5 >> >> /Font <<')
+    objects[4] = stream(b'.25 .5 0 .125 k 4 3 32 4 re f BT /F 10 Tf 1 0 0 1 4 24 Tm ' +
+        a + b' Tj /Ink cs .625 scn ' + b + b' Tj 1 0 0 1 4 12 Tm ' + (last or a) + b' Tj ET')
+    return objects
+
+
 class EditablePdfText(unittest.TestCase):
     setUp = searchable.SearchablePdfTests.setUp
     install = searchable.SearchablePdfTests.install
@@ -93,6 +104,81 @@ class EditablePdfText(unittest.TestCase):
                 render = lambda d: self.invoke(dict(command='document.render', document=d, font_root=str(self.store)))['data']
                 self.assertEqual(render(original), render(doc))
                 self.assertEqual(self.source.read_bytes(), source)
+
+    def test_process_and_spot_labels_remain_editable_and_searchable_on_their_plates(self):
+        for cff in (False, True):
+            with self.subTest(cff=cff):
+                font = searchable.font_bytes(cff=cff)
+                self.install(font)
+                objects = ink_label_objects(font, cff=cff)
+                data = pdf(objects)
+                doc = self.open(data, **self.bind(data))['document']
+                self.assertEqual(doc['vector_canvas']['process_space'], 'cmyk')
+                path, *labels = doc['items']
+                paints = [i['content']['frame']['style']['fill'] for i in labels]
+                self.assertEqual(paints[0], path['content']['fill'])
+                self.assertEqual(paints[1], paints[2])
+                self.assertEqual(paints[1]['tint'], .625)
+                self.assertEqual(doc['swatches'][paints[1]['swatch']]['pdf_colorant'], 'Marine')
+                self.assertEqual([i['content']['frame']['text'] for i in labels], list('ABA'))
+                changed = self.edit(doc, [dict(op='text_range', id=labels[2]['id'], start=0, end=1, text='B')])
+                artifact = self.invoke(dict(command='document.export', document=changed, format='pdf',
+                    font_root=str(self.store), pdf_options=dict(color='native_inks', text='require_searchable')))
+                self.assertGreater(artifact['pdf']['text_delivery']['embedded_font_programs'], 0)
+                saved = base64.b64decode(artifact['data'])
+                reopened = self.open(saved, **self.bind(saved))['document']
+                frames = [i['content']['frame'] for i in reopened['items'] if i['content']['type'] == 'text']
+                self.assertEqual([f['text'] for f in frames], list('ABB'))
+                self.assertEqual([f['style']['fill'] for f in frames], paints)
+                self.assertEqual(reopened['swatches'], doc['swatches'])
+
+    def test_refuses_mixed_ink_pages_and_unsupported_text_compositing_at_source(self):
+        font = searchable.font_bytes()
+        self.install(font)
+        objects = ink_label_objects(font)
+        options = self.bind(pdf(objects))
+        for state, reason in ((b'/On gs', 'text overprint'), (b'/Fade gs', 'opaque normal fill'),
+                              (b'0 g', 'native pdf pages')):
+            objects[4] = stream(b'1 0 0 0 k 1 1 3 2 re f BT /F 10 Tf 1 0 0 1 4 24 Tm '
+                                + state + b' <0002> Tj ET')
+            result = self.open(pdf(objects), 1, **options)
+            self.assertEqual(result['code'], 'UNSUPPORTED')
+            self.assertIn(reason, result['message'].lower())
+            self.assertEqual(result['details']['object'], 4)
+            self.assertIsInstance(result['details']['decoded_byte_offset'], int)
+
+    def test_spot_only_text_keeps_word_spacing_and_fill_after_the_text_object(self):
+        font = searchable.font_bytes(cff=True)
+        self.install(font)
+        objects = ink_label_objects(font, cff=True)
+        program = b'BT /F 10 Tf 1 0 0 1 4 24 Tm /Ink cs .5 sc 2 Tw ( !) Tj ET'
+        objects[4] = stream(program)
+        data = pdf(objects)
+        options = self.bind(data)
+        doc = self.open(data, **options)['document']
+        self.assertEqual(doc['vector_canvas']['process_space'], 'cmyk')
+        frame = doc['items'][0]['content']['frame']
+        span, = frame['ranges']
+        self.assertEqual((span['start'], span['end'], span['style']['tracking']), (0, 1, 2))
+        fill = frame['style']['fill']
+        self.assertEqual(span['style']['fill'], fill)
+        self.assertEqual(list(doc['swatches']), [fill['swatch']])
+        objects[4] = stream(program + b' 1 1 2 2 re f')
+        with_path = self.open(pdf(objects), **options)['document']
+        self.assertEqual(with_path['items'][0], doc['items'][0])
+        self.assertEqual(with_path['items'][1]['content']['fill'], fill)
+
+    def test_palette_label_reports_expansion_and_retains_the_effective_color(self):
+        font = searchable.font_bytes()
+        self.install(font)
+        objects = label_objects(font, b'/Colors cs 1 sc <0002> Tj')
+        objects[2] = objects[2].replace(b'/Font <<', b'/ColorSpace << /Colors '
+            b'[/Indexed /DeviceRGB 1 <00000022AA55>] >> /Font <<')
+        data = pdf(objects)
+        result = self.open(data, **self.bind(data))
+        self.assertTrue(any('palette' in loss for loss in result['losses']))
+        frame = result['document']['items'][-1]['content']['frame']
+        self.assertEqual(frame['style']['fill'], [34, 170, 85, 255])
 
     def test_revise_one_contiguous_label_via_workspace(self):
         font = searchable.font_bytes()
