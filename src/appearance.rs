@@ -156,6 +156,7 @@ fn generated(item: &Item, used: &mut HashSet<String>) -> Result<Vec<Item>, Error
             mask: None,
             artwork_mask: None,
             pdf_blending_profile: None,
+            pdf_device_blending_space: None,
             hdr_grade: None,
             pixel_warp: None,
             metadata: None,

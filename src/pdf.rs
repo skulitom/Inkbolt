@@ -131,8 +131,11 @@ struct Writer {
     device_profiles: BTreeMap<String, usize>,
     profiled_paints: usize,
     blend_space: Option<String>,
+    device_blend_space: Option<crate::vector_canvas::ProcessSpace>,
     default_rgb: Option<usize>,
     working_rgb_resource: Option<usize>,
+    registration_space: Option<usize>,
+    registration_paints: usize,
     explicit_black_point: bool,
     reader_black_point: bool,
 }
@@ -205,11 +208,19 @@ impl Writer {
         Ok(id)
     }
     fn group_space(&self) -> &str {
-        self.blend_space.as_deref().unwrap_or(if self.native_inks {
-            "/DeviceCMYK"
-        } else {
-            "/DeviceRGB"
-        })
+        use crate::vector_canvas::ProcessSpace;
+        self.blend_space
+            .as_deref()
+            .unwrap_or(match self.device_blend_space {
+                Some(ProcessSpace::Cmyk) => "/DeviceCMYK",
+                Some(ProcessSpace::Rgb) => "/DeviceRGB",
+                None if self.native_inks => "/DeviceCMYK",
+                None => "/DeviceRGB",
+            })
+    }
+    fn declared_group_space(&self) -> Option<&str> {
+        (!self.ungrouped_page || self.device_blend_space.is_some() || self.blend_space.is_some())
+            .then(|| self.group_space())
     }
     fn add(&mut self, data: impl Into<Vec<u8>>) -> Result<usize, Error> {
         self.control.check()?;
@@ -705,6 +716,18 @@ fn flat_paint(writer: &mut Writer, stream: &mut Stream, paint: &Paint) -> Result
             stream.solid_color([r, g, b])?;
         }
         Paint::Named(reference) => inks::paint(writer, stream, reference)?,
+        Paint::Registration(r) => {
+            if !writer.native_inks || stream.scalar_artwork {
+                return Err(unsupported(
+                    "Registration ink requires native-ink PDF artwork delivery",
+                ));
+            }
+            stream.use_resource("ColorSpace", marks::registration_space(writer)?, "cs");
+            writer.registration_paints += 1;
+            stream
+                .content
+                .push_str(&format!("{} scn\n", number(r.registration)?));
+        }
         Paint::Field(_) => return Err(unsupported("A PDF text paint requires a uniform fill")),
     }
     Ok(())
@@ -793,21 +816,17 @@ fn preflight(document: &Document, display_blends: bool, native_cmyk: bool) -> Re
     // Validate each page's inputs here, including hidden items. The writer
     // charges only painted copies to the cumulative delivery budget.
     let mut pixels = 0;
-    let has_profiled_group = document
-        .items
-        .iter()
-        .any(|i| i.pdf_blending_profile.is_some());
+    let has_declared_blending = document.items.iter().any(Item::has_pdf_blending_space);
     for (i, item) in document.items.iter().enumerate() {
-        if has_profiled_group
-            && (item.pdf_blending_profile.is_some() || item.content.is_knockout())
+        if has_declared_blending
+            && (item.has_pdf_blending_space() || item.content.is_knockout())
             && scene::ancestors(document, i)?.iter().any(|&p| {
-                item.pdf_blending_profile.is_some() && document.items[p].content.is_knockout()
-                    || item.content.is_knockout()
-                        && document.items[p].pdf_blending_profile.is_some()
+                item.has_pdf_blending_space() && document.items[p].content.is_knockout()
+                    || item.content.is_knockout() && document.items[p].has_pdf_blending_space()
             })
         {
             return Err(unsupported(
-                "Native PDF knockout across a calibrated group boundary is unsupported",
+                "Native PDF knockout across an explicitly declared group blending space is unsupported",
             )
             .at_item(&item.id));
         }
@@ -994,6 +1013,45 @@ fn item_paint(
                 paint(writer, stream, geometry, world, fill, world, *fill_rule)?;
             }
             if let Some(stroke) = stroke
+                && let Paint::Registration(r) = &stroke.color
+                && stroke.scaling.is_object()
+                && stroke.brush.is_none()
+                && stroke.dash.is_none()
+                && stroke.width_profile.is_empty()
+                && stroke.start_arrow.is_none()
+                && stroke.end_arrow.is_none()
+            {
+                if !writer.native_inks || stream.scalar_artwork {
+                    return Err(unsupported(
+                        "Registration strokes require native-ink PDF artwork delivery",
+                    ));
+                }
+                stream.content.push_str("q\n");
+                if let Some(entry) = &mut stream.ink_entry {
+                    entry.invalidate();
+                }
+                stream.use_resource("ColorSpace", marks::registration_space(writer)?, "CS");
+                writer.registration_paints += 1;
+                let cap = match stroke.cap {
+                    Cap::Butt => 0,
+                    Cap::Round => 1,
+                    Cap::Square => 2,
+                };
+                let join = match stroke.join {
+                    Join::Miter => 0,
+                    Join::Round => 1,
+                    Join::Bevel => 2,
+                };
+                stream.content.push_str(&format!(
+                    "{} SCN\n{} cm\n{} w\n{cap} J\n{join} j\n{} M\n",
+                    number(r.registration)?,
+                    numbers(&world)?,
+                    number(stroke.width)?,
+                    number(stroke.miter_limit)?
+                ));
+                stream.path(writer, geometry, identity())?;
+                stream.content.push_str("S\nQ\n");
+            } else if let Some(stroke) = stroke
                 && let Some(outline) = crate::strokes::generate_placed(geometry, stroke, world)?
             {
                 paint(
@@ -1087,7 +1145,11 @@ fn items(
         && !output.scalar_artwork
         && writer.form_depths.is_none()
         && writer.form_visits.is_none();
-    let sole_calibrated_root = calibrated_inks
+    let sole_ink_root = writer.native_inks
+        && !writer.ungrouped_page
+        && !output.scalar_artwork
+        && writer.form_depths.is_none()
+        && writer.form_visits.is_none()
         && parent.is_none()
         && children.len() == 1
         && crate::backgrounds::visible_matte(document).is_none();
@@ -1103,22 +1165,30 @@ fn items(
             continue;
         }
         let world = scene::world_transform(document, i)?;
-        let enclosing = if let Some(profile) = &item.pdf_blending_profile {
-            if !writer.native_inks || output.scalar_artwork {
+        let mut different_space = false;
+        let enclosing = if item.has_pdf_blending_space() {
+            if (item.pdf_blending_profile.is_some() && !writer.native_inks) || output.scalar_artwork
+            {
                 return Err(unsupported(
                     "A retained PDF group blending profile requires native_inks vector delivery",
                 )
                 .at_item(&item.id));
             }
-            let previous = (writer.blend_space.clone(), writer.default_rgb);
-            writer.use_rgb_blending(profile)?;
+            let inherited = writer.declared_group_space().map(str::to_owned);
+            let previous = (
+                writer.blend_space.take(),
+                writer.default_rgb.take(),
+                writer.device_blend_space,
+            );
+            writer.device_blend_space = item.pdf_device_blending_space;
+            if let Some(profile) = &item.pdf_blending_profile {
+                writer.use_rgb_blending(profile)?;
+            }
+            different_space = inherited.as_deref() != writer.declared_group_space();
             Some(previous)
         } else {
             None
         };
-        let different_space = enclosing
-            .as_ref()
-            .is_some_and(|(previous, _)| *previous != writer.blend_space);
         let mut stream = Stream {
             default_rgb: writer.default_rgb,
             scalar_artwork: output.scalar_artwork,
@@ -1201,7 +1271,7 @@ fn items(
         } else if native_ink_leaf {
             "/I false".into()
         } else if isolated || knockout_group.is_some() {
-            if writer.ungrouped_page && writer.blend_space.is_none() {
+            if writer.declared_group_space().is_none() {
                 "/I true".into()
             } else {
                 format!("/I true /CS {}", writer.group_space())
@@ -1225,11 +1295,21 @@ fn items(
             && !writer.page_requires_backdrop;
         // A sole frame already has an isolated page beneath it. Keep the clip
         // without compositing its edges through a second transparency buffer.
-        let calibrated_frame =
-            sole_calibrated_root && matches!(item.content, Content::Frame { .. });
+        let matching_page_frame = sole_ink_root
+            && (calibrated_inks || item.pdf_device_blending_space.is_some())
+            && matches!(item.content, Content::Frame { .. });
+        // Preserve the host's existing colorants across a placed, ungrouped
+        // page and its plain form clips. An extra buffer rounds edge coverage.
+        let direct_ink = writer.native_inks
+            && !stream.scalar_artwork
+            && writer.form_depths.is_none()
+            && writer.form_visits.is_none()
+            && (matches!(&item.content, Content::Frame { frame } if frame.pdf_pass_through)
+                || (!isolated && item.clip.is_some()));
         let plain_container = ((writer.ungrouped_page || calibrated_inks) && !isolated
+            || direct_ink
             || opaque_profile_frame
-            || calibrated_frame)
+            || matching_page_frame)
             && !different_space
             && knockout_group.is_none()
             && item.blend == BlendMode::Normal;
@@ -1253,9 +1333,10 @@ fn items(
             .as_ref()
             .map(|s| writer.isolated_form(s))
             .transpose()?;
-        if let Some((space, default)) = enclosing {
+        if let Some((space, default, device)) = enclosing {
             writer.blend_space = space;
             writer.default_rgb = default;
+            writer.device_blend_space = device;
         }
         let intrinsic_mask = mask_state.map(|state| state.shape);
         if let Some(coverage) = union.as_deref_mut() {
@@ -1783,6 +1864,7 @@ pub fn export_controlled(
     )?;
     let info = writer.add("<< /Producer (Inkbolt) >>".to_string())?;
     let commands = writer.commands;
+    let registration_paints = writer.registration_paints;
     let image_pixels = writer.pixels;
     let grid_masks = writer.grid_masks;
     let artwork_alpha_masks = writer.artwork_alpha_masks;
@@ -1810,6 +1892,9 @@ pub fn export_controlled(
         );
     }
     result["pdf"]["version"] = json!(version);
+    if registration_paints != 0 {
+        result["pdf"]["registration_paints"] = json!(registration_paints);
+    }
     if external_overprints != 0 {
         result["pdf"]["external_overprint_paints"] = json!(external_overprints);
     }

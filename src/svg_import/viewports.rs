@@ -232,6 +232,7 @@ impl Importer<'_> {
             coverage: crate::coverage::Mode::Smooth {},
             blend: BlendMode::Normal,
             pdf_blending_profile: None,
+            pdf_device_blending_space: None,
             hdr_grade: None,
             pixel_warp: None,
             metadata: None,

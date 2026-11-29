@@ -31,7 +31,7 @@ impl Scaling {
         }
     }
 }
-fn mapped(g: &Geometry, matrix: Matrix) -> Result<Geometry, Error> {
+pub(crate) fn mapped(g: &Geometry, matrix: Matrix) -> Result<Geometry, Error> {
     let Geometry::Path { mut commands } = crate::primitives::expand(g)? else {
         unreachable!()
     };
@@ -407,6 +407,7 @@ pub(crate) fn expand(
     };
     let child = |id: &str, content: Content| Item {
         pdf_blending_profile: None,
+        pdf_device_blending_space: None,
         hdr_grade: None,
         pixel_warp: None,
         metadata: None,

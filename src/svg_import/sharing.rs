@@ -32,6 +32,7 @@ fn neutral(id: String, content: Content) -> Item {
         coverage: Default::default(),
         blend: BlendMode::Normal,
         pdf_blending_profile: None,
+        pdf_device_blending_space: None,
         hdr_grade: None,
         pixel_warp: None,
         metadata: None,

@@ -16,6 +16,7 @@ pub use crate::limits::paint::MAX_STOPS;
 pub enum Paint {
     Solid(Color),
     Precise(Precise),
+    Registration(Registration),
     Named(crate::swatches::Reference),
     Field(Field),
 }
@@ -23,6 +24,18 @@ pub enum Paint {
 #[serde(deny_unknown_fields)]
 pub struct Precise {
     pub rgba: [f64; 4],
+}
+/// A tint of every printing plate, including spot plates added on another sheet.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Registration {
+    pub registration: f64,
+}
+impl Registration {
+    pub(crate) fn preview(&self) -> [f64; 4] {
+        let gray = 1.0 - self.registration;
+        [gray, gray, gray, 1.0]
+    }
 }
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -125,6 +138,11 @@ fn point(p: Point) -> Result<(), Error> {
     Ok(())
 }
 pub fn validate(paint: &Paint) -> Result<(usize, usize), Error> {
+    if let Paint::Registration(r) = paint
+        && !(0.0..=1.0).contains(&r.registration)
+    {
+        return Err(invalid("Registration tint must be between zero and one"));
+    }
     if let Paint::Named(reference) = paint {
         reference.validate()?;
     }
@@ -322,7 +340,7 @@ impl<'a> Sampler<'a> {
     pub fn new(paint: &'a Paint, world: Matrix) -> Result<Self, Error> {
         validate(paint)?;
         let transform = match paint {
-            Paint::Solid(_) | Paint::Precise(_) => identity(),
+            Paint::Solid(_) | Paint::Precise(_) | Paint::Registration(_) => identity(),
             Paint::Named(_) => {
                 return Err(Error::new(
                     "SWATCH_CONTEXT_REQUIRED",
@@ -374,6 +392,7 @@ impl<'a> Sampler<'a> {
             Paint::Field(Field::Mesh { .. }) => self.mesh.as_ref().unwrap().sample(p),
             Paint::Solid(c) => c.map(|v| v as f64 / 255.0),
             Paint::Precise(c) => c.rgba,
+            Paint::Registration(r) => r.preview(),
             Paint::Named(_) => unreachable!("Unresolved named paint cannot construct a sampler"),
             Paint::Field(Field::Linear {
                 start,

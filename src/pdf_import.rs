@@ -400,11 +400,10 @@ fn read_page(
         page.get(b"Group".as_slice()),
     )?;
     let native = drawing.native_page()?;
-    let placement_profile = if options.as_placement {
-        drawing.placement_profile()?
-    } else {
-        None
-    };
+    let placement_blending = options
+        .as_placement
+        .then(|| drawing.placement_blending())
+        .transpose()?;
     let mut document = drawing.document;
     if native && let Some(canvas) = &mut document.vector_canvas {
         canvas.process_space = crate::vector_canvas::ProcessSpace::Cmyk;
@@ -414,9 +413,8 @@ fn read_page(
         .retain(|id, _| drawing.painted_swatches.contains(id));
     document.swatches = drawing.swatches;
     document.assets = drawing.images.assets;
-    let placement = options
-        .as_placement
-        .then(|| crate::page_placement::enclose(&mut document, size, placement_profile))
+    let placement = placement_blending
+        .map(|blending| crate::page_placement::enclose(&mut document, size, blending))
         .transpose()?;
     crate::model::validate_controlled(&document, control)?;
     if serde_json::to_vec(&document)
@@ -437,7 +435,7 @@ fn read_page(
         }
     }
     let mut losses = vec![
-        "Painted geometry is recovered as editable paths with new item IDs. Original shape types, names, stroke construction and authoring history cannot be inferred.",
+        "Painted geometry is recovered as editable paths with new item IDs. Original shape types, names and authoring history remain in the source file.",
         "Selected page artwork is placed in physical points. Page boxes are returned as source coordinates. Metadata and other pages stay in the source file.",
     ];
     if document.output_profile.is_some() || drawing.used_form_profile {
@@ -498,6 +496,27 @@ fn read_page(
         result["color_policy"] = json!("retained_ICC_RGB_form_blending_and_source_paints");
         result["page"]["pdf_options"] =
             json!({"color":if native {"native_inks"} else {"native_inks_ungrouped"}});
+    }
+    if drawing.used_registration {
+        result["page"]["registration_ink"] = json!("All");
+        if result["color_policy"] == "caller_declared_encoded_srgb" {
+            result["color_policy"] =
+                json!("retained_registration_ink_and_caller_declared_display_colors");
+        }
+        if !drawing.page_has_group {
+            result["page"]["pdf_options"] = json!({"color":"native_inks_ungrouped"});
+        } else if result["page"].get("pdf_options").is_none() {
+            result["page"]["pdf_options"] =
+                json!({"color":if native {"native_inks"} else {"native_inks_ungrouped"}});
+        }
+    }
+    if drawing.device_rgb_on_cmyk {
+        result["page"]["device_rgb_in_cmyk_group"] = json!(true);
+        if result["color_policy"] == "native_cmyk_and_spot_no_display_conversion" {
+            result["color_policy"] =
+                json!("retained_device_RGB_and_native_inks_in_CMYK_page_group");
+        }
+        result["page"]["pdf_options"] = json!({"color":"native_inks"});
     }
     if !drawing.images.sources.is_empty() {
         result["image_sources"] = json!(drawing.images.sources);

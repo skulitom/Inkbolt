@@ -6,10 +6,19 @@ use crate::{
 };
 use serde_json::{Value, json};
 
+#[derive(Default)]
+pub(crate) enum Blending {
+    #[default]
+    Inherit,
+    Ungrouped,
+    Device(crate::vector_canvas::ProcessSpace),
+    Profile(crate::profiles::Profile),
+}
+
 pub(crate) fn enclose(
     document: &mut Document,
     size: [f64; 2],
-    profile: Option<crate::profiles::Profile>,
+    blending: Blending,
 ) -> Result<Value, Error> {
     const ROOT: &str = "placed-page";
     if document.items.len() >= document.resource_profile.items() {
@@ -19,6 +28,7 @@ pub(crate) fn enclose(
         ));
     }
     let frame = Frame {
+        pdf_pass_through: matches!(blending, Blending::Ungrouped),
         width: document.width,
         height: document.height,
         logical_size: Some(size),
@@ -39,7 +49,11 @@ pub(crate) fn enclose(
             frame: Box::new(frame),
         },
     );
-    item.pdf_blending_profile = profile;
+    match blending {
+        Blending::Device(space) => item.pdf_device_blending_space = Some(space),
+        Blending::Profile(profile) => item.pdf_blending_profile = Some(profile),
+        _ => {}
+    }
     document.items.insert(0, item);
     Ok(json!({"item_id":ROOT,"size_pt":size}))
 }

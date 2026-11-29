@@ -312,6 +312,10 @@ impl Context<'_> {
         let mut values = vec![0.0; n];
         let mut addressed = vec![true; n];
         let opacity = match paint {
+            Paint::Registration(r) => {
+                values.fill(r.registration);
+                1.0
+            }
             Paint::Named(reference) => {
                 let p = swatches::native(&self.document.swatches, reference)?;
                 if !p.overprint.is_knockout() {

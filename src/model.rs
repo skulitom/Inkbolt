@@ -456,6 +456,8 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_blending_profile: Option<crate::profiles::Profile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_device_blending_space: Option<crate::vector_canvas::ProcessSpace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdr_grade: Option<crate::hdr::Grade>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pixel_warp: Option<Box<crate::pixel_warps::Spec>>,
@@ -498,6 +500,9 @@ pub struct Item {
 }
 
 impl Item {
+    pub(crate) fn has_pdf_blending_space(&self) -> bool {
+        self.pdf_blending_profile.is_some() || self.pdf_device_blending_space.is_some()
+    }
     pub(crate) fn new(id: String, content: Content) -> Self {
         Self {
             id,
@@ -518,6 +523,7 @@ impl Item {
             artwork_mask: None,
             metadata: None,
             pdf_blending_profile: None,
+            pdf_device_blending_space: None,
             hdr_grade: None,
             pixel_warp: None,
             effects: vec![],
@@ -745,7 +751,7 @@ pub fn validate_controlled(
         if !item.opacity.is_finite() || !(0.0..=1.0).contains(&item.opacity) {
             return Err(invalid("Opacity must be in 0..=1"));
         }
-        if let Some(profile) = &item.pdf_blending_profile {
+        if item.has_pdf_blending_space() {
             if document.kind != DocumentKind::Vector
                 || !matches!(
                     item.content,
@@ -754,14 +760,20 @@ pub fn validate_controlled(
                         knockout: false,
                         ..
                     }
-                ) && !matches!(&item.content, Content::Frame { frame } if frame.role == crate::boards::Role::Frame)
+                ) && !matches!(&item.content, Content::Frame { frame } if frame.role == crate::boards::Role::Frame && !frame.pdf_pass_through)
             {
                 return Err(invalid(
                     "A PDF blending profile requires an isolated vector group or placement frame",
                 )
                 .at_item(&item.id));
             }
-            crate::profiles::rgb_blending_endpoint(profile).map_err(|e| e.at_item(&item.id))?;
+            if let Some(profile) = &item.pdf_blending_profile {
+                if item.pdf_device_blending_space.is_some() {
+                    return Err(invalid("A PDF group can declare only one blending space")
+                        .at_item(&item.id));
+                }
+                crate::profiles::rgb_blending_endpoint(profile).map_err(|e| e.at_item(&item.id))?;
+            }
         }
         geometry::validate_matrix(item.transform)?;
         let world = worlds[i];

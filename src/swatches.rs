@@ -649,6 +649,13 @@ pub(crate) fn vector_export(d: &Document, format: crate::ExportFormat) -> Result
     let mut inks = BTreeSet::new();
     for (i, item) in d.items.iter().enumerate() {
         walk_bound(d, item, &mut |paint| {
+            if matches!(paint, Paint::Registration(_)) {
+                return Err(Error::new(
+                    "UNSUPPORTED",
+                    "Registration ink needs native-ink PDF delivery to address all printing plates",
+                )
+                .at_item(&item.id));
+            }
             if let Paint::Named(r) = paint {
                 if !r.overprint.is_knockout() {
                     return Err(Error::new(

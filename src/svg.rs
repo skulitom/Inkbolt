@@ -25,6 +25,7 @@ fn appearance(out: &mut String, attribute: &str, paint: &Paint, name: Option<&St
         )
         .unwrap(),
         Paint::Named(_) => unreachable!("Named colors are resolved before SVG serialization"),
+        Paint::Registration(_) => unreachable!("Vector export checks for registration ink"),
         Paint::Field(_) => write!(out, " {attribute}=\"url(#{})\"", name.unwrap()).unwrap(),
     }
 }

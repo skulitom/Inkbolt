@@ -1655,6 +1655,7 @@ fn apply_one(
             }
             let group = Item {
                 pdf_blending_profile: None,
+                pdf_device_blending_space: None,
                 hdr_grade: None,
                 pixel_warp: None,
                 metadata: None,
@@ -1700,7 +1701,7 @@ fn apply_one(
             };
             let children = scene::children(document, Some(id));
             if group.content.is_knockout()
-                || group.pdf_blending_profile.is_some()
+                || group.has_pdf_blending_space()
                 || group.parent.as_deref().is_some_and(|id| {
                     document.items[index(document, id).unwrap()]
                         .content

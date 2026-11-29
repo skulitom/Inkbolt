@@ -274,9 +274,11 @@ group. The `fill` operation can change `opacity` independently of a spot's
 `tint`. For a faded form, use the `properties` operation on the recovered
 group. Its opacity applies once to the combined artwork, including where
 children overlap. Isolated and nonisolated groups retain their mode and
-clipping. Native inks require normal blending. Mixed RGB and native artwork,
-knockout groups, conflicting plate definitions and unsupported
-tint curves receive an error.
+clipping. Native inks require normal blending. A DeviceCMYK page group can
+combine DeviceRGB fills with process and spot artwork. The import receipt
+reports `page.device_rgb_in_cmyk_group` and supplies the PDF export options.
+Unsupported color combinations, knockout groups, conflicting plate
+definitions and unsupported tint curves receive an error.
 [Independent plate checks](DEVELOPMENT_STATUS.md#reopening-print-colors-for-editing)
 
 Opaque process and spot paths carry their fill overprint settings through a
@@ -418,25 +420,13 @@ If the source paints in DeviceRGB without a default profile, the caller's
 linear page profile, MuPDF differed by up to three 8-bit levels after that
 assignment. Ghostscript and Poppler matched their respective source renderings.
 
-Of 35 distinct PDFs from earlier print-mark and knockout tests, **9 now reopen
-as editable frames and export on Windows and WSL Linux**, up from 1 on
-`c9a1635`. The nine exported PDFs and their snapshots were byte-identical
-across hosts on `c8c4114`. At 72, 144 and 288 dpi, all 327 comparisons
-matched the source exactly. MuPDF and Poppler accounted for 165 RGB and
-separation comparisons. Ghostscript compared 27 RGB renderings and 135
-individual process and spot plates.
-
-| Outcome on the archived PDFs | Files |
-| --- | ---: |
-| Reopened and exported | 9 |
-| First refusal at stroking color-space selection (`CS`) | 15 |
-| First refusal at a graphics-state soft mask | 9 |
-| First refusal at mixed artwork outside the native page contract | 2 |
-
-All 15 stroke refusals occur on registration marks that print on every plate.
-Removing just those marks from test copies let 13 pages reopen. On all nine
-of the marked controls with spot inks, replacing the marks with four process
-inks changed every spot plate at all three resolutions in MuPDF and Ghostscript.
+Of 35 distinct PDFs from earlier print-mark and knockout tests, **26 reopen
+as editable frames and export on Windows and WSL Linux**, up from 9 on
+`c8c4114` and 1 on `c9a1635`. Both hosts produced byte-identical PDFs and
+snapshots. At 72, 144 and 288 dpi, all 894 comparisons matched each reader's
+rendering of the source exactly. MuPDF and Poppler supplied 438 RGB and
+separation comparisons. Ghostscript supplied 456 RGB and individual plate
+comparisons. All nine remaining proofs stop at a graphics-state soft mask.
 
 Three separate transfer tests placed a linear RGB frame on sRGB and CMYK
 sheets, and an sRGB frame on a linear RGB sheet. Each test moved the frame,
@@ -450,6 +440,32 @@ objects on the sRGB sheet. Both agents delivered the correct profile, position
 and stacking order. Each saved an editable snapshot that reproduced its PDF
 byte for byte on WSL Linux. GPT-6 Luna took 27 engine calls and 92 seconds.
 GPT-6.1 Sol took 22 calls and 90 seconds. Each model ran this task once.
+
+### Editing registration marks
+
+Registration ink prints at the requested tint on every process and spot
+plate, including plates introduced by the destination sheet. A fill or
+stroke color of `{"registration":0.75}` applies 75% ink to each plate.
+`pdf.import` retains opaque solid registration strokes as editable line and
+cubic paths with their width, cap, join and miter limit. Move or stretch the
+frame to transform its pen and path together. The working-RGB preview uses
+a neutral gray. Use `document.prepress` to inspect individual plate values.
+
+For standalone export, pass the import receipt's `page.pdf_options`. For an
+ungrouped sheet with both spot and registration ink, this preserves the
+original plate values along antialiased stroke edges. For a
+placement, use the destination sheet's native-ink PDF options. The PDF
+receipt counts artwork paints using this colorant in `pdf.registration_paints`.
+SVG and display-only PDF export report an unsupported paint. Import also
+reports unsupported hairlines, dashed input, translucent or overprinting
+strokes, and registration on an untagged DeviceRGB page group.
+
+A transfer test placed a clipped registration frame on a sheet with two
+spot inks, then moved it and stretched its width to 125%. The original,
+moved and reopened deliveries matched independently drawn references at
+72, 144 and 288 dpi on all 180 RGB and plate comparisons in MuPDF,
+Poppler and Ghostscript. Removing an unnecessary transparency group at
+the frame edge was necessary to preserve plate coverage there.
 
 The verification manifest for `c8c4114` has SHA-256
 `8065928f5f2fb2b65bc2ed9ab717b66612e2edefeeda15a87d15d4970e1e8def`.

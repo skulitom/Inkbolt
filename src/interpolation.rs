@@ -405,6 +405,7 @@ fn group() -> Content {
 fn child(id: String, parent: String, s: Sample, rule: FillRule) -> Item {
     Item {
         pdf_blending_profile: None,
+        pdf_device_blending_space: None,
         hdr_grade: None,
         pixel_warp: None,
         metadata: None,

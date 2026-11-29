@@ -45,6 +45,22 @@ pub(super) fn separation(
     };
     let plate = std::str::from_utf8(name)
         .map_err(|_| unsupported("PDF plate name requires printable UTF-8"))?;
+    if plate == "All" {
+        if !pdf.resolve(base)?.named(b"DeviceCMYK")
+            || tint_ramp(
+                pdf,
+                function,
+                [0.; 4],
+                &mut drawing.remaining_bytes,
+                drawing.control,
+            )? != [1.; 4]
+        {
+            return Err(unsupported(
+                "Registration ink requires a linear tint of all four alternate CMYK components",
+            ));
+        }
+        return Ok(color::FillSpace::Registration);
+    }
     if !crate::swatches::valid_pdf_colorant(plate) {
         return Err(unsupported(
             "Expected a printable nonreserved PDF plate name",

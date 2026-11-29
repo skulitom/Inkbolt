@@ -7,6 +7,7 @@ pub(super) enum FillSpace {
     Gray,
     Rgb,
     Cmyk,
+    Registration,
     Spot(String),
     ProfiledSpot(String),
     Profile(Rc<icc::ProfileSpace>),
@@ -69,7 +70,7 @@ impl FillSpace {
 
     pub fn initial(&self) -> [f64; 4] {
         match self {
-            Self::Spot(_) | Self::ProfiledSpot(_) => [1., 0., 0., 0.],
+            Self::Spot(_) | Self::ProfiledSpot(_) | Self::Registration => [1., 0., 0., 0.],
             Self::Cmyk => [0., 0., 0., 1.],
             _ => [0.; 4],
         }
@@ -103,6 +104,14 @@ impl FillSpace {
             })
         };
         let [r, g, b] = match self {
+            Self::Registration => {
+                if alpha != 1. {
+                    return Err(unsupported("PDF registration fills require opaque ink"));
+                }
+                return Ok(Paint::Registration(crate::paint::Registration {
+                    registration: a,
+                }));
+            }
             Self::Profile(p) => {
                 return Ok(named(
                     profiles.swatch(p, values, policy, swatches)?,

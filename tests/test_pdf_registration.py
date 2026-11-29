@@ -1,0 +1,130 @@
+"""Editable all-plate paths, registration geometry and native separation samples."""
+
+import base64
+import unittest
+
+from native_vector_fixture import pdf
+from pdf_reader import Pdf
+import test_pdf_import as pages
+import test_vector_plates_cli as plates
+
+
+RAMP = b'<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 1 1 1] /N 1 >>'
+RESOURCES = (b'<< /ColorSpace << /Reg [/Separation /All /DeviceCMYK ' + RAMP + b'] >> '
+             b'/ExtGState << /Faint << /CA .25 >> /Over << /OP true /op false >> '
+             b'/BlackPoint << /UseBlackPtComp /OFF >> >> >>')
+CMYK_GROUP = b'/Group << /S /Transparency /CS /DeviceCMYK /I true >>'
+
+
+class RegistrationTests(unittest.TestCase):
+    setUp = pages.EditablePdfPage.setUp
+    read = pages.EditablePdfPage.read
+    invoke = pages.EditablePdfPage.invoke
+    edit = pages.EditablePdfPage.edit
+
+    def open(self, program, expected=0, fields=b'', **options):
+        table = pages.page_objects(program, resources=RESOURCES, fields=fields)
+        return self.read(pdf(table), expected, **options)
+
+    def test_edit_strokes_and_reopen_their_width_tint_and_geometry(self):
+        opened = self.open(b'/Reg CS .25 SCN 2 w 1 J 2 j 3 M 1 3 m 15 3 l S '
+                           b'q 1 SCN 3 w 2 0 0 1 5 4 cm 0 1 m 3 7 6 0 8 1 c s Q '
+                           b'0 10 m 15 10 l S', as_placement=True)
+        doc = opened['document']
+        self.assertEqual(opened['page']['registration_ink'], 'All')
+        self.assertEqual(opened['page']['pdf_options'], {'color': 'native_inks_ungrouped'})
+        self.assertTrue(doc['items'][0]['content']['frame']['pdf_pass_through'])
+        a, b, c = [i for i in doc['items'] if i['content']['type'] == 'vector']
+        stroke = a['content']['stroke']
+        self.assertEqual((stroke['color'], stroke['cap'], stroke['join'], stroke['miter_limit']),
+                         ({'registration': .25}, 'round', 'bevel', 3))
+        self.assertEqual(c['content']['stroke'], stroke)
+        self.assertEqual(b['content']['stroke']['width'], 3)
+        self.assertEqual(b['content']['geometry']['commands'][-1], {'verb': 'close'})
+        revised = self.edit(doc, [dict(op='vector', id=a['id'], geometry=a['content']['geometry'],
+                                       stroke=dict(stroke, width=4, color={'registration': .75}))])
+        delivery = self.invoke(dict(command='document.export', document=revised, format='pdf',
+                                    pdf_options=opened['page']['pdf_options']))
+        self.assertEqual(delivery['pdf']['registration_paints'], 3)
+        reader = Pdf(delivery)
+        self.assertNotIn('Group', reader.pages[0])
+        self.assertEqual(sum(isinstance(o, list) and o[:3] == ['Separation', 'All', 'DeviceCMYK']
+                             for o in reader.objects.values()), 1)
+        saved = self.read(base64.b64decode(delivery['data']))
+        vectors = [i['content'] for i in saved['document']['items'] if i['content']['type'] == 'vector']
+        self.assertEqual([(c['stroke']['width'], c['stroke']['color']['registration']) for c in vectors],
+                         [(4, .75), (3, 1), (2, .25)])
+        self.assertEqual([c['geometry'] for c in vectors],
+                         [i['content']['geometry'] for i in (a, b, c)])
+        for fmt in ('svg', 'pdf'):
+            error = self.invoke(dict(command='document.export', document=revised, format=fmt), 1)
+            self.assertEqual(error['code'], 'UNSUPPORTED')
+
+    def test_registration_on_existing_and_additional_spot_plates(self):
+        doc = self.open(b'/Reg cs .5 scn 4 2 5 5 re f /Reg CS .75 SC 2 w 1 10 m 12 10 l S',
+                        fields=CMYK_GROUP)['document']
+        doc['swatches'] = {'a': plates.spot('Blue'), 'b': plates.spot('Bronze')}
+        doc['items'][:0] = [plates.rect('base-a', plates.named('a'), (0, 0, 48, 40)),
+                            plates.rect('base-b', plates.named('b'), (0, 0, 48, 40))]
+        samples = [[6, 35], [6, 30], [1, 1]]
+        result = plates.VectorPlateTests.plates(self, doc, samples=samples)
+        self.assertEqual([p['id'] for p in result['plates']], ['cyan', 'magenta', 'yellow', 'black', 'a', 'b'])
+        self.assertEqual([s['ink_fractions'] for s in result['samples']],
+                         [[.5] * 6, [.75] * 6, [0, 0, 0, 0, 0, 1]])
+
+    def test_standalone_print_keeps_a_spot_sheet_without_a_page_group(self):
+        spot = b'/Lake [/Separation /Lake /DeviceCMYK ' + RAMP.replace(b'[1 1 1 1]', b'[1 .5 0 0]') + b'] '
+        resources = RESOURCES.replace(b'/Reg [', spot + b'/Reg [')
+        program = b'/Lake cs .75 scn 0 0 48 40 re f /Reg CS .5 SCN 1.5 w 2.5 2.5 m 44.5 34.5 l S'
+        opened = self.read(pdf(pages.page_objects(program, resources=resources)), as_placement=True)
+        self.assertEqual(opened['page']['pdf_options'], {'color': 'native_inks_ungrouped'})
+        delivery = self.invoke(dict(command='document.export', document=opened['document'], format='pdf',
+                                    pdf_options=opened['page']['pdf_options']))
+        self.assertNotIn('Group', Pdf(delivery).pages[0])
+
+    def test_rgb_operands_remain_rgb_on_a_cmyk_sheet(self):
+        opened = self.open(b'.25 .5 .75 rg 0 0 6 4 re f 0 1 0 .25 k 8 0 6 4 re f',
+                           fields=CMYK_GROUP, as_placement=True)
+        self.assertTrue(opened['page']['device_rgb_in_cmyk_group'])
+        self.assertEqual(opened['document']['items'][0]['pdf_device_blending_space'], 'cmyk')
+        delivery = self.invoke(dict(command='document.export', document=opened['document'], format='pdf',
+                                    pdf_options=opened['page']['pdf_options']))
+        reader = Pdf(delivery)
+        self.assertEqual(reader.pages[0]['Group']['CS'], 'DeviceCMYK')
+        self.assertFalse(any('Group' in obj for obj in reader.objects.values()
+                             if isinstance(obj, dict) and obj.get('Subtype') == 'Form'))
+        self.assertTrue(any(b'0.25 0.5 0.75 rg' in s for s in reader.streams.values()))
+
+    def test_isolated_rgb_form_keeps_its_space_on_an_ungrouped_marked_page(self):
+        resources = b'<< /XObject << /Art 5 0 R >> ' + RESOURCES[2:]
+        table = pages.page_objects(b'/Art Do /Reg CS 2 w 1 2 m 8 2 l S', resources=resources)
+        group = b'/Group << /S /Transparency /CS /DeviceRGB /I true >>'
+        table[5] = pages.stream(b'.7 .1 .2 rg 1 2 4 5 re f',
+                                b'/Subtype /Form /BBox [0 0 12 12] /Resources << >> ' + group)
+        opened = self.read(pdf(table), as_placement=True)
+        self.assertEqual([i['pdf_device_blending_space'] for i in opened['document']['items']
+                          if 'pdf_device_blending_space' in i], ['rgb'])
+        delivery = self.invoke(dict(command='document.export', document=opened['document'], format='pdf',
+                                    pdf_options=opened['page']['pdf_options']))
+        reader = Pdf(delivery)
+        self.assertNotIn('Group', reader.pages[0])
+        self.assertEqual([obj['Group']['CS'] for obj in reader.objects.values()
+                          if isinstance(obj, dict) and obj.get('Subtype') == 'Form' and 'Group' in obj],
+                         ['DeviceRGB'])
+
+    def test_ungrouped_registration_and_a_separate_blended_object_report_the_source(self):
+        resources = RESOURCES.replace(b'/Faint <<', b'/Mix << /BM /Multiply >> /Faint <<')
+        program = b'q /Mix gs .1 .2 .3 rg 1 2 4 5 re f Q /Reg CS 2 w 1 2 m 8 2 l S'
+        error = self.read(pdf(pages.page_objects(program, resources=resources)), 1)
+        self.assertEqual(error['code'], 'UNSUPPORTED')
+        self.assertEqual(error['details']['object'], 4)
+
+    def test_unrepresentable_strokes_fail_at_their_source(self):
+        for op in (b'0 w', b'/Faint gs', b'/Over gs', b'2 SCN', b'[] 0 d'):
+            with self.subTest(op=op):
+                error = self.open(b'/Reg CS '+op+b' 1 2 m 8 2 l S', 1)
+                self.assertEqual(error['details']['object'], 4)
+                self.assertIsInstance(error['details']['decoded_byte_offset'], int)
+        table = pages.page_objects(b'/Reg CS /BlackPoint gs 1 2 m 8 2 l S', resources=RESOURCES)
+        error = self.read(pdf(table).replace(b'%PDF-1.7', b'%PDF-2.0', 1), 1)
+        self.assertIn('registration strokes', error['message'])

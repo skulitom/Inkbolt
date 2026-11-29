@@ -325,7 +325,7 @@ impl drawing::Drawing<'_> {
             [1., 0., 0., -1., 0., line.baseline],
         );
         self.add(
-            state.parent.clone(),
+            state,
             Content::Text {
                 frame: Box::new(frame),
             },

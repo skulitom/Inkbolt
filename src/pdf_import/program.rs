@@ -252,6 +252,64 @@ impl Execution {
         }
         self.current = self.start;
     }
+    fn stroke(&mut self, drawing: &mut Drawing, loc: (Id, usize)) -> Result<(), Error> {
+        let state = &self.state.stroke;
+        let tint = state.registration.ok_or_else(|| {
+            unsupported("PDF stroke paint requires the supported all-plate registration space")
+        })?;
+        if state.width == 0.
+            || state.alpha != 1.
+            || state.overprint
+            || self.state.blend != crate::model::BlendMode::Normal
+            || !self.state.registration_stroke_policy_supported()
+        {
+            return Err(unsupported(
+                "PDF registration strokes require positive width, opaque normal ink, supported rendering policy and no overprint",
+            ));
+        }
+        if !self.path.is_empty() {
+            // Path vertices already include their construction matrices. Recover
+            // stroke-time user coordinates to retain the pen under affine edits.
+            let geometry = crate::strokes::mapped(
+                &Geometry::Path {
+                    commands: std::mem::take(&mut self.path),
+                },
+                crate::geometry::inverse(self.state.matrix)?,
+            )?;
+            let stroke = crate::model::Stroke {
+                color: crate::paint::Paint::Registration(crate::paint::Registration {
+                    registration: tint,
+                }),
+                width: state.width,
+                cap: state.cap,
+                join: state.join,
+                miter_limit: state.miter_limit,
+                scaling: Default::default(),
+                dash: None,
+                brush: None,
+                width_profile: vec![],
+                start_arrow: None,
+                end_arrow: None,
+                curve_tolerance: crate::strokes::default_tolerance(),
+            };
+            drawing.add(
+                &self.state,
+                Content::Vector {
+                    geometry,
+                    fill: None,
+                    stroke: Some(Box::new(stroke)),
+                    fill_rule: FillRule::Nonzero,
+                },
+                None,
+                (1., Default::default()),
+                self.state.matrix,
+                loc,
+            )?;
+        }
+        self.current = None;
+        self.start = None;
+        Ok(())
+    }
     fn step(
         &mut self,
         d: &mut Drawing,
@@ -378,6 +436,68 @@ impl Execution {
                 self.line_matrix = self.text_matrix;
                 self.painted_text = false;
             }
+            b"CS" => {
+                let space = color::FillSpace::select(
+                    d,
+                    resources,
+                    &name(operands)?,
+                    self.state.default_rgb.as_ref(),
+                )?;
+                if !matches!(space, color::FillSpace::Registration) {
+                    return Err(unsupported(
+                        "PDF stroking color space requires all-plate registration ink",
+                    ));
+                }
+                self.state.stroke.registration = Some(1.);
+            }
+            b"SC" | b"SCN" => {
+                let [tint] = args(operands)?;
+                if self.state.stroke.registration.is_none() || !(0.0..=1.0).contains(&tint) {
+                    return Err(unsupported(
+                        "Expected one registration stroke tint in the unit range",
+                    ));
+                }
+                self.state.stroke.registration = Some(tint);
+            }
+            b"w" => {
+                let [width] = args(operands)?;
+                if width < 0. {
+                    return Err(invalid("Negative PDF stroke width"));
+                }
+                self.state.stroke.width = width;
+            }
+            b"J" => {
+                use crate::model::Cap;
+                self.state.stroke.cap = match args(operands)? {
+                    [0.] => Cap::Butt,
+                    [1.] => Cap::Round,
+                    [2.] => Cap::Square,
+                    _ => return Err(invalid("Invalid PDF stroke cap")),
+                };
+            }
+            b"j" => {
+                use crate::model::Join;
+                self.state.stroke.join = match args(operands)? {
+                    [0.] => Join::Miter,
+                    [1.] => Join::Round,
+                    [2.] => Join::Bevel,
+                    _ => return Err(invalid("Invalid PDF stroke join")),
+                };
+            }
+            b"M" => {
+                let [limit] = args(operands)?;
+                if limit < 1. {
+                    return Err(invalid("PDF miter limit must be at least one"));
+                }
+                self.state.stroke.miter_limit = limit;
+            }
+            b"S" | b"s" => {
+                args::<0>(operands)?;
+                if op == b"s" && !self.path.is_empty() {
+                    self.close();
+                }
+                self.stroke(d, loc)?;
+            }
             b"m" => {
                 let [x, y] = args(operands)?;
                 self.move_to(self.point(x, y)?);
@@ -443,7 +563,7 @@ impl Execution {
                             matches!(self.state.space, color::FillSpace::Indexed(..));
                         let paint = self.state.fill_paint(&mut d.swatches, &mut d.profiles)?;
                         d.add(
-                            self.state.parent.clone(),
+                            &self.state,
                             Content::Vector {
                                 geometry: Geometry::Path {
                                     commands: if clip_rule.is_some() {

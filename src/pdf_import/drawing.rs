@@ -2,6 +2,7 @@ use super::*;
 use crate::geometry::{map, multiply};
 use crate::model::{BlendMode, Clip, Content, FillRule, Geometry, Item, Matrix, identity};
 use crate::swatches::{PdfBlackPoint, ProfilePolicy};
+use crate::vector_canvas::ProcessSpace;
 use std::rc::Rc;
 
 pub(super) struct Drawing<'a> {
@@ -17,6 +18,8 @@ pub(super) struct Drawing<'a> {
     pub swatches: print::Swatches,
     pub profiles: icc::Profiles,
     pub used_profiles: bool,
+    pub used_registration: bool,
+    pub device_rgb_on_cmyk: bool,
     blend_profile: Option<Rc<icc::ProfileSpace>>,
     pub used_form_profile: bool,
     first_ungrouped_incompatible: Option<(Id, usize)>,
@@ -24,8 +27,10 @@ pub(super) struct Drawing<'a> {
     device_rgb_group: bool,
     device_cmyk_group: bool,
     cmyk_page_group: bool,
-    page_has_group: bool,
+    pub page_has_group: bool,
+    page_device_space: Option<ProcessSpace>,
     first_incompatible_ink: Option<(Id, usize)>,
+    first_non_normal: Option<(Id, usize)>,
     pub used_indexed_fill: bool,
     pub used_device_color_in_path: bool,
     pub used_text_setup: bool,
@@ -36,6 +41,7 @@ pub(super) struct Drawing<'a> {
 struct Group {
     isolated: bool,
     profile: Option<Rc<icc::ProfileSpace>>,
+    device: Option<ProcessSpace>,
 }
 #[derive(Clone)]
 pub(super) struct State {
@@ -53,6 +59,7 @@ pub(super) struct State {
     black_point: PdfBlackPoint,
     pub blend: BlendMode,
     pub alpha: f64,
+    pub stroke: StrokeState,
     fill_overprint: bool,
     overprint_mode: crate::swatches::Overprint,
     in_isolated_or_faded_form: bool,
@@ -60,7 +67,35 @@ pub(super) struct State {
     depth: usize,
     clip_bounds: [f64; 4],
 }
+#[derive(Clone)]
+pub(super) struct StrokeState {
+    pub registration: Option<f64>,
+    pub width: f64,
+    pub cap: crate::model::Cap,
+    pub join: crate::model::Join,
+    pub miter_limit: f64,
+    pub alpha: f64,
+    pub overprint: bool,
+}
+impl Default for StrokeState {
+    fn default() -> Self {
+        Self {
+            registration: None,
+            width: 1.,
+            cap: Default::default(),
+            join: Default::default(),
+            miter_limit: 10.,
+            alpha: 1.,
+            overprint: false,
+        }
+    }
+}
 impl State {
+    pub fn registration_stroke_policy_supported(&self) -> bool {
+        self.intent == crate::profiles::Intent::RelativeColorimetric
+            && (self.black_point == PdfBlackPoint::Inherited
+                || self.calibrated_blend && self.black_point == PdfBlackPoint::Off)
+    }
     pub fn profile_policy(&self) -> ProfilePolicy {
         ProfilePolicy {
             intent: self.intent,
@@ -170,6 +205,7 @@ impl Drawing<'_> {
             _ => return Err(invalid("Invalid PDF group isolation")),
         };
         let mut explicit_profile = None;
+        let mut device = None;
         if let Some(cs) = d.get(b"CS".as_slice()) {
             let mut cs = self.pdf.resolve(cs)?;
             if let Value::Name(name) = cs
@@ -188,6 +224,7 @@ impl Drawing<'_> {
                 Some(self.rgb_profile(cs)?)
             } else if cs.named(b"DeviceCMYK") && self.blend_profile.is_none() {
                 self.device_cmyk_group = true;
+                device = Some(ProcessSpace::Cmyk);
                 None
             } else {
                 return Err(unsupported(
@@ -219,6 +256,7 @@ impl Drawing<'_> {
                     ));
                 }
                 self.device_rgb_group = true;
+                device = Some(ProcessSpace::Rgb);
             }
         }
         if matches!(d.get(b"K".as_slice()),Some(v) if !matches!(v,Value::Bool(false))) {
@@ -229,9 +267,27 @@ impl Drawing<'_> {
         Ok(Group {
             isolated,
             profile: explicit_profile,
+            device,
         })
     }
     pub fn native_page(&self) -> Result<bool, Error> {
+        if self.used_registration
+            && let Some((id, offset)) = self.first_non_normal
+        {
+            return Err(located(
+                unsupported(
+                    "Native registration ink requires normal blending throughout the PDF page",
+                ),
+                self.page_index,
+                id,
+                Some(offset),
+            ));
+        }
+        if self.used_registration && self.page_device_space == Some(ProcessSpace::Rgb) {
+            return Err(unsupported(
+                "Registration artwork on an untagged DeviceRGB page group requires explicit RGB native-ink page delivery",
+            ));
+        }
         if self.blend_profile.is_some() {
             return Ok(false);
         }
@@ -273,11 +329,17 @@ impl Drawing<'_> {
         }
         Ok(native)
     }
-    pub fn placement_profile(&mut self) -> Result<Option<crate::profiles::Profile>, Error> {
-        self.blend_profile
-            .as_ref()
-            .map(|p| self.profiles.retain(p))
-            .transpose()
+    pub fn placement_blending(&mut self) -> Result<crate::page_placement::Blending, Error> {
+        use crate::page_placement::Blending;
+        Ok(if let Some(p) = &self.blend_profile {
+            Blending::Profile(self.profiles.retain(p)?)
+        } else if let Some(space) = self.page_device_space {
+            Blending::Device(space)
+        } else if self.page_has_group {
+            Blending::Inherit
+        } else {
+            Blending::Ungrouped
+        })
     }
 }
 
@@ -329,6 +391,8 @@ impl<'a> Drawing<'a> {
             images: Default::default(),
             swatches: Default::default(),
             used_profiles: false,
+            used_registration: false,
+            device_rgb_on_cmyk: false,
             blend_profile: None,
             used_form_profile: false,
             first_ungrouped_incompatible: None,
@@ -337,7 +401,9 @@ impl<'a> Drawing<'a> {
             device_cmyk_group: false,
             cmyk_page_group: false,
             page_has_group: false,
+            page_device_space: None,
             first_incompatible_ink: None,
+            first_non_normal: None,
             used_indexed_fill: false,
             used_device_color_in_path: false,
             used_text_setup: false,
@@ -348,7 +414,7 @@ impl<'a> Drawing<'a> {
     }
     pub fn add(
         &mut self,
-        parent: Option<String>,
+        state: &State,
         content: Content,
         clip: Option<Clip>,
         (opacity, blend): (f64, BlendMode),
@@ -386,7 +452,23 @@ impl<'a> Drawing<'a> {
                 ));
             }
         }
-        let native_compatible = if let Some(crate::paint::Paint::Named(reference)) = fill {
+        let registration = matches!(fill, Some(crate::paint::Paint::Registration(_)))
+            || matches!(&content, Content::Vector { stroke: Some(s), .. } if matches!(s.color, crate::paint::Paint::Registration(_)));
+        self.used_registration |= registration;
+        if blend != BlendMode::Normal {
+            self.first_non_normal.get_or_insert(loc);
+        }
+        let native_rgb = self.cmyk_page_group
+            && self.blend_profile.is_none()
+            && matches!(state.space, color::FillSpace::Rgb)
+            && matches!(
+                fill,
+                Some(crate::paint::Paint::Solid(_) | crate::paint::Paint::Precise(_))
+            );
+        self.device_rgb_on_cmyk |= native_rgb;
+        let native_compatible = if registration || native_rgb {
+            true
+        } else if let Some(crate::paint::Paint::Named(reference)) = fill {
             self.painted_swatches.insert(reference.swatch.clone());
             self.used_profiles |= matches!(
                 self.swatches[&reference.swatch].definition,
@@ -400,21 +482,22 @@ impl<'a> Drawing<'a> {
         } else {
             matches!(&content, Content::Group { .. }) && (opacity == 1. || self.cmyk_page_group)
         };
-        let opaque_fill = match fill {
-            Some(crate::paint::Paint::Named(r)) => {
-                r.opacity == 1.
-                    && (r.overprint.is_knockout()
-                        || matches!(
-                            self.swatches[&r.swatch].definition,
-                            crate::swatches::Definition::Spot {
-                                alternate: crate::swatches::Process::Device { .. }
-                            }
-                        ))
-            }
-            Some(crate::paint::Paint::Solid(rgba)) => rgba[3] == 255,
-            Some(crate::paint::Paint::Precise(color)) => color.rgba[3] == 1.,
-            _ => matches!(&content, Content::Group { .. }),
-        };
+        let opaque_fill = registration
+            || match fill {
+                Some(crate::paint::Paint::Named(r)) => {
+                    r.opacity == 1.
+                        && (r.overprint.is_knockout()
+                            || matches!(
+                                self.swatches[&r.swatch].definition,
+                                crate::swatches::Definition::Spot {
+                                    alternate: crate::swatches::Process::Device { .. }
+                                }
+                            ))
+                }
+                Some(crate::paint::Paint::Solid(rgba)) => rgba[3] == 255,
+                Some(crate::paint::Paint::Precise(color)) => color.rgba[3] == 1.,
+                _ => matches!(&content, Content::Group { .. }),
+            };
         if self.blend_profile.is_none()
             && (!opaque_fill || opacity != 1. || blend != BlendMode::Normal)
         {
@@ -427,7 +510,7 @@ impl<'a> Drawing<'a> {
             opacity,
             blend,
             transform,
-            parent,
+            parent: state.parent.clone(),
             clip,
             ..Item::new(id.clone(), content)
         });
@@ -461,7 +544,7 @@ impl<'a> Drawing<'a> {
             return Err(limit("PDF clipping and form hierarchy depth exceeded"));
         }
         let id = self.add(
-            state.parent.clone(),
+            state,
             Content::Group {
                 isolated,
                 role: Default::default(),
@@ -502,7 +585,7 @@ impl<'a> Drawing<'a> {
     ) -> Result<(), Error> {
         let default_rgb = self.default_rgb(resources)?;
         if let Some(v) = group {
-            self.group(v, resources, default_rgb.as_ref(), true)?;
+            self.page_device_space = self.group(v, resources, default_rgb.as_ref(), true)?.device;
             self.page_has_group = true;
             self.cmyk_page_group = self.device_cmyk_group;
         }
@@ -537,6 +620,7 @@ impl<'a> Drawing<'a> {
             char_spacing: 0.,
             matrix,
             alpha: 1.,
+            stroke: StrokeState::default(),
             fill_overprint: false,
             overprint_mode: crate::swatches::Overprint::Preserve,
             in_isolated_or_faded_form: false,
@@ -597,7 +681,7 @@ impl<'a> Drawing<'a> {
             let [w, h] = dimensions.map(f64::from);
             let transform = multiply(state.matrix, [1. / w, 0., 0., -1. / h, 0., 1.]);
             self.add(
-                state.parent.clone(),
+                state,
                 content,
                 None,
                 (state.alpha, state.blend),
@@ -670,6 +754,7 @@ impl<'a> Drawing<'a> {
                 is_group == Some(true) || next.alpha != 1. || next.blend != BlendMode::Normal;
             let composite = (next.alpha, next.blend);
             next.alpha = 1.;
+            next.stroke.alpha = 1.;
             next.blend = Default::default();
             composite
         } else {
@@ -690,9 +775,12 @@ impl<'a> Drawing<'a> {
             composite,
             loc,
         )?;
-        if let Some(profile) = group.and_then(|g| g.profile) {
+        if let Some(group) = group.filter(|g| g.isolated) {
             let item = self.document.items.last_mut().expect("isolated PDF group");
-            item.pdf_blending_profile = Some(self.profiles.retain(&profile)?);
+            item.pdf_device_blending_space = group.device;
+            if let Some(profile) = group.profile {
+                item.pdf_blending_profile = Some(self.profiles.retain(&profile)?);
+            }
         }
         let mut program = program::Program::default();
         program.append(id, self.decode(id)?);
@@ -784,6 +872,8 @@ pub(super) fn graphics_state(
                 }
                 if key == b"ca" {
                     state.alpha = n;
+                } else {
+                    state.stroke.alpha = n;
                 }
             }
             b"BM" if v.named(b"Compatible") => state.blend = Default::default(),
@@ -809,6 +899,9 @@ pub(super) fn graphics_state(
                 };
                 if key == b"op" || !d.contains_key(b"op".as_slice()) {
                     state.fill_overprint = *enabled;
+                }
+                if key == b"OP" {
+                    state.stroke.overprint = *enabled;
                 }
             }
             b"OPM" => {

@@ -51,6 +51,12 @@ destination sheet with its native-ink PDF options to retain the translucent
 overlap inside the frame. A working-sRGB raster preview can differ there.
 [Profiled frame transfer and reader comparisons](PDF.md#reopening-earlier-print-proofs)
 
+A registration frame retains its stroke centerlines and tints on every
+destination plate. Export the destination PDF with native inks. A source
+page without a blending group paints through its clip onto the sheet. An
+isolated form with an explicit DeviceRGB or DeviceCMYK blending space
+retains that space. [Editing registration marks](PDF.md#editing-registration-marks)
+
 To preserve the physical size at a different destination resolution, use
 `destination_ppi / 72` for both diagonal scale factors. A later move needs
 only the copied root ID and its new transform. The saved revision contains
