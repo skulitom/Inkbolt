@@ -147,9 +147,21 @@ Both hosts emitted identical PDFs. All twelve additional plate comparisons
 matched the original sheet or its independently authored edit at 144 dpi.
 Fresh verification at `e170a98` passed all 297 stages on each host.
 Windows executed 3,075 Python tests and recorded 47 explicit skips.
-Linux executed 3,027 and recorded 95 skips. Mixed-space pages and
-encapsulated page placement remain open.
+Linux executed 3,027 and recorded 95 skips. See [page placement](PAGE_PLACEMENT.md)
+for later coverage of movable, clipped pages.
 [Print fill editing contract](PDF.md#editing-process-and-spot-fills)
+
+Source builds after v0.86.0 reopened process and spot fills at 0%, 12.5%,
+37.5%, 75% and 100% opacity over overlapping process colors. Editing each
+fill to 37.5% preserved its ink components or spot tint. Windows and Linux
+produced identical snapshots and PDFs for all 20 original and edited exports.
+
+At 144 dpi, MuPDF 1.29 matched every sample on 180 plate comparisons against
+directly drawn references. Half used page-local ink definitions and half
+inherited them from the page tree. Ghostscript 9.55 matched all 90 comparisons
+with page-local definitions. Its separation device rendered the inherited spot
+into process ink on the source files, even with the spot enabled explicitly.
+For plate comparisons in that reader, declare the spot in the page's resources.
 
 ## Reopening searchable labels for editing
 

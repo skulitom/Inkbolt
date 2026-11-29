@@ -155,6 +155,36 @@ class EditablePdfPage(unittest.TestCase):
         self.assertNotIn('swatches', display['document'])
         self.assertEqual(display['color_policy'], 'caller_declared_encoded_srgb')
 
+    def test_process_and_spot_fill_alpha_follow_the_page_blending_space(self):
+        state = b'<< /G << /Type /ExtGState /ca .375 /CA .875 >> >>'
+        res = b'<< /ExtGState '+state+b' /ColorSpace << /Ink [/Separation /Marine /DeviceCMYK 5 0 R] >> >>'
+        program = (b'0 1 0 0 k 1 1 20 12 re f q /G gs /Ink cs .625 scn 2 2 8 9 re f '
+                   b'1 0 0 0 k 4 4 9 8 re f Q 18 2 2 2 re f')
+        group = b'/Group << /S /Transparency /CS /DeviceCMYK /I true >>'
+        ramp = b'<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 .25 0 0] /N 1 >>'
+        objects = page_objects(program, fields=group, resources=res)
+        objects[5] = ramp
+        opened = self.read(pdf(objects))['document']
+        def fills(document):
+            return [i['content']['fill'] for i in document['items'] if i['content']['type']=='vector']
+        paints = fills(opened)
+        self.assertEqual([p['opacity'] for p in paints], [1,.375,.375,1])
+        self.assertEqual(paints[1]['tint'],.625)
+        target = next(i for i in opened['items'] if i['content'].get('fill') == paints[1])
+        revised = self.edit(opened,[dict(op='fill',id=target['id'],paint=dict(paints[1],opacity=.75))])
+        output = self.invoke(dict(command='document.export',document=revised,format='pdf',
+                                  pdf_options=dict(color='native_inks')))
+        self.assertEqual(output['swatches']['pages'][0]['spots'][0]['pdf_name'],'Marine')
+        reopened = self.read(base64.b64decode(output['data']))['document']
+        self.assertEqual(fills(reopened),fills(revised))
+        # A form's declaration does not establish the outer page blending space.
+        objects = page_objects(b'/Artwork Do',resources=b'<< /XObject << /Artwork 6 0 R >> >>')
+        objects[5] = ramp
+        objects[6] = stream(program,b'/Subtype /Form /BBox [0 0 48 40] '+group+b' /Resources '+res)
+        missing = self.read(pdf(objects),1)
+        self.assertEqual(missing['code'],'UNSUPPORTED')
+        self.assertEqual(missing['details']['object'],6)
+
     def test_unpainted_text_and_wrapped_content_preserve_editable_form_and_stream_location(self):
         resources = b'<< /Font << /Heading 7 0 R >> /XObject << /Box 6 0 R >> >>'
         objects = page_objects(b'', fields=b'/Trans 8 0 R', resources=resources)

@@ -393,7 +393,7 @@ fn read_page(
         control,
     );
     if let Some(v) = page.get(b"Group".as_slice()) {
-        drawing.group(v)?;
+        drawing.page_group(v)?;
     }
     drawing.page(page.get(b"Contents".as_slice()), resources, matrix)?;
     let native = drawing.native_page()?;

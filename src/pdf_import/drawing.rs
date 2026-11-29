@@ -16,7 +16,8 @@ pub(super) struct Drawing<'a> {
     pub painted_swatches: BTreeSet<String>,
     device_rgb_group: bool,
     device_cmyk_group: bool,
-    first_display_or_transparent: Option<(Id, usize)>,
+    cmyk_page_group: bool,
+    first_incompatible_ink: Option<(Id, usize)>,
     pub used_indexed_fill: bool,
     pub used_device_color_in_path: bool,
     pub used_text_setup: bool,
@@ -39,6 +40,11 @@ pub(super) struct State {
     clip_bounds: [f64; 4],
 }
 impl Drawing<'_> {
+    pub fn page_group(&mut self, value: &Value) -> Result<(), Error> {
+        self.group(value)?;
+        self.cmyk_page_group = self.device_cmyk_group;
+        Ok(())
+    }
     pub fn group(&mut self, value: &Value) -> Result<bool, Error> {
         let d = self.pdf.resolve(value)?.dict()?;
         allowed(d, &[b"Type", b"S", b"CS", b"I", b"K"])?;
@@ -76,10 +82,10 @@ impl Drawing<'_> {
     pub fn native_page(&self) -> Result<bool, Error> {
         let native = self.device_cmyk_group || !self.painted_swatches.is_empty();
         if native {
-            if let Some((id, offset)) = self.first_display_or_transparent {
+            if let Some((id, offset)) = self.first_incompatible_ink {
                 return Err(located(
                     unsupported(
-                        "Native PDF fills require opaque normal process or spot artwork throughout the page",
+                        "Native PDF pages require normal process or spot fills and unit group opacity. Translucent fills require an explicit DeviceCMYK page group",
                     ),
                     self.page_index,
                     id,
@@ -144,7 +150,8 @@ impl<'a> Drawing<'a> {
             painted_swatches: Default::default(),
             device_rgb_group: false,
             device_cmyk_group: false,
-            first_display_or_transparent: None,
+            cmyk_page_group: false,
+            first_incompatible_ink: None,
             used_indexed_fill: false,
             used_device_color_in_path: false,
             used_text_setup: false,
@@ -173,12 +180,12 @@ impl<'a> Drawing<'a> {
                 ..
             } => {
                 self.painted_swatches.insert(reference.swatch.clone());
-                reference.opacity == 1.
+                reference.opacity == 1. || self.cmyk_page_group
             }
             _ => false,
         };
         if !native_compatible || opacity != 1. || blend != BlendMode::Normal {
-            self.first_display_or_transparent.get_or_insert(loc);
+            self.first_incompatible_ink.get_or_insert(loc);
         }
         self.document.items.push(Item {
             opacity,
