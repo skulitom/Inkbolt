@@ -123,14 +123,7 @@ fn uniform_survival_mask(
     opacity: f64,
 ) -> Result<usize, Error> {
     // With uniform owner opacity p, a single-input transfer computes (1-f)/(1-p*f).
-    let program = format!(
-        "{{ dup 1 ge {{ pop 0 }} {{ dup 1 exch sub exch {} mul 1 exch sub div }} ifelse }}",
-        number(opacity)?
-    );
-    let transfer = writer.stream(
-        "/FunctionType 4 /Domain [0 1] /Range [0 1]",
-        program.as_bytes(),
-    )?;
+    let transfer = opacity::survival_transfer(writer, opacity, 1.)?;
     writer.mask_state(
         format!(
             "<< /Type /ExtGState /SMask << /S /Alpha /G {footprint} 0 R /TR {transfer} 0 R >> >>"

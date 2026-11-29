@@ -34,6 +34,22 @@ remain editable. A path may have originated as a rectangle, an expanded stroke
 or lettering. Its PDF geometry cannot identify the original editing operation.
 The receipt records this loss and the source file remains available.
 
+Source builds can import a graphics-state soft mask as editable vector artwork.
+The paths live in a top-level, nonprinting `mask_source`. Its references move
+with the painted object or placed page. The importer applies the form matrix
+at the `gs` operator and respects save, restore and `/SMask /None`. An ordinary
+form inherits the mask for each painted path. A transparency group receives
+one mask on its combined artwork.
+
+Alpha masks retain the path geometry and opacity. Luminosity masks support
+DeviceGray fills on a black backdrop. Both support clipping and nested vector
+forms. PDF delivery retains the mask form's bounds and its coverage transfer.
+Admitted transfers include identity, a proportional ramp and the one-input
+uniform-opacity backdrop survival curve used in print output. The snapshot
+exposes its parameters in `artwork_mask.pdf_form`. A nonlinear curve requires
+PDF or raster delivery. Nested soft masks, image or text mask sources and
+other calculator functions return a located refusal.
+
 Some PDF writers choose a fill color after starting the path. Source builds
 accept this ordering for device gray, RGB and CMYK fills (`g`, `rg` and `k`)
 and report it in `page.device_fill_color_in_path`. The color in effect at
@@ -159,7 +175,7 @@ images with alpha.
 
 Unsupported text operators, inline images, stencil masks, interpolated
 images, preblended soft masks, shadings, CMYK images, remapped gray or CMYK,
-images with a nonworking RGB default, graphics-state masks, knockout,
+images with a nonworking RGB default, unsupported soft-mask sources, knockout,
 annotations and unsupported blend modes return an error.
 Content errors identify the selected page and object, with a byte offset for
 drawing operators. Import applies the classic container reader's object and
@@ -426,7 +442,7 @@ as editable frames and export on Windows and WSL Linux**, up from 9 on
 snapshots. At 72, 144 and 288 dpi, all 894 comparisons matched each reader's
 rendering of the source exactly. MuPDF and Poppler supplied 438 RGB and
 separation comparisons. Ghostscript supplied 456 RGB and individual plate
-comparisons. All nine remaining proofs stop at a graphics-state soft mask.
+comparisons. On this build, all nine remaining proofs stopped at a graphics-state soft mask.
 
 Three separate transfer tests placed a linear RGB frame on sRGB and CMYK
 sheets, and an sRGB frame on a linear RGB sheet. Each test moved the frame,
@@ -443,6 +459,24 @@ GPT-6.1 Sol took 22 calls and 90 seconds. Each model ran this task once.
 
 The verification manifest for `c8c4114` has SHA-256
 `8065928f5f2fb2b65bc2ed9ab717b66612e2edefeeda15a87d15d4970e1e8def`.
+
+### Editable vector soft masks on print pages
+
+Windows and Linux both reopened and exported 29 of the 35 archived synthetic
+print proofs. The three additional pages use vector alpha masks to determine
+how much of an earlier printing ink survives a partially opaque shape. The
+paths, mask references and curve parameters stay editable after placement.
+MuPDF and Poppler matched all 510 RGB and separation comparisons. Ghostscript
+matched all 519 RGB and plate comparisons at 72, 144 and 288 dpi.
+The six remaining proofs return a located refusal. Four first require a white
+luminosity backdrop and two select an unsupported color space in a mask source.
+
+Six smaller display-PDF controls distinguish ordinary forms from transparency
+groups. With two overlapping paths under a proportional mask, MuPDF rendered
+the overlap differently when the original file left one mask active across
+both paints. Poppler agreed on the masked overlap. Its rasterization of two
+unmasked rectangle edges differed by up to 32 channel levels at 72 dpi.
+The exact print-proof comparisons above apply to those 29 files.
 
 ### Editing registration marks
 

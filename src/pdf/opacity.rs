@@ -17,6 +17,7 @@ pub(super) struct States {
 pub(super) struct Field {
     entries: String,
     form: usize,
+    transfer: Option<crate::artwork_masks::PdfForm>,
 }
 
 pub(super) fn gray_form(writer: &mut Writer, stream: &Stream) -> Result<usize, Error> {
@@ -34,13 +35,44 @@ pub(super) fn field(
     mode: crate::artwork_masks::Mode,
     outside: f64,
 ) -> Result<Field, Error> {
-    let form = gray_form(writer, &stream)?;
+    artwork_field(writer, stream, mode, outside, None, None)
+}
+
+pub(super) fn artwork_field(
+    writer: &mut Writer,
+    mut stream: Stream,
+    mode: crate::artwork_masks::Mode,
+    outside: f64,
+    region: Option<([f64; 4], Matrix)>,
+    transfer: Option<crate::artwork_masks::PdfForm>,
+) -> Result<Field, Error> {
+    let form = if let Some(([x, y, w, h], transform)) = region {
+        // Stream geometry is already in world coordinates. Retain the original
+        // form bounds and place them through the PDF form's own matrix.
+        let dictionary = format!(
+            "/Type /XObject /Subtype /Form /BBox [{}] /Matrix [{}] /Group << /S /Transparency /CS /DeviceGray /I true >> /Resources {}",
+            numbers(&[x, y, x + w, y + h])?,
+            numbers(&transform)?,
+            stream.dictionary(None)
+        );
+        stream.content.insert_str(
+            0,
+            &format!("{} cm\n", numbers(&geometry::inverse(transform)?)?),
+        );
+        writer.form(&dictionary, &stream)?
+    } else {
+        gray_form(writer, &stream)?
+    };
     use crate::artwork_masks::Mode;
     let entries = match mode {
         Mode::Alpha => format!("/S /Alpha /G {form} 0 R"),
         Mode::Luminance => format!("/S /Luminosity /G {form} 0 R /BC [{}]", number(outside)?),
     };
-    Ok(Field { entries, form })
+    Ok(Field {
+        entries,
+        form,
+        transfer,
+    })
 }
 
 impl Field {
@@ -48,12 +80,16 @@ impl Field {
     // group invocation can apply opacity twice in readers, and wrapping a
     // pass-through group can change the backdrop seen by its children.
     pub(super) fn state(&self, writer: &mut Writer, owner_opacity: f64) -> Result<usize, Error> {
-        let transfer = if owner_opacity == 1.0 {
+        let weight = owner_opacity * self.transfer.map_or(1., |f| f.scale);
+        let transfer = if let Some(opacity) = self.transfer.and_then(|f| f.survival_opacity) {
+            let id = survival_transfer(writer, opacity, weight)?;
+            format!(" /TR {id} 0 R")
+        } else if weight == 1.0 {
             String::new()
         } else {
             format!(
                 " /TR << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [{}] /N 1 >>",
-                number(owner_opacity)?
+                number(weight)?
             )
         };
         writer.mask_state(
@@ -79,6 +115,26 @@ impl Field {
         };
         Ok(States { paint, shape })
     }
+}
+
+pub(super) fn survival_transfer(
+    writer: &mut Writer,
+    opacity: f64,
+    weight: f64,
+) -> Result<usize, Error> {
+    let scale = if weight == 1. {
+        String::new()
+    } else {
+        format!(" {} mul", number(weight)?)
+    };
+    let program = format!(
+        "{{ dup 1 ge {{ pop 0 }} {{ dup 1 exch sub exch {} mul 1 exch sub div }} ifelse{scale} }}",
+        number(opacity)?
+    );
+    writer.stream(
+        "/FunctionType 4 /Domain [0 1] /Range [0 1]",
+        program.as_bytes(),
+    )
 }
 
 /// Returns no state when the entire field equals its constant exterior.

@@ -5,6 +5,8 @@ use crate::swatches::{PdfBlackPoint, ProfilePolicy};
 use crate::vector_canvas::ProcessSpace;
 use std::rc::Rc;
 
+mod soft_mask;
+
 pub(super) struct Drawing<'a> {
     pub pdf: &'a Container<'a>,
     pub page_index: usize,
@@ -63,6 +65,9 @@ pub(super) struct State {
     fill_overprint: bool,
     overprint_mode: crate::swatches::Overprint,
     in_isolated_or_faded_form: bool,
+    pub mask_source: Option<crate::artwork_masks::Mode>,
+    pub mask_fill_declared: bool,
+    soft_mask: Option<crate::artwork_masks::Mask>,
     pub parent: Option<String>,
     depth: usize,
     clip_bounds: [f64; 4],
@@ -115,6 +120,29 @@ impl State {
         swatches: &mut print::Swatches,
         profiles: &mut icc::Profiles,
     ) -> Result<crate::paint::Paint, Error> {
+        if let Some(mode) = self.mask_source {
+            if self.fill_overprint || self.blend != BlendMode::Normal {
+                return Err(unsupported(
+                    "PDF mask artwork requires normal fills without overprint",
+                ));
+            }
+            let gray = match mode {
+                crate::artwork_masks::Mode::Alpha => 1.,
+                crate::artwork_masks::Mode::Luminance
+                    if self.mask_fill_declared && matches!(self.space, color::FillSpace::Gray) =>
+                {
+                    self.values[0]
+                }
+                _ => {
+                    return Err(unsupported(
+                        "PDF luminosity mask artwork requires an unambiguous DeviceGray fill",
+                    ));
+                }
+            };
+            return Ok(crate::paint::Paint::Precise(crate::paint::Precise {
+                rgba: [gray, gray, gray, self.alpha],
+            }));
+        }
         if !matches!(
             self.space,
             color::FillSpace::Profile(_)
@@ -425,7 +453,46 @@ impl<'a> Drawing<'a> {
             return Err(limit("PDF editable item limit exceeded"));
         }
         let id = format!("pdf-{}", self.document.items.len() + 1);
-        let fill = match &content {
+        if state.mask_source.is_none() {
+            self.record_paint(state, &content, opacity, blend, loc)?;
+        }
+        let artwork_mask = if matches!(content, Content::Group { .. } | Content::MaskSource {}) {
+            None
+        } else if let Some(mask) = &state.soft_mask {
+            if !matches!(content, Content::Vector { .. }) {
+                return Err(unsupported(
+                    "PDF graphics-state masks currently require vector paint or a transparency group",
+                ));
+            }
+            let mut mask = mask.clone();
+            mask.transform = crate::geometry::relative_transform(transform, &[mask.transform])?;
+            Some(Box::new(mask))
+        } else {
+            None
+        };
+        self.document.items.push(Item {
+            opacity,
+            blend,
+            transform,
+            parent: state.parent.clone(),
+            artwork_mask,
+            clip,
+            ..Item::new(id.clone(), content)
+        });
+        self.mapping.push(
+            json!({"item_id":id,"object":loc.0.0,"generation":loc.0.1,"decoded_byte_offset":loc.1}),
+        );
+        Ok(id)
+    }
+    fn record_paint(
+        &mut self,
+        state: &State,
+        content: &Content,
+        opacity: f64,
+        blend: BlendMode,
+        loc: (Id, usize),
+    ) -> Result<(), Error> {
+        let fill = match content {
             Content::Vector { fill, .. } => fill.as_ref(),
             // Each shown string has one fill. Its word-spacing ranges share it.
             Content::Text { frame } => Some(&frame.style.fill),
@@ -453,7 +520,7 @@ impl<'a> Drawing<'a> {
             }
         }
         let registration = matches!(fill, Some(crate::paint::Paint::Registration(_)))
-            || matches!(&content, Content::Vector { stroke: Some(s), .. } if matches!(s.color, crate::paint::Paint::Registration(_)));
+            || matches!(content, Content::Vector { stroke: Some(s), .. } if matches!(s.color, crate::paint::Paint::Registration(_)));
         self.used_registration |= registration;
         if blend != BlendMode::Normal {
             self.first_non_normal.get_or_insert(loc);
@@ -480,7 +547,7 @@ impl<'a> Drawing<'a> {
             );
             opacity == 1. && (reference.opacity == 1. || self.cmyk_page_group)
         } else {
-            matches!(&content, Content::Group { .. }) && (opacity == 1. || self.cmyk_page_group)
+            matches!(content, Content::Group { .. }) && (opacity == 1. || self.cmyk_page_group)
         };
         let opaque_fill = registration
             || match fill {
@@ -496,7 +563,7 @@ impl<'a> Drawing<'a> {
                 }
                 Some(crate::paint::Paint::Solid(rgba)) => rgba[3] == 255,
                 Some(crate::paint::Paint::Precise(color)) => color.rgba[3] == 1.,
-                _ => matches!(&content, Content::Group { .. }),
+                _ => matches!(content, Content::Group { .. }),
             };
         if self.blend_profile.is_none()
             && (!opaque_fill || opacity != 1. || blend != BlendMode::Normal)
@@ -506,24 +573,14 @@ impl<'a> Drawing<'a> {
         if self.blend_profile.is_none() && (!native_compatible || blend != BlendMode::Normal) {
             self.first_incompatible_ink.get_or_insert(loc);
         }
-        self.document.items.push(Item {
-            opacity,
-            blend,
-            transform,
-            parent: state.parent.clone(),
-            clip,
-            ..Item::new(id.clone(), content)
-        });
-        self.mapping.push(
-            json!({"item_id":id,"object":loc.0.0,"generation":loc.0.1,"decoded_byte_offset":loc.1}),
-        );
-        Ok(id)
+        Ok(())
     }
     pub fn enter_group(
         &mut self,
         state: &mut State,
         clip: Option<(Geometry, FillRule)>,
         isolated: bool,
+        mask: Option<crate::artwork_masks::Mask>,
         composite: (f64, BlendMode),
         loc: (Id, usize),
     ) -> Result<(), Error> {
@@ -537,7 +594,7 @@ impl<'a> Drawing<'a> {
             state.clip_bounds = [left.max(l), bottom.max(b), right.min(r), top.min(t)];
             !(l <= left && b <= bottom && r >= right && t >= top)
         });
-        if clip.is_none() && !isolated && composite == (1., BlendMode::Normal) {
+        if clip.is_none() && !isolated && mask.is_none() && composite == (1., BlendMode::Normal) {
             return Ok(());
         }
         if state.depth >= bounds::MAX_DEPTH {
@@ -546,7 +603,7 @@ impl<'a> Drawing<'a> {
         let id = self.add(
             state,
             Content::Group {
-                isolated,
+                isolated: isolated || state.mask_source.is_some(),
                 role: Default::default(),
                 knockout: false,
             },
@@ -560,6 +617,11 @@ impl<'a> Drawing<'a> {
             identity(),
             loc,
         )?;
+        self.document
+            .items
+            .last_mut()
+            .expect("new PDF group")
+            .artwork_mask = mask.map(Box::new);
         state.depth += 1;
         state.parent = Some(id);
         Ok(())
@@ -632,6 +694,9 @@ impl<'a> Drawing<'a> {
             black_point: PdfBlackPoint::Inherited,
             blend: Default::default(),
             parent: None,
+            mask_source: None,
+            mask_fill_declared: false,
+            soft_mask: None,
             depth: 0,
             clip_bounds: [0., 0., self.page_size[0], self.page_size[1]],
         };
@@ -649,6 +714,11 @@ impl<'a> Drawing<'a> {
         let id = reference(v)?;
         let d = pdf.stream_dict(id)?;
         if field(d, b"Subtype")?.named(b"Image") {
+            if state.mask_source.is_some() {
+                return Err(unsupported(
+                    "Images inside PDF graphics-state mask sources are unsupported",
+                ));
+            }
             if let Some(profile) = &state.default_rgb
                 && color::rgb_samples(pdf, field(d, b"ColorSpace")?)?
                 && !profile.is_working_rgb()?
@@ -735,7 +805,10 @@ impl<'a> Drawing<'a> {
         let enclosing = self.blend_profile.clone();
         let group = d
             .get(b"Group".as_slice())
-            .map(|v| self.group(v, local, next.default_rgb.as_ref(), false))
+            .map(|v| match state.mask_source {
+                Some(mode) => self.mask_group(v, mode, false),
+                None => self.group(v, local, next.default_rgb.as_ref(), false),
+            })
             .transpose()?;
         let is_group = group.as_ref().map(|g| g.isolated);
         next.calibrated_blend = self.blend_profile.is_some();
@@ -763,6 +836,7 @@ impl<'a> Drawing<'a> {
         if corners.iter().flatten().any(|p| !p.is_finite()) {
             return Err(limit("PDF form bounds overflow"));
         }
+        let mask = is_group.and_then(|_| next.soft_mask.take());
         self.enter_group(
             &mut next,
             Some((
@@ -772,6 +846,7 @@ impl<'a> Drawing<'a> {
                 FillRule::Nonzero,
             )),
             is_group.unwrap_or(false),
+            mask,
             composite,
             loc,
         )?;
@@ -820,11 +895,13 @@ fn rectangle_bounds(geometry: &Geometry) -> Option<[f64; 4]> {
 }
 
 pub(super) fn graphics_state(
-    pdf: &Container,
+    drawing: &mut Drawing,
     resources: &Dict,
     name: &[u8],
     state: &mut State,
+    loc: (Id, usize),
 ) -> Result<(), Error> {
+    let pdf = drawing.pdf;
     let d = pdf
         .resolve(resource(pdf, resources, b"ExtGState", name)?)?
         .dict()?;
@@ -892,7 +969,10 @@ pub(super) fn graphics_state(
                     ));
                 }
             }
-            b"SMask" if v.named(b"None") => {}
+            b"SMask" if v.named(b"None") => state.soft_mask = None,
+            b"SMask" if state.mask_source.is_none() => {
+                state.soft_mask = Some(drawing.read_mask(v.dict()?, resources, state, loc)?);
+            }
             b"OP" | b"op" => {
                 let Value::Bool(enabled) = v else {
                     return Err(invalid("PDF overprint flag must be boolean"));

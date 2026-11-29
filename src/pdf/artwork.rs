@@ -38,14 +38,16 @@ pub(super) fn prepare(
             ..Stream::default()
         };
         let region = mask.region_geometry();
-        if let Some(region) = region.as_ref().filter(|_| mask.clip_region) {
-            clip(
-                writer,
-                &mut stream,
-                region,
-                geometry::multiply(mask.world_transform(world), mask.region_transform),
-                FillRule::Nonzero,
-            )?;
+        let region_world = geometry::multiply(mask.world_transform(world), mask.region_transform);
+        let form_region = region
+            .as_ref()
+            .filter(|_| mask.clip_region && mask.pdf_form.is_some())
+            .map(|_| (mask.region, region_world));
+        if let Some(region) = region
+            .as_ref()
+            .filter(|_| mask.clip_region && form_region.is_none())
+        {
+            clip(writer, &mut stream, region, region_world, FillRule::Nonzero)?;
         }
         if !mask.clip_region || region.is_some() {
             let resources = PageResources {
@@ -61,7 +63,8 @@ pub(super) fn prepare(
             .map(|id| scene::index(document, id))
             .transpose()?;
         let knockout_child = parent.is_some_and(|i| document.items[i].content.is_knockout());
-        let field = opacity::field(writer, stream, mask.mode, 0.0)?;
+        let field =
+            opacity::artwork_field(writer, stream, mask.mode, 0.0, form_region, mask.pdf_form)?;
         let mask_states = field.states(
             writer,
             if knockout_child || unweighted {

@@ -20,10 +20,30 @@ pub enum Mode {
 pub(crate) fn encoded_luminance(r: f64, g: f64, b: f64) -> f64 {
     r * 0.2125 + g * 0.7154 + b * 0.0721
 }
+/// Retains the form bounding box and the scalar transfer of an imported PDF mask.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PdfForm {
+    pub scale: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub survival_opacity: Option<f64>,
+}
+impl PdfForm {
+    pub(crate) fn apply(self, field: f64) -> f64 {
+        let coverage = match self.survival_opacity {
+            None => field,
+            Some(_) if field >= 1. => 0.,
+            Some(opacity) => (1. - field) / (1. - opacity * field),
+        };
+        self.scale * coverage
+    }
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Mask {
     pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_form: Option<PdfForm>,
     /// x, y, width, height in region coordinates. Zero extent hides everything.
     pub region: [f64; 4],
     #[serde(default = "yes")]
@@ -113,6 +133,17 @@ pub(crate) fn validate(document: &Document) -> Result<(), Error> {
             }
         }
         if let Some(mask) = &item.artwork_mask {
+            if let Some(form) = mask.pdf_form
+                && (!(0. ..=1.).contains(&form.scale)
+                    || form
+                        .survival_opacity
+                        .is_some_and(|p| !(0. ..=1.).contains(&p)))
+            {
+                return Err(
+                    invalid("PDF soft-mask transfer parameters must be in the unit range")
+                        .at_item(&item.id),
+                );
+            }
             if item.mask.is_some() {
                 return Err(Error::new(
                     "UNSUPPORTED",

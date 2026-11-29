@@ -676,6 +676,17 @@ pub fn export_controlled(
             crate::artwork_masks::Mode::Alpha => "alpha",
             crate::artwork_masks::Mode::Luminance => "luminance",
         };
+        let mut weight = 1.;
+        if let Some(form) = mask.pdf_form {
+            if form.survival_opacity.is_some() {
+                return Err(Error::new(
+                    "UNSUPPORTED",
+                    "SVG delivery cannot express this PDF soft-mask transfer",
+                )
+                .at_item(&document.items[i].id));
+            }
+            weight = form.scale;
+        }
         out.push_str("<defs>");
         let region = mask.region_geometry().filter(|_| mask.clip_region);
         if !mask.clip_region || region.is_some() {
@@ -705,7 +716,7 @@ pub fn export_controlled(
                 out,
                 "<g transform=\"{}\" opacity=\"{}\" style=\"isolation:isolate\"",
                 matrix(crate::geometry::multiply(local, node.transform)),
-                node.opacity * node.fill_opacity
+                node.opacity * node.fill_opacity * weight
             )
             .unwrap();
             if !node.visible {

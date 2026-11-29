@@ -1,0 +1,290 @@
+use super::*;
+use crate::artwork_masks::{Mask, Mode, PdfForm};
+
+impl Drawing<'_> {
+    // Mask artwork is evaluated in its own scalar space. Its blending space
+    // must not select a native printing or display space for the page.
+    pub(super) fn mask_group(&self, value: &Value, mode: Mode, root: bool) -> Result<Group, Error> {
+        let d = self.pdf.resolve(value)?.dict()?;
+        allowed(d, &[b"Type", b"S", b"CS", b"I", b"K"])?;
+        let isolated = match d.get(b"I".as_slice()) {
+            None => false,
+            Some(Value::Bool(value)) => *value,
+            _ => return Err(invalid("Invalid PDF mask group isolation")),
+        };
+        let space = d
+            .get(b"CS".as_slice())
+            .map(|v| self.pdf.resolve(v))
+            .transpose()?;
+        let space_supported = match (space, mode) {
+            (None, Mode::Luminance) => !root,
+            (None, Mode::Alpha) => true,
+            (Some(space), Mode::Luminance) => space.named(b"DeviceGray"),
+            (Some(space), Mode::Alpha) => [b"DeviceGray".as_slice(), b"DeviceRGB", b"DeviceCMYK"]
+                .iter()
+                .any(|name| space.named(name)),
+        };
+        if !field(d, b"S")?.named(b"Transparency")
+            || d.get(b"Type".as_slice())
+                .is_some_and(|v| !v.named(b"Group"))
+            || d.get(b"K".as_slice())
+                .is_some_and(|v| !matches!(v, Value::Bool(false)))
+            || !space_supported
+        {
+            return Err(unsupported(
+                "Unsupported PDF soft-mask group color space, knockout or subtype",
+            ));
+        }
+        Ok(Group {
+            isolated,
+            profile: None,
+            device: None,
+        })
+    }
+
+    fn mask_transfer(&mut self, value: Option<&Value>) -> Result<PdfForm, Error> {
+        let pdf = self.pdf;
+        let identity = PdfForm {
+            scale: 1.,
+            survival_opacity: None,
+        };
+        let Some(v) = value else { return Ok(identity) };
+        if let Value::Ref(id) = v
+            && let Ok(f) = pdf.stream_dict(*id)
+        {
+            allowed(
+                f,
+                &[
+                    b"FunctionType",
+                    b"Domain",
+                    b"Range",
+                    b"Length",
+                    b"Filter",
+                    b"DecodeParms",
+                ],
+            )?;
+            if !matches!(field(f, b"FunctionType")?, Value::Integer(4))
+                || numbers::<2>(pdf, field(f, b"Domain")?)? != [0., 1.]
+                || numbers::<2>(pdf, field(f, b"Range")?)? != [0., 1.]
+            {
+                return Err(unsupported("Unsupported PDF soft-mask transfer stream"));
+            }
+            let bytes = filters::stream(
+                pdf,
+                *id,
+                bounds::MAX_TINT_FUNCTION_BYTES,
+                &mut self.remaining_bytes,
+                self.control,
+            )?;
+            self.remaining_bytes -= bytes.len();
+            return survival_curve(&bytes);
+        }
+        let v = pdf.resolve(v)?;
+        if v.named(b"Identity") {
+            return Ok(identity);
+        }
+        let f = v.dict()?;
+
+        allowed(
+            f,
+            &[b"FunctionType", b"Domain", b"Range", b"C0", b"C1", b"N"],
+        )?;
+        if !matches!(field(f, b"FunctionType")?, Value::Integer(2))
+            || numbers::<2>(pdf, field(f, b"Domain")?)? != [0., 1.]
+            || number(pdf.resolve(field(f, b"N")?)?)? != 1.
+            || f.get(b"C0".as_slice())
+                .map(|v| numbers::<1>(pdf, v))
+                .transpose()?
+                .unwrap_or([0.])
+                != [0.]
+            || f.get(b"Range".as_slice())
+                .map(|v| numbers::<2>(pdf, v))
+                .transpose()?
+                .is_some_and(|r| r != [0., 1.])
+        {
+            return Err(unsupported(
+                "PDF mask transfer requires an identity or proportional unit ramp",
+            ));
+        }
+        let [weight] = f
+            .get(b"C1".as_slice())
+            .map(|v| numbers::<1>(pdf, v))
+            .transpose()?
+            .unwrap_or([1.]);
+        if !(0. ..=1.).contains(&weight) {
+            return Err(unsupported("PDF mask transfer exceeds the unit range"));
+        }
+        Ok(PdfForm {
+            scale: weight,
+            ..identity
+        })
+    }
+
+    pub(super) fn read_mask(
+        &mut self,
+        d: &Dict,
+        resources: &Dict,
+        state: &State,
+        loc: (Id, usize),
+    ) -> Result<Mask, Error> {
+        let pdf = self.pdf;
+        allowed(d, &[b"Type", b"S", b"G", b"BC", b"TR"])?;
+        if d.get(b"Type".as_slice()).is_some_and(|v| !v.named(b"Mask")) {
+            return Err(invalid("Expected a PDF soft-mask dictionary"));
+        }
+        let mode = match pdf.resolve(field(d, b"S")?)? {
+            v if v.named(b"Alpha") => Mode::Alpha,
+            v if v.named(b"Luminosity") => Mode::Luminance,
+            _ => return Err(unsupported("Unknown PDF soft-mask subtype")),
+        };
+        if let Some(v) = d.get(b"BC".as_slice())
+            && (mode != Mode::Luminance || numbers::<1>(pdf, v)? != [0.])
+        {
+            return Err(unsupported(
+                "Only black DeviceGray soft-mask backdrops are supported",
+            ));
+        }
+        let transfer = self.mask_transfer(d.get(b"TR".as_slice()))?;
+        let id = reference(field(d, b"G")?)?;
+        let form = pdf.stream_dict(id)?;
+        allowed(
+            form,
+            &[
+                b"Type",
+                b"Subtype",
+                b"FormType",
+                b"BBox",
+                b"Matrix",
+                b"Group",
+                b"Resources",
+                b"Length",
+                b"Filter",
+                b"DecodeParms",
+                b"Metadata",
+                b"Name",
+            ],
+        )?;
+        if !field(form, b"Subtype")?.named(b"Form")
+            || form
+                .get(b"Type".as_slice())
+                .is_some_and(|v| !v.named(b"XObject"))
+            || form
+                .get(b"FormType".as_slice())
+                .is_some_and(|v| !matches!(v, Value::Integer(1)))
+        {
+            return Err(unsupported("A PDF soft mask requires a transparency form"));
+        }
+        self.mask_group(field(form, b"Group")?, mode, true)?;
+        if self.active.len() >= bounds::MAX_DEPTH || !self.active.insert(id) {
+            return Err(limit("Repeated or deep PDF soft-mask form invocation"));
+        }
+        let bbox = rect(pdf, field(form, b"BBox")?)?;
+        let [l, b, r, t] = bbox;
+        let matrix = form
+            .get(b"Matrix".as_slice())
+            .map(|v| numbers(pdf, v))
+            .transpose()?
+            .unwrap_or_else(identity);
+        let local = form
+            .get(b"Resources".as_slice())
+            .map(|v| pdf.resolve(v)?.dict())
+            .transpose()?
+            .unwrap_or(resources);
+        let mut inner = state.clone();
+        inner.matrix = identity();
+        inner.parent = None;
+        inner.soft_mask = None;
+        inner.mask_source = Some(mode);
+        // Readers differ on inherited fill color inside a luminosity source.
+        // Default black agrees with either convention until a color is set.
+        inner.mask_fill_declared =
+            matches!(state.space, color::FillSpace::Gray) && state.values[0] == 0.;
+        inner.depth = 0;
+        inner.clip_bounds = bbox;
+        inner.default_rgb = self.default_rgb(local)?;
+        inner.alpha = 1.;
+        inner.stroke.alpha = 1.;
+        inner.blend = BlendMode::Normal;
+        let source = self.add(
+            &inner,
+            Content::MaskSource {},
+            None,
+            (1., BlendMode::Normal),
+            identity(),
+            loc,
+        )?;
+        inner.parent = Some(source.clone());
+        let mut program = program::Program::default();
+        program.append(id, self.decode(id)?);
+        program.run(self, local, inner)?;
+        self.active.remove(&id);
+        Ok(Mask {
+            pdf_form: Some(transfer),
+            source,
+            mode,
+            region: [l, b, r - l, t - b],
+            clip_region: true,
+            transform: multiply(state.matrix, matrix),
+            region_transform: identity(),
+            linked: true,
+            enabled: true,
+        })
+    }
+}
+
+/// Recognize the bounded, one-input backdrop survival curve used for uniform
+/// opacity. The optional final scaling multiplies the complete mask value.
+fn survival_curve(bytes: &[u8]) -> Result<PdfForm, Error> {
+    let fail = || unsupported("Unsupported PDF calculator soft-mask transfer");
+    let code = std::str::from_utf8(bytes)
+        .map_err(|_| fail())?
+        .replace('{', " { ")
+        .replace('}', " } ");
+    let tokens: Vec<_> = code
+        .split(['\0', '\t', '\n', '\x0c', '\r', ' '])
+        .filter(|s| !s.is_empty())
+        .collect();
+    let [
+        "{",
+        "dup",
+        "1",
+        "ge",
+        "{",
+        "pop",
+        "0",
+        "}",
+        "{",
+        "dup",
+        "1",
+        "exch",
+        "sub",
+        "exch",
+        p,
+        "mul",
+        "1",
+        "exch",
+        "sub",
+        "div",
+        "}",
+        "ifelse",
+        rest @ ..,
+    ] = tokens.as_slice()
+    else {
+        return Err(fail());
+    };
+    let unit = |t: &str| {
+        program::scalar(t.as_bytes())
+            .ok()
+            .filter(|v| (0. ..=1.).contains(v))
+            .ok_or_else(fail)
+    };
+    let scale = match rest {
+        ["}"] => 1.,
+        [s, "mul", "}"] => unit(s)?,
+        _ => return Err(fail()),
+    };
+    Ok(PdfForm {
+        scale,
+        survival_opacity: Some(unit(p)?),
+    })
+}

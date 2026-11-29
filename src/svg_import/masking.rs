@@ -313,6 +313,7 @@ pub(super) fn apply(
             region[2] = region[2].max(0.0);
             region[3] = region[3].max(0.0);
             document.items[b.index].artwork_mask = Some(Box::new(Mask {
+                pdf_form: None,
                 source: template
                     .sources
                     .get(&viewport_key(b.viewport))

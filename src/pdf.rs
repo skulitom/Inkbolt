@@ -1139,7 +1139,17 @@ fn items(
     } else {
         None
     };
-    let children = scene::children(document, parent.map(|p| p.id.as_str()));
+    // Definitions are top-level resources even when the only painted item is
+    // a placed page. Count the same children we will actually emit.
+    let mut children = scene::children(document, parent.map(|p| p.id.as_str()));
+    children.retain(|&i| {
+        let item = &document.items[i];
+        item.visible
+            && !matches!(
+                item.content,
+                Content::WorkPath { .. } | Content::MaskSource {} | Content::ComponentSource {}
+            )
+    });
     let calibrated_inks = writer.native_inks
         && writer.blend_space.is_some()
         && !output.scalar_artwork
@@ -1156,14 +1166,6 @@ fn items(
     for i in children {
         writer.control.check()?;
         let item = &document.items[i];
-        if !item.visible
-            || matches!(
-                item.content,
-                Content::WorkPath { .. } | Content::MaskSource {} | Content::ComponentSource { .. }
-            )
-        {
-            continue;
-        }
         let world = scene::world_transform(document, i)?;
         let mut different_space = false;
         let enclosing = if item.has_pdf_blending_space() {

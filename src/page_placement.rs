@@ -39,7 +39,7 @@ pub(crate) fn enclose(
         guides: vec![],
     };
     for item in &mut document.items {
-        if item.parent.is_none() {
+        if item.parent.is_none() && !matches!(item.content, Content::MaskSource {}) {
             item.parent = Some(ROOT.to_owned());
         }
     }

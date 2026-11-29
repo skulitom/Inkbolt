@@ -3,6 +3,7 @@ import base64
 from contextlib import closing
 import hashlib
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 import zlib
@@ -28,6 +29,24 @@ def page_objects(contents, *, fields=b'', resources=b'<< >>'):
     }
 
 
+def masked_page(subtype=b'Alpha', color=b'1 0 0 rg', transfer=b'', *, group=True):
+    # The mask is established at x=4. Moving the painted object afterward
+    # leaves its mask fixed. The mask form itself translates by two points.
+    states = b'<< /Mask << /SMask << /S /'+subtype+b' /G 5 0 R '+transfer+b' >> >> /Clear << /SMask /None >> >>'
+    objects = page_objects(
+        b'q 1 0 0 1 4 0 cm /Mask gs 1 0 0 1 2 0 cm /Paint Do '
+        b'q /Clear gs 0 0 1 rg 22 0 2 2 re f Q 0 1 0 rg 28 0 2 2 re f Q '
+        b'1 0 0 rg 32 0 2 2 re f',
+        resources=b'<< /ExtGState '+states+b' /XObject << /Paint 6 0 R >> >>')
+    objects[5] = stream(b'/Half gs '+color+b' 0 0 14 12 re f', b'/Subtype /Form /BBox [0 0 10 12] '
+                        b'/Matrix [1 0 0 1 2 0] /Group << /S /Transparency /CS /DeviceGray /I true >> '
+                        b'/Resources << /ExtGState << /Half << /ca .5 >> >> >>', compress=True)
+    objects[6] = stream(b'1 0 0 rg 0 0 18 12 re f 0 1 0 rg 5 0 13 12 re f',
+                        b'/Subtype /Form /BBox [0 0 20 14] ' +
+                        (b'/Group << /S /Transparency /I true >>' if group else b''))
+    return objects
+
+
 class EditablePdfPage(unittest.TestCase):
     invoke = boards.BoardCliTests.invoke
     edit = boards.BoardCliTests.edit
@@ -49,6 +68,113 @@ class EditablePdfPage(unittest.TestCase):
 
     def rgba(self, doc, scale=1):
         return bytes.fromhex(self.invoke(dict(command='document.render', document=doc, scale=scale))['data'])
+
+    def test_vector_soft_mask_scope_transfer_and_group_opacity(self):
+        for mode, color, tr, alpha in (
+                (b'Alpha', b'1 0 0 rg', b'', 128),
+                (b'Luminosity', b'.5 g', b'/BC [0] /TR /Identity', 64),
+                (b'Alpha', b'0 1 0 0 k', b'/TR << /FunctionType 2 /Domain [0 1] /C1 [.5] /N 1 >>', 64)):
+            with self.subTest(mode=mode, tr=tr):
+                result = self.read(pdf(masked_page(mode, color, tr)), as_placement=True)
+                doc = result['document']
+                source, = [i for i in doc['items'] if i['content']['type'] == 'mask_source']
+                self.assertIsNone(source.get('parent'))
+                group, = [i for i in doc['items'] if i['content']['type'] == 'group' and i.get('artwork_mask')]
+                self.assertEqual(group['artwork_mask']['source'], source['id'])
+                self.assertFalse(any(i.get('artwork_mask') for i in doc['items'] if i.get('parent') == group['id']))
+                dst = self.invoke(dict(command='document.create', id='sheet', kind='vector', width=48, height=40))
+                dst['resolution_ppi'] = 72
+                root = result['placement']['item_id']
+                moved = self.edit(dst, [dict(op='transfer', transfer=dict(source=doc, ids=[root], prefix='copy')),
+                                        dict(op='transform', id='copy-'+root, matrix=[1,0,0,1,3,-2])])
+                for target, dx, dy in [(doc, 0, 0), (moved, 3, -2)]:
+                    pixels = self.rgba(target)
+                    def pixel(x, y):
+                        i = ((39-y+dy)*48+x+dx)*4
+                        return tuple(pixels[i:i+4])
+                    self.assertEqual(pixel(5, 5)[3], 0)
+                    self.assertEqual(pixel(8, 5), (255, 0, 0, alpha))
+                    self.assertEqual(pixel(13, 5), (0, 255, 0, alpha))
+                    self.assertEqual(pixel(16, 5)[3], 0)
+                    self.assertEqual(pixel(28, 1), (0, 0, 255, 255))
+                    self.assertEqual(pixel(34, 1)[3], 0)
+                    self.assertEqual(pixel(33, 1), (255, 0, 0, 255))
+
+        plain = self.read(pdf(masked_page(group=False)))['document']
+        colored = self.rgba(plain)
+        overlap = (34*48+13)*4
+        self.assertEqual(colored[overlap+3], 191)
+        self.assertTrue(all(i['content']['type'] == 'vector' for i in plain['items'] if i.get('artwork_mask')))
+
+    def test_soft_mask_unsupported_content_is_located(self):
+        controls = [
+            masked_page(b'Luminosity', b'1 0 0 rg'),
+            masked_page(transfer=b'/TR << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>'),
+            masked_page(b'Luminosity', b'.5 g', b'/BC [.25]'),
+        ]
+        nested = masked_page()
+        nested[5] = stream(b'/Cycle Do', b'/Subtype /Form /BBox [0 0 10 10] '
+                           b'/Group << /S /Transparency >> /Resources << /XObject << /Cycle 5 0 R >> >>')
+        controls.append(nested)
+        inherited = masked_page(b'Luminosity', b'')
+        inherited[4] = stream(b'1 g /Mask gs 0 g 0 0 48 40 re f')
+        controls.append(inherited)
+        for objects in controls:
+            with self.subTest(mask=objects[5]):
+                result = self.read(pdf(objects), 1, as_placement=True)
+                self.assertIn(result['code'], ('RESOURCE_LIMIT', 'UNSUPPORTED'))
+                self.assertIn(result['details']['object'], (4, 5))
+                self.assertNotIn('document', result)
+
+    def test_backdrop_survival_transfer_including_exterior_and_opaque_endpoint(self):
+        expression = b'{dup 1 ge {pop 0} {dup 1 exch sub exch .5 mul 1 exch sub div} ifelse .75 mul}'
+        fields = b'/FunctionType 4 /Domain [0 1] /Range [0 1]'
+        objects = masked_page(transfer=b'/TR 7 0 R')
+        objects[7] = stream(expression, fields, compress=True)
+        result = self.read(pdf(objects), as_placement=True)
+        doc = result['document']
+        group, = [i for i in doc['items'] if i.get('artwork_mask') and i['content']['type']=='group']
+        self.assertEqual(group['artwork_mask']['pdf_form'], dict(scale=.75, survival_opacity=.5))
+        rgba = self.rgba(doc)
+        at = (34*48)*4
+        self.assertEqual(rgba[at+8*4+3], 128)  # .75 * (1-.5)/(1-.5*.5)
+        self.assertEqual(rgba[at+20*4+3], 191)  # .75 outside the form
+        group['opacity'] = .5
+        delivered = self.invoke(dict(command='document.export', format='pdf', document=doc))
+        self.assertIn(b'ifelse 0.375 mul', base64.b64decode(delivered['data']))
+        for opacity, expected in ((0, 191), (1, 0)):
+            objects[5] = stream(b'/Half gs 0 0 10 12 re f', b'/Subtype /Form /BBox [0 0 10 12] '
+                                b'/Matrix [1 0 0 1 2 0] /Group << /S /Transparency /I true >> '
+                                b'/Resources << /ExtGState << /Half << /ca %d >> >> >>' % opacity)
+            self.assertEqual(self.rgba(self.read(pdf(objects))['document'])[at+8*4+3], expected)
+        for rejected in (expression.replace(b' div', b' mul'), expression.replace(b'.5 mul', b'2 mul'),
+                         expression.replace(b'.75 mul', b'.75 mul .5 mul')):
+            objects[7] = stream(rejected, fields)
+            self.assertEqual(self.read(pdf(objects), 1)['code'], 'UNSUPPORTED')
+
+    @unittest.skipUnless(shutil.which('pdftoppm'), 'Native PDF separation preview requires pdftoppm')
+    def test_transferred_print_page_with_survival_masks_matches_original_in_poppler(self):
+        from test_pdf_knockout_inks import sheet
+        from test_pdf_blends_cli import poppler_rgb
+        for isolated in (False, True):
+            with self.subTest(isolated=isolated):
+                original = self.invoke(dict(command='document.export', format='pdf', document=sheet(isolated),
+                                            pdf_options=dict(color='native_inks')))
+                data = base64.b64decode(original['data'])
+                result = self.read(data, as_placement=True)
+                doc, root = result['document'], result['placement']['item_id']
+                sources = [i for i in doc['items'] if i['content']['type'] == 'mask_source']
+                self.assertGreater(len(sources), 1)
+                self.assertTrue(all(i.get('parent') is None for i in sources))
+                self.assertTrue(any(i.get('artwork_mask', {}).get('pdf_form', {}).get('survival_opacity') == .36
+                                    for i in doc['items']))
+                dst = self.invoke(dict(command='document.create', id='sheet', kind='vector', width=48, height=36))
+                dst['resolution_ppi'] = 72
+                placed = self.edit(dst, [dict(op='transfer', transfer=dict(source=doc, ids=[root], prefix='copy'))])
+                delivery = self.invoke(dict(command='document.export', format='pdf', document=placed,
+                                            pdf_options=result['page']['pdf_options']))
+                self.assertEqual(poppler_rgb(data, 144, 96, 72),
+                                 poppler_rgb(base64.b64decode(delivery['data']), 144, 96, 72))
 
     def test_device_fill_color_before_paint_and_after_path_construction(self):
         for color in (b'.75 g', b'.125 .5 1 rg', b'0 .25 .5 1 k'):

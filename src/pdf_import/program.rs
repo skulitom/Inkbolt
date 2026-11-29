@@ -319,6 +319,38 @@ impl Execution {
         text_operand: Option<&Value>,
         loc: (Id, usize),
     ) -> Result<(), Error> {
+        if self.state.mask_source.is_some()
+            && !matches!(
+                op,
+                b"q" | b"Q"
+                    | b"cm"
+                    | b"gs"
+                    | b"g"
+                    | b"rg"
+                    | b"k"
+                    | b"cs"
+                    | b"sc"
+                    | b"scn"
+                    | b"m"
+                    | b"l"
+                    | b"h"
+                    | b"re"
+                    | b"c"
+                    | b"v"
+                    | b"y"
+                    | b"W"
+                    | b"W*"
+                    | b"f"
+                    | b"F"
+                    | b"f*"
+                    | b"n"
+                    | b"Do"
+            )
+        {
+            return Err(unsupported(
+                "PDF soft-mask sources require filled paths, clipping or vector forms",
+            ));
+        }
         if self.clip.is_some() && !matches!(op, b"f" | b"F" | b"f*" | b"n") {
             return Err(unsupported(
                 "PDF clipping must be followed by an admitted path ending",
@@ -587,6 +619,7 @@ impl Execution {
                             &mut self.state,
                             Some((Geometry::Path { commands }, rule)),
                             false,
+                            None,
                             (1., Default::default()),
                             loc,
                         )?;
@@ -628,6 +661,7 @@ impl Execution {
                 self.state.space =
                     color::FillSpace::select(d, resources, &cs, self.state.default_rgb.as_ref())?;
                 self.state.values = self.state.space.initial();
+                self.state.mask_fill_declared = true;
             }
             b"ri" => self.state.intent = icc::intent(&name(operands)?)?,
             b"rg" | b"g" | b"k" | b"sc" | b"scn" => {
@@ -655,8 +689,9 @@ impl Execution {
                     return Err(unsupported("PDF color components outside the unit range"));
                 }
                 self.state.values = values;
+                self.state.mask_fill_declared = true;
             }
-            b"gs" => drawing::graphics_state(d.pdf, resources, &name(operands)?, &mut self.state)?,
+            b"gs" => drawing::graphics_state(d, resources, &name(operands)?, &mut self.state, loc)?,
             b"Do" => d.xobject(resources, &name(operands)?, &self.state, loc)?,
             _ => {
                 return Err(unsupported(&format!(

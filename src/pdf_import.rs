@@ -444,6 +444,13 @@ fn read_page(
     if default_transition {
         losses.push("The empty page transition dictionary has the default replacement effect. Presentation settings remain in the source PDF.");
     }
+    if document
+        .items
+        .iter()
+        .any(|i| matches!(i.content, crate::model::Content::MaskSource {}))
+    {
+        losses.push("Soft-mask sources retain editable scalar contours, opacity and placement. Ink colors used only to define alpha remain in the source PDF.");
+    }
     if drawing.used_text_setup {
         losses.push("Unpainted PDF text setup produced no editable item. Font selection and line leading remain in the source PDF.");
     }

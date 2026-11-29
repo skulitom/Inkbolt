@@ -1759,7 +1759,7 @@ impl ArtworkMaskPlan {
             if let Some(control) = control {
                 control.check()?;
             }
-            let coverage = if !mask.clip_region {
+            let mut coverage: Vec<f64> = if !mask.clip_region {
                 rgba.as_chunks::<4>()
                     .0
                     .iter()
@@ -1786,6 +1786,11 @@ impl ArtworkMaskPlan {
             } else {
                 vec![0.0; count as usize]
             };
+            if let Some(form) = mask.pdf_form {
+                for sample in &mut coverage {
+                    *sample = form.apply(*sample);
+                }
+            }
             values.insert(id.clone(), coverage);
         }
 
