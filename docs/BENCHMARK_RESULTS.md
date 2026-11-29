@@ -151,6 +151,23 @@ measured the cost of finding the operations needed for this task.
 | Original acquisition manifests and capture audit | `d3347f2e611ad1c421f2bca08d4504492343fa9dd1a9deaf6c4075de31223b79` |
 | B20 Linux decode audit, PyAV 14.2.0 | `c71b5c94db3e8929f8bb2275e99d6e3b1a72b0413872303e58f9ef12b606a55e` |
 
+## When agents declare the PNG pixel format
+
+The original twenty-task run contains 16 complete rejection replies from
+11 Inkbolt attempts on B03, B05, B06, B08 and B09. Agents explicitly
+requested 8-bit RGBA PNGs. Some also specified straight alpha. Inkbolt
+already wrote those pixels by default. The agents recovered and finished
+all 11 tasks. The counts come from complete JSON replies visible in shell
+output, so they cover the observed failures.
+
+With the explicit settings enabled, Windows and Linux each republished 20
+images from the original and edited documents in those attempts. Every PNG
+matched the default export byte for byte on both hosts, and its decoded
+pixels matched the previously judged preview. Each second publication to
+the same path returned `OUTPUT_EXISTS` and preserved the file. This replay
+measures request compatibility. The original token and timing figures above
+still describe the original model trials. [PNG settings](IMAGE_IO.md#export)
+
 ## Finding the layout-variant operations
 
 Five fresh agents received the standard B12 task. Five received the same

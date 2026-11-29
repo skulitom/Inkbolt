@@ -53,7 +53,20 @@ The output object requires:
 {"output_root":"C:/Exports/design","file_name":"diagram.png","format":"png","scale":1}
 ```
 
-The explicit absolute root must already exist and support create-only hard links. file_name is a portable single filename using ID characters, at most 128 bytes, without reserved device names or a trailing dot. Its extension must match PNG (.png), APNG (.png/.apng), JPEG (.jpg/.jpeg), TIFF (.tif/.tiff), SVG (.svg) or snapshot (.json). Paths, alternate streams, traversal and reserved temporary names fail. Optional artboard_id selects one independently clipped local artboard; include_bleed expands its viewport. Optional image_options inside output records JPEG quality/chroma/matte or TIFF lossless compression; see [IMAGE_IO.md](IMAGE_IO.md). Artboard publication accepts PNG/JPEG/TIFF/SVG; publish the full snapshot to retain editable document context.
+The explicit absolute root must already exist and support create-only hard
+links. Use a single portable `file_name` of at most 128 bytes, using ID
+characters. Its extension must match PNG (.png), APNG (.png/.apng),
+JPEG (.jpg/.jpeg), TIFF (.tif/.tiff), SVG (.svg) or snapshot (.json).
+Paths, alternate streams, trailing dots, traversal, reserved device names
+and reserved temporary names fail validation. Set `artboard_id` to select
+one independently clipped artboard and `include_bleed` to expand its
+viewport. Artboards support PNG, JPEG, TIFF and SVG. Publish the full
+snapshot to retain the editable document context.
+
+Inside `output`, use `image_options` for JPEG quality, chroma and matte or
+for TIFF compression and sample settings. On source builds after v0.85.1,
+you can also explicitly request the default PNG depth, channels and alpha.
+[Image export settings](IMAGE_IO.md#export)
 
 The engine completes rendering first, writes at most 32 MiB to an exclusively created temporary file, flushes/closes it, and creates the destination hard link atomically. Existing files, directories, symbolic links and hard-link aliases are never replaced, even if bytes happen to match. OUTPUT_EXISTS instructs the agent to choose a new filename. Concurrent publishers have one winner. Render failures, prepublication cancellation and deadlines expose no partial destination.
 
