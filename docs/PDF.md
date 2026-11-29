@@ -390,6 +390,34 @@ was exported before and after changing only the second frame's tint. All
 sheets at the same resolutions. For the edit request, see
 [reusing a destination plate](TRANSFER.md#resources-and-document-context).
 
+Source build `c9a1635` passed all 300 thorough verification stages on both
+Windows x64 and WSL Linux x64. The scripted acceptance report SHA-256 is
+`4e65e1cb5d2859b683f33d7dc5c7a6992a81b5989d70e190c9d589ae33d57fa2`.
+The [two placement trials](PAGE_PLACEMENT.md#two-placements-on-one-named-plate)
+check how agents used the same build.
+
+### Reopening earlier print proofs
+
+Windows and WSL Linux attempted to reopen 35 distinct Inkbolt PDFs as editable
+frames on source build `c9a1635`. These files came from three earlier
+print-mark acceptance runs and nine native knockout controls. Both hosts
+reopened the same unmarked display page and reported the same first refusal
+on each of the other 34 files.
+
+| First refusal | Files |
+| --- | ---: |
+| Transparency group color space | 11 |
+| Graphics-state soft mask | 9 |
+| Remapped device color space | 7 |
+| Stroking color-space operator `CS` | 5 |
+| Mixed artwork outside the native page contract | 2 |
+
+The next import target is the page's RGB blending profile and its resource
+dictionary's `DefaultRGB`. In an independent control, changing the blending
+profile alone changed the translucent overlap in MuPDF and Ghostscript.
+Poppler rendered both controls identically. The controls distinguish readers
+that can detect a dropped profile in this particular document.
+
 ### Opening writer-generated drawing and image pages
 
 Some PDF writers select a default font and line spacing before drawing

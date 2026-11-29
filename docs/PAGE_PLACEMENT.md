@@ -25,7 +25,9 @@ unit scaling. Embedded images and explicitly bound fonts follow the
 In a destination session, submit the following two operations in one edit.
 This Python example assumes `opened` is the import result. The existing
 destination session uses 72 pixels per inch. The top-left corner will be at
-`(24, 18)` in destination coordinates.
+`(24, 18)` in destination coordinates. Import has already converted PDF or
+EPS coordinates into a frame with its origin at the top left and y increasing
+downward. Use the requested x and y directly for the translation.
 
 ```python
 root = opened["placement"]["item_id"]
@@ -43,8 +45,7 @@ copies. Set `reuse_spot_plates` to `true` inside the transfer and edit each
 copy's tint on its own path. The [transfer guide](TRANSFER.md#resources-and-document-context)
 describes how the destination matches plates.
 
-To preserve the
-physical size at a different destination resolution, use
+To preserve the physical size at a different destination resolution, use
 `destination_ppi / 72` for both diagonal scale factors. A later move needs
 only the copied root ID and its new transform. The saved revision contains
 the artwork and the original source file is read only during import.
@@ -178,3 +179,26 @@ but failed to save or export (2/5 checks, nine calls, 42.9 s). With the
 the correct plates and reopened the saved revision (5/5, twelve calls,
 47.2 s). Each build had one independent repair attempt. End-to-end completion
 for this model remains open.
+
+## Two placements on one named plate
+
+Two Windows agents received the same 68 × 56 pt background and a 48 × 40 pt
+panel. The brief asked for two movable frames, at (8, 6) and (20, 14) pt from
+the top left. Only the second panel's spot tint was to change, from 37.5% to
+75%. Both agents delivered editable frames sharing the correct profile and
+named plate. One delivered the requested positions.
+
+| Model | Frame positions | Native calls | Failed calls | Solve time |
+| --- | --- | ---: | ---: | ---: |
+| GPT-6.1 Sol | Both correct | 25 | 1 | 90 s |
+| GPT-6 Luna | Used y = 10 and 2 instead of 6 and 14 | 36 | 5 | 146 s |
+
+These were separate Codex CLI 0.160.0 runs on source build `c9a1635`. WSL
+Linux reproduced Sol's delivered PDF byte for byte from its snapshot. A
+separate repair changed only the two frame translations in Luna's snapshot.
+Exact matches rose from 9/24 to 24/24 across six print plates and two RGB
+readers at 72, 144 and 288 dpi. This repair was scripted. The two original
+agent runs produced one complete workflow.
+
+The model-trial report SHA-256 is
+`acf822576eb7306c62b9710b6b69477cd31a9a1e4f9aa26dc660db653acc7ab3`.
