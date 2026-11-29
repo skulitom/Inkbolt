@@ -73,12 +73,12 @@ Save the assembled document in a session, then use its ID and revision to
 publish the snapshot and PNG. Each publication needs a fresh output filename.
 Reading the examples leaves the workspace untouched.
 
-For an existing SVG, source builds offer
+For an existing SVG, use
 `{"command":"schema.lookup","name":"svg.quickstart"}` through the CLI and MCP.
 The `svg.import` lookup links to it. The guide includes a two-shape fixture
 and a Python script that finds one path by its source ID, moves it and
 publishes both formats from the saved revision. The same example runs with
-the v0.85.1 download. [Move one object in an SVG](SVG_EDIT_EXAMPLE.md)
+the v0.86.0 download. [Move one object in an SVG](SVG_EDIT_EXAMPLE.md)
 
 ## Screen artwork
 
@@ -116,7 +116,7 @@ revision using the returned snapshot and PNG requests.
 
 ## Focused schemas
 
-In source builds after v0.85.1, use `operation.fields` to find edits by a
+In v0.86.0, use `operation.fields` to find edits by a
 case-sensitive substring of their name.
 
 ```json
@@ -147,7 +147,7 @@ On 0.85.1 the retouch lookup above returned the same schema in 2,182
 bytes of tool-result JSON, compared with 4,263 using the default format.
 [Measured schema lookups](BENCHMARK_RESULTS.md#a-focused-lookup-during-local-image-repair)
 
-In current source builds, one lookup shows the inputs for a family of commands.
+One lookup shows the inputs for a family of commands.
 
 ```json
 {"command":"schema.lookup","name":"command.fields","select":"session"}
@@ -176,7 +176,7 @@ read stdin or execute those examples. `--workspace ABSOLUTE_DIRECTORY` may prece
 the help flag, with the usual existing-directory validation. Capabilities report
 the supported flags in `agent_discovery.cli_help_arguments`.
 
-Current source builds also include `workspace_defaults` in help. These paths are
+CLI help includes `workspace_defaults`. These paths are
 relative to a workspace explicitly selected with `--workspace`; help never
 selects or creates one. Image and font `store_root` defaults appear separately
 as `image_store_root` and `font_store_root` in this description.

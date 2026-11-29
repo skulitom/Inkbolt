@@ -11,10 +11,10 @@ an account, network service, telemetry or a particular AI model.
 
 ## Get started
 
-[Download the archive for your system](https://github.com/skulitom/Inkbolt/releases/latest)
-and extract it into a folder you can write to. The archive includes an
-editable [postcard](examples/first-png.json). Open PowerShell or a Unix shell
-in the extracted folder and render it with one command.
+[Download Inkbolt](https://github.com/skulitom/Inkbolt/releases/latest) for
+Windows x64, Linux x64, or macOS on Apple silicon or Intel. Extract the archive
+into a writable folder. To render the included [postcard](examples/first-png.json),
+open PowerShell or a Unix shell in that folder and run this command.
 
 ```text
 ./inkbolt --workspace "$PWD" examples/first-png.json
@@ -36,7 +36,7 @@ A desktop extension is also available for Windows. [Installation and client setu
 
 Already have an SVG? This example moves one path inside a group, leaves its
 sibling in place and saves both an editable SVG and a PNG preview. It runs
-with the v0.85.1 download. [Move one object in an SVG](docs/SVG_EDIT_EXAMPLE.md)
+with the v0.86.0 download. [Move one object in an SVG](docs/SVG_EDIT_EXAMPLE.md)
 
 For CLI scripts, pass the same absolute `--workspace` on every request.
 If an edit succeeds but its reply is lost, the next process can recover the
@@ -56,7 +56,7 @@ fill. Undo restored the starting SVG byte for byte. [Restored SVG](https://skuli
 | Draw a diagram or illustration | Arrange shapes, text, images and artboards. In a large drawing, look up a single object's bounds by ID. [SVG import](docs/SVG_IMPORT.md) · [Inspect one object in a 5,000-object layout](docs/LARGE_VECTOR.md#inspect-one-object-in-a-saved-layout) |
 | Cut or join shapes | Combine filled paths, circles and ellipses in one undoable edit. The resulting Bézier handles stay editable. [Shape combinations](docs/BOOLEANS.md#editable-curve-output) |
 | Retouch an image | Select a region, feather a mask or repair a patch. Keep 16-bit samples and share unchanged image data across revisions. [Selections](docs/NATIVE_SELECTIONS.md) · [Image repair](docs/NATIVE_REPAIR.md) |
-| Reuse a drawing in a layout | Reopen a PDF page to recolor a path or move an image. In v0.86.0, place a selected PDF page or a supported EPS drawing as one movable frame. [PDF editing](docs/PDF.md#reopen-a-page-for-editing) · [Place a page](docs/PAGE_PLACEMENT.md) |
+| Reuse a drawing in a layout | Place a selected PDF page or a supported EPS drawing as one movable, clipped frame. Recolor a path or move an image inside an imported page. [PDF editing](docs/PDF.md#reopen-a-page-for-editing) · [Place a page](docs/PAGE_PLACEMENT.md) |
 | Review and deliver artwork | Compare revisions, undo a change, and preflight a PNG, JPEG, TIFF, SVG or PDF before saving it. For multi-page PDFs, select the artboards to deliver and include their bleed. [Sessions](docs/AGENT_WORKSPACE.md) · [PDF export](docs/PDF.md) · [Runnable examples](examples/README.md) |
 | Use artwork in a video | Send a still or timed sequence to Cutbolt. When the artwork changes, relink the intended clip and keep the earlier delivery available. [Linked graphics](docs/HANDOFF.md#linked-revisions) |
 

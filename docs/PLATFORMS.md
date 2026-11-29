@@ -22,6 +22,41 @@ three regular CI jobs. Set `source_revision` to the full release commit SHA
 when `main` has advanced. The verification artifact includes the checked-out
 commit. The Intel source job allows two hours for the full suite.
 
+## v0.86.0 platform checks
+
+Windows, Linux and both Mac architectures passed all 299 source stages at
+`1c9f92f`. Each extracted archive passed eight installation checks and all
+294 Python test modules. Windows and Ubuntu under WSL2 also passed fresh
+local suites at the same revision. The counts below distinguish executed
+tests from platform-specific skips. [Release workflow](https://github.com/skulitom/Inkbolt/actions/runs/46223904041)
+
+| Platform | Source Rust tests | Source Python executed / skipped | Installed Python executed / skipped |
+| --- | ---: | ---: | ---: |
+| Windows x64 | [332](https://github.com/skulitom/Inkbolt/actions/runs/46210858035/job/141184015699) | 3,081 / 66 | [3,081 / 66](https://github.com/skulitom/Inkbolt/actions/runs/46223904041/job/141224522979) |
+| Linux x64 | [298](https://github.com/skulitom/Inkbolt/actions/runs/46210858035/job/141184015746) | 3,052 / 95 | [3,052 / 95](https://github.com/skulitom/Inkbolt/actions/runs/46223904041/job/141224522638) |
+| macOS, Apple silicon | [298](https://github.com/skulitom/Inkbolt/actions/runs/46210858035/job/141184015423) | 3,037 / 110 | [3,037 / 110](https://github.com/skulitom/Inkbolt/actions/runs/46223904041/job/141224522934) |
+| macOS, Intel | [298](https://github.com/skulitom/Inkbolt/actions/runs/46217953183/job/141206192656) | 3,037 / 110 | [3,037 / 110](https://github.com/skulitom/Inkbolt/actions/runs/46223904041/job/141224522983) |
+
+The first Intel source job reached its 90-minute runner limit after 276
+passing stages. The linked Intel rerun checked out the same full commit SHA
+with a two-hour runner limit. Both runs used the same individual test
+deadlines. [First Intel source job](https://github.com/skulitom/Inkbolt/actions/runs/46210866174/job/141184042045)
+
+The Windows and Linux downloads each placed a selected PDF page and a bounded
+EPS drawing. At three render scales, all 215,040 native pixels on each host
+matched the expected colors and coverage. Locked installations from the
+tagged Git revision produced the same images. A session containing both
+frames travelled from Windows to Linux and back. Linux moved the EPS frame
+without either input file. Windows undid that edit and recovered the original
+render. [Page placement](PAGE_PLACEMENT.md)
+
+The documented SVG edit also passed on both hosts with the release downloads
+and the Git installations. All 1,536 pixels in each delivered SVG and PNG
+matched the expected edit. The published Windows extension created a vector
+document through MCP. All eleven downloads matched their published hashes,
+and the four archives, four dependency inventories and extension passed
+tag-bound provenance checks. [Release downloads](https://github.com/skulitom/Inkbolt/releases/tag/v0.86.0)
+
 ## v0.85.1 platform checks
 
 All four platforms passed 297 source verification stages at the tagged commit
