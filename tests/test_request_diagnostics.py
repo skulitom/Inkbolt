@@ -109,6 +109,27 @@ class RequestDiagnosticTests(unittest.TestCase):
         self.assertNotIn('path', error['details'])
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_cmyk_working_space_points_to_vector_process_setting(self):
+        doc = self.document()
+        doc['vector_canvas'] = dict(origin_px=[0, 0], size_px=[2, 2], process_space='cmyk')
+        doc['color_space'] = 'cmyk'
+        for scoped in (False, True):
+            error = self.cli('document.validate', document=doc, scoped=scoped, error='INVALID_REQUEST')
+            self.assertEqual(error['details']['reason'], 'invalid_working_space')
+            self.assertEqual(error['details']['field'], 'color_space')
+            self.assertIn('vector_canvas.process_space', error['message'])
+            help_result = self.cli(**error['details']['schema_lookup'], scoped=scoped)
+            self.assertEqual(error['details']['expected']['enum'], help_result['schema']['enum'])
+        with closing(Client(('--tools', 'core'))) as client:
+            client.initialize()
+            rejected = client.tool('run', command='document.validate', arguments={'document': doc})
+            self.assertEqual(rejected['structuredContent']['error'], error)
+        self.cli('document.validate', document=doc | {'color_space': 'srgb'})
+        for other in (doc | {'color_space': 'unknown'}, doc | {'color_space':'srgb', 'kind':'cmyk'}):
+            error = self.cli('document.validate', document=other, error='INVALID_REQUEST')
+            self.assertEqual(error['details']['reason'], 'invalid_arguments')
+        self.assertEqual(list(self.root.iterdir()), [])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -79,7 +79,9 @@ at 72, 144 and 288 dpi.
 ### CMYK fills
 
 A drawing painted entirely in CMYK gets one editable process swatch for
-each distinct combination of cyan, magenta, yellow and black. The import
+each distinct combination of cyan, magenta, yellow and black. When composing
+a print sheet, keep `document.color_space` at `srgb` and set
+`document.vector_canvas.process_space` to `cmyk`. The import
 receipt returns `native_cmyk_no_display_conversion`. Components outside
 zero to one are clipped to that range. Moving the frame preserves the
 swatches. Edit a swatch to change every path using it, then export PDF with
