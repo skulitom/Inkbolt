@@ -307,9 +307,6 @@ fn select_component<'a>(
         return Some((definition, segment.to_owned()));
     }
     let properties = shape.get("properties")?.as_object()?;
-    if properties.contains_key(segment) {
-        return None;
-    }
     // A caller may know the action tag before knowing which field owns it.
     // Only one direct field may supply that exact variant.
     let mut matches = properties.iter().flat_map(|(field, property)| {
@@ -318,12 +315,25 @@ fn select_component<'a>(
             .filter(move |(_, tag, _)| *tag == segment)
             .map(move |(_, _, variant)| (field, variant))
     });
-    let (field, variant) = matches.next()?;
+    let first_variant = matches.next();
+    if let Some(property) = properties.get(segment) {
+        // After the first selection, an exact field name is enough unless
+        // another field also exposes it as a variant of the current object.
+        let parent = prefix?;
+        if first_variant.is_some() {
+            return None;
+        }
+        return Some((
+            property,
+            variant_path(Some(parent), &format!("field:{segment}")),
+        ));
+    }
+    let (field, variant) = first_variant?;
     if matches.next().is_some() {
         return None;
     }
     let route = variant_path(prefix, &format!("field:{field}/{segment}"));
-    (route.len() <= crate::limits::schema::MAX_SELECTOR_BYTES).then_some((variant, route))
+    Some((variant, route))
 }
 
 fn selector_suggestion(value: &Value, prefix: Option<&str>, selector: &str) -> Option<String> {
@@ -479,6 +489,7 @@ pub(crate) fn lookup_in_workspace(
         for segment in components {
             let shape = fields::shape(&value, &value["$defs"]);
             let (selected, route) = select_component(&value, shape, prefix.as_deref(), segment)
+                .filter(|(_, route)| route.len() <= crate::limits::schema::MAX_SELECTOR_BYTES)
                 .ok_or_else(|| {
                     let mut error = Error::new(
                         "SCHEMA_NOT_FOUND",

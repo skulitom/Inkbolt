@@ -463,7 +463,10 @@ The verification manifest for `c8c4114` has SHA-256
 ### Editable vector soft masks on print pages
 
 Windows and Linux both reopened and exported 29 of the 35 archived synthetic
-print proofs. The three additional pages use vector alpha masks to determine
+print proofs on `53dadb4`. Both passed all 301 stages of fresh thorough
+verification. Windows ran 332 Rust tests and 3,138 Python tests with 47
+explicit skips. Linux ran 298 Rust tests and 3,089 Python tests with 96
+explicit skips. The three additional pages use vector alpha masks to determine
 how much of an earlier printing ink survives a partially opaque shape. The
 paths, mask references and curve parameters stay editable after placement.
 MuPDF and Poppler matched all 510 RGB and separation comparisons. Ghostscript
@@ -477,6 +480,23 @@ the overlap differently when the original file left one mask active across
 both paints. Poppler agreed on the masked overlap. Its rasterization of two
 unmasked rectangle edges differed by up to 32 channel levels at 72 dpi.
 The exact print-proof comparisons above apply to those 29 files.
+
+Two Codex CLI trials used Windows build `53dadb4`. Each received a PDF
+whose vector mask covered overlapping process and Lagoon spot shapes at
+50% opacity, and an instruction to raise that mask to 75%. Both changed only
+the fill alpha of the mask path and the document revision. Each preserved
+the input file. Their print PDFs were byte-identical and their snapshots
+differed only in the document ID. Linux reproduced both PDFs from the snapshots. MuPDF matched all five printing planes at 480 positions against a
+separately authored 75% reference. The 50% input failed that comparison.
+
+| Evaluation model | Engine calls | Rejected calls | Engine response bytes | Client time |
+| --- | ---: | ---: | ---: | ---: |
+| Luna | 23 | 1 | 252,490 | 131 s |
+| Sol | 17 | 1 | 70,441 | 58 s |
+
+Each rejected call omitted a repeated `field:` prefix during schema lookup.
+Both clients recovered. One earlier Sol launch failed the sandbox recorder's
+write probe before the model ran. These are two completed trials of one edit.
 
 ### Editing registration marks
 

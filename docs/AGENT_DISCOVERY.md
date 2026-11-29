@@ -245,6 +245,12 @@ or continue into a tagged variant such as `field:action/edit`. An untagged
 union with several object shapes lists its alternatives. Use `full:true` on
 the field for all constraints, including nullability, defaults and definitions.
 
+Once a field is selected, an exact nested field name can omit the repeated
+`field:` prefix. For example, `document.export` accepts
+`field:pdf_options/color`, and `session.publish` accepts
+`field:output/pdf_options/color`. Returned child paths use the full spelling.
+Use the explicit field selector when a nested name also identifies a variant.
+
 An exact variant tag can select the value of a direct field. For example,
 `session.apply` with `select:"edit"` gives the same schema and navigable child
 paths as `field:action/edit`. This shorthand works when exactly one direct

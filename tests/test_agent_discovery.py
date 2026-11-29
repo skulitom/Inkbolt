@@ -544,6 +544,18 @@ class AgentDiscoveryTests(unittest.TestCase):
                     self.assertEqual(lookup(name='document', select='Documnt')['error']['code'], 'SCHEMA_NOT_FOUND')
                     self.assertEqual(lookup(name='operation', select='Operation/transform')['result']['detail'], 'full')
 
+                    for name, short, canonical in (
+                            ('session.publish', 'field:output/pdf_options', 'field:output/field:pdf_options'),
+                            ('document.export', 'field:pdf_options/color', 'field:pdf_options/field:color'),
+                            ('session.publish', 'field:output/pdf_options/color', 'field:output/field:pdf_options/field:color')):
+                        for full in (False, True):
+                            expected = lookup(name=name, select=canonical, full=full)['result']
+                            actual = lookup(name=name, select=short, full=full)['result']
+                            self.assertEqual(actual, dict(expected, select=short))
+                    self.assertEqual(lookup(name='document', select='width')['error']['code'], 'SCHEMA_NOT_FOUND')
+                    self.assertEqual(lookup(name='document.export', select='field:pdf_options/unknown')['error']['code'],
+                                     'SCHEMA_NOT_FOUND')
+
                     error = lookup(name='session.apply', select='EDIT')['error']
                     self.assertEqual(error['code'], 'SCHEMA_NOT_FOUND')
                     self.assertEqual(error['details']['field'], 'select')
