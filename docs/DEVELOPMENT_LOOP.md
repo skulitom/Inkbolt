@@ -51,6 +51,13 @@ code keeps ordinary development settings; content verification still reads and
 hashes the full bytes. Release settings, dependency versions and test deadlines
 are unchanged.
 
+The native import capacity test decodes a 3072 × 3072 RGBA16 PNG and checks all
+72 MiB of native samples. PNG rows that already carry alpha now copy 8-bit
+samples directly or swap the byte order of 16-bit samples in pairs. In three
+paired runs of the debug CLI per host, median import time fell from 10.06 to
+5.88 seconds on Windows and from 8.27 to 5.10 seconds on Linux under WSL2.
+All six pairs produced the same tile manifest and passed the byte checks.
+
 After changing `docs/features.json`, run `python tools/update_report.py` before
 verification. The dedicated `test_implementation_registry` module checks the
 compiled registry, evidence references and generated report together.

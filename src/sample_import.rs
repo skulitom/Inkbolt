@@ -203,6 +203,24 @@ fn normalize_png(
     {
         return Err(malformed());
     }
+    if n == output_channels {
+        match depth {
+            Depth::U8 => destination.copy_from_slice(source),
+            Depth::U16 => {
+                // Gray-alpha and RGBA rows both contain pairs of big-endian samples.
+                for (&[high1, low1, high2, low2], pair) in source
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(destination.as_chunks_mut::<4>().0)
+                {
+                    *pair = [low1, high1, low2, high2];
+                }
+            }
+            Depth::F32 => return Err(malformed()),
+        }
+        return Ok(());
+    }
     for (src, dst) in source
         .chunks_exact(n * unit)
         .zip(destination.chunks_exact_mut(output_channels * unit))
@@ -214,9 +232,7 @@ fn normalize_png(
                 b[0] = a[0];
             }
         }
-        if n == 1 || n == 3 {
-            dst[n * unit..].fill(255);
-        }
+        dst[n * unit..].fill(255);
     }
     Ok(())
 }
