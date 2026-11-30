@@ -214,6 +214,13 @@ character code 32 and becomes tracking on that part of the label. A
 following string starts after the last character's spacing. Native
 tracking, shaping and font-matching limits apply.
 
+Source builds after v0.87.0 retain horizontal scaling (`Tz`) and baseline
+rise (`Ts`) in each editable label's transform. Scaling affects the glyphs,
+character and word spacing, and signed adjustments in `TJ`. Rise moves the
+painted baseline. Subsequent lines use the original line origin and leading.
+A negative scale mirrors a label. Painted labels must have a nonsingular
+transform within the engine's coordinate bounds.
+
 Windows and Linux recovered identical documents and searchable PDFs from a
 rotated TrueType label and a single-byte CFF label. In MuPDF and Poppler,
 the recovered shorthand and the recovered absolute-position controls matched

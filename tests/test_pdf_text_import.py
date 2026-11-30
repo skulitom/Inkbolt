@@ -341,6 +341,36 @@ class EditablePdfText(unittest.TestCase):
             expected = self.open(pdf(label_objects(font, reference)), **options)['document']
             self.assertEqual(render(actual), render(expected))
 
+    def test_horizontal_scale_and_rise_preserve_runs_advances_and_saved_state(self):
+        font = searchable.font_bytes(cff=True)
+        self.install(font)
+        show = (b'2 Tw 1 Tc 50 Tz 3 Ts [( ) 200 (!)] TJ 125 Tz -2 Ts ( !) Tj 8 TL T* (!) Tj '
+                b'ET q -100 Tz 5 Ts BT 1 0 0 1 36 12 Tm (!) Tj ET Q BT 1 0 0 1 20 14 Tm (!) Tj')
+        # Independently positioned runs express the same six baselines, with
+        # the scale baked into Tm and no Tz or Ts anywhere in the reference.
+        reference = (b'2 Tw 1 Tc .5 0 0 1 4 27 Tm ( ) Tj .5 0 0 1 7.5 27 Tm (!) Tj '
+                     b'1.25 0 0 1 11.25 22 Tm ( !) Tj 1.25 0 0 1 4 14 Tm (!) Tj '
+                     b'-1 0 0 1 36 17 Tm (!) Tj 1.25 0 0 1 20 12 Tm (!) Tj')
+        inputs = pdf(byte_label_objects(font, show))
+        options = self.bind(pdf(byte_label_objects(font, b'(!) Tj')))
+        expected = self.open(pdf(byte_label_objects(font, reference)), **options)['document']
+        doc = self.open(inputs, **options)['document']
+        self.assertEqual(doc, expected)
+        labels = [i for i in doc['items'] if i['content']['type'] == 'text']
+        self.assertEqual([i['content']['frame']['text'] for i in labels], ['A','B','AB','B','B','B'])
+        changed = self.edit(doc, [dict(op='text_range', id=labels[2]['id'], start=1, end=2, text='A')])
+        self.assertEqual([i['transform'] for i in changed['items']], [i['transform'] for i in doc['items']])
+        saved = base64.b64decode(self.export(changed, 'require_searchable')['data'])
+        reopened = self.open(saved, **self.bind(saved))['document']
+        render = lambda d: self.invoke(dict(command='document.render', document=d, font_root=str(self.store)))['data']
+        self.assertEqual(render(changed), render(reopened))
+        self.assertNotEqual(render(changed), render(doc))
+        for bad, code in [(b'0 Tz (!) Tj','UNSUPPORTED'), (b'Ts (!) Tj','INVALID_PDF'),
+                          (b'10 20 Tz (!) Tj','INVALID_PDF')]:
+            error = self.open(pdf(byte_label_objects(font, bad)), 1, **options)
+            self.assertEqual(error['code'], code)
+            self.assertEqual(error['details']['object'], 4)
+
     def test_text_array_rejects_mismatched_operators_and_non_text_values(self):
         font = searchable.font_bytes()
         self.install(font)

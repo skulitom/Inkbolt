@@ -425,12 +425,13 @@ impl Execution {
                 "PDF clipping must be followed by an admitted path ending",
             ));
         }
-        if matches!(op, b"Tw" | b"Tc") {
-            let [spacing] = args(operands)?;
-            if op == b"Tw" {
-                self.state.word_spacing = spacing;
-            } else {
-                self.state.char_spacing = spacing;
+        if matches!(op, b"Tw" | b"Tc" | b"Tz" | b"Ts") {
+            let [value] = args(operands)?;
+            match op {
+                b"Tw" => self.state.word_spacing = value,
+                b"Tc" => self.state.char_spacing = value,
+                b"Tz" => self.state.text_scale_x = value / 100.,
+                _ => self.state.text_rise = value,
             }
             return Ok(());
         }
@@ -506,13 +507,15 @@ impl Execution {
                                 d.show_text(&self.state, self.text_matrix, bytes, loc)?
                             }
                             Value::Integer(_) | Value::Real(_) => {
-                                // Horizontal writing, with default text scaling.
+                                // Adjustment in thousandths of a text-space em.
                                 -number(part)? * (self.state.font_size / 1000.)
                             }
                             _ => return Err(invalid("TJ accepts only strings and numbers")),
                         };
-                        self.text_matrix =
-                            multiply(self.text_matrix, [1., 0., 0., 1., advance, 0.]);
+                        self.text_matrix = multiply(
+                            self.text_matrix,
+                            [1., 0., 0., 1., advance * self.state.text_scale_x, 0.],
+                        );
                         if !self.text_matrix.iter().all(|v| v.is_finite()) {
                             return Err(limit("PDF text matrix overflow"));
                         }

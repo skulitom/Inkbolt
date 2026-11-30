@@ -322,8 +322,16 @@ impl drawing::Drawing<'_> {
         .max(0.001);
         let transform = multiply(
             multiply(state.matrix, matrix),
-            [1., 0., 0., -1., 0., line.baseline],
+            [
+                state.text_scale_x,
+                0.,
+                0.,
+                -1.,
+                0.,
+                line.baseline + state.text_rise,
+            ],
         );
+        crate::geometry::validate_matrix(transform)?;
         self.add(
             state,
             Content::Text {
