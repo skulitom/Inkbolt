@@ -261,7 +261,15 @@ class VerificationTests(unittest.TestCase):
         self.assertIn('test-error', failed['output'])
         self.assertNotIn('memory', failed)
 
-    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux process-group states')
+    def test_darwin_group_probe_denied_with_live_then_zombie_members(self):
+        tables = [b' 89 Z\n 89 S+\n 12 R\n', b' 89 Z+\n 12 R\n']
+        with (patch.object(process.sys, 'platform', 'darwin'),
+              patch.object(process.os, 'killpg', side_effect=PermissionError, create=True),
+              patch.object(process.subprocess, 'check_output', side_effect=tables) as ps):
+            process.wait_for_group_exit(89)
+            self.assertEqual(ps.call_count, 2)
+
+    @unittest.skipUnless(sys.platform.startswith('linux') or sys.platform == 'darwin', 'POSIX process-group states')
     def test_group_cleanup_waits_for_live_members_and_accepts_unreaped_exit(self):
         with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.buffer.read(1)'],
                               start_new_session=True, stdin=subprocess.PIPE) as child:

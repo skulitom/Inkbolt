@@ -155,7 +155,17 @@ def wait_for_group_exit(pgid):
             os.killpg(pgid, 0)
         except ProcessLookupError:
             return
-        if sys.platform.startswith('linux'):
+        except PermissionError:
+            if sys.platform != 'darwin':
+                raise
+        if sys.platform == 'darwin':
+            # Darwin can return EPERM while a killed child awaits reaping.
+            # A live member must still finish even when the probe was denied.
+            table = subprocess.check_output(['/bin/ps', '-axo', 'pgid=,state='])
+            if not any(int(group) == pgid and not state.startswith(b'Z')
+                       for group, state in (line.split() for line in table.splitlines() if line.strip())):
+                return
+        elif sys.platform.startswith('linux'):
             # An init process can retain zombies, which still have a group ID.
             # Their file descriptors are closed and they cannot run again.
             for path in Path('/proc').iterdir():
@@ -221,6 +231,10 @@ def run(argv, root, timeout=None, env=None, observe_memory=False, *, separate_st
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+                except PermissionError:
+                    if sys.platform != 'darwin':
+                        raise
+                    # Confirm that no live group member remains after reaping below.
             if process:
                 if process.poll() is None:
                     process.kill()
