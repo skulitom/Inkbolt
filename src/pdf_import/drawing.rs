@@ -5,6 +5,7 @@ use crate::swatches::{PdfBlackPoint, ProfilePolicy};
 use crate::vector_canvas::ProcessSpace;
 use std::rc::Rc;
 
+mod shading;
 mod soft_mask;
 
 pub(super) struct Drawing<'a> {

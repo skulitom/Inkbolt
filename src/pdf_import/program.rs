@@ -414,6 +414,7 @@ impl Execution {
                     | b"f*"
                     | b"n"
                     | b"Do"
+                    | b"sh"
             )
         {
             return Err(unsupported(
@@ -735,6 +736,7 @@ impl Execution {
                 self.state.values = self.state.space.initial();
                 self.state.mask_fill_declared = true;
             }
+            b"sh" => d.shade(&self.state, resources, &name(operands)?, loc)?,
             b"ri" => self.state.intent = icc::intent(&name(operands)?)?,
             b"rg" | b"g" | b"k" | b"sc" | b"scn" => {
                 d.used_device_color_in_path |= !self.path.is_empty();

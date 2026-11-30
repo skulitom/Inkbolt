@@ -72,6 +72,114 @@ class EditablePdfPage(unittest.TestCase):
     def rgba(self, doc, scale=1):
         return bytes.fromhex(self.invoke(dict(command='document.render', document=doc, scale=scale))['data'])
 
+    def test_clipped_pdf_gradient_reopens_with_editable_stops_and_stable_extent(self):
+        from copy import deepcopy
+        from test_pdf_gradient_opacity import sheet
+        for kind in ('linear', 'radial'):
+            with self.subTest(kind=kind):
+                original = sheet(kind)
+                exported = self.invoke(dict(command='document.export', document=original, format='pdf'))
+                data = base64.b64decode(exported['data'])
+                def gradients(doc):
+                    return [i for i in doc['items'] if i['content']['type']=='vector'
+                            and isinstance(i['content'].get('fill'),dict)
+                            and i['content']['fill'].get('type')==kind]
+                reopened = self.read(data)['document']
+                fields = gradients(reopened)
+                self.assertEqual(len(fields), 2)  # Color shading and luminosity shading.
+                owner, = [i for i in fields if 'artwork_mask' in i]
+                field = deepcopy(owner['content']['fill'])
+                self.assertEqual([s['offset'] for s in field['stops']], [0,.5,.5,1,1])
+                self.assertEqual(field['end'] if kind=='linear' else field['radius'],
+                                 [56,0] if kind=='linear' else 30)
+                field['stops'][2]['color'] = [255,255,0,255]
+                changed = self.edit(reopened, [dict(op='fill', id=owner['id'], paint=field)])
+                self.assertNotEqual(self.rgba(reopened), self.rgba(changed))
+                for _ in range(2):
+                    artifact = self.invoke(dict(command='document.export', format='pdf', document=changed))
+                    changed = self.read(base64.b64decode(artifact['data']))['document']
+                    items = {i['id']: i for i in changed['items']}
+                    color, = [i for i in gradients(changed)
+                              if any(s['color']==[255,255,0,255] for s in i['content']['fill']['stops'])]
+                    recovered = color['content']['fill']
+                    container = color
+                    while 'artwork_mask' not in container and container.get('parent'):
+                        container = items[container['parent']]
+                    self.assertIn('artwork_mask', container)
+                    for key in ('stops','end' if kind=='linear' else 'radius'):
+                        self.assertEqual(recovered[key],field[key])
+
+    def test_axial_shading_preserves_clip_and_opacity_and_rejects_unrepresentable_functions(self):
+        base = (b'<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 32 0] /Extend [true true] '
+                b'/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>')
+        def make(definition, following=b''):
+            objects = page_objects(b'q 4 4 32 12 re W n 1 0 0 1 4 4 cm /Fade gs /G sh '+following+b' Q',
+                                   resources=b'<< /Shading << /G 5 0 R >> /ExtGState << /Fade << /ca .5 >> >> >>')
+            objects[5] = definition
+            return pdf(objects)
+        result = self.read(make(base))
+        doc = result['document']
+        shaded, = doc['items']
+        self.assertEqual(shaded['content']['geometry']['shape'], 'path')
+        self.assertEqual([m['item_id'] for m in result['mapping']], [shaded['id'], shaded['id']])
+        pix = self.rgba(doc)
+        def pixel(x,y): return pix[(48*y+x)*4:(48*y+x+1)*4]
+        self.assertEqual(pixel(3,30)[3],0)
+        self.assertEqual(pixel(36,30)[3],0)
+        self.assertEqual(pixel(20,30)[3],128)
+        self.assertLessEqual(abs(pixel(20,30)[0]-124),2)
+        self.assertLessEqual(abs(pixel(20,30)[2]-131),2)
+        shared = self.read(make(base,b'0 1 0 rg -4 -4 48 40 re f'))['document']
+        group, gradient, solid = shared['items']
+        self.assertTrue(group['clip']['enabled'])
+        self.assertEqual([gradient['parent'],solid['parent']],[group['id']]*2)
+        pix = self.rgba(shared)
+        self.assertEqual(pixel(3,30)[3],0)
+        self.assertGreater(pixel(20,30)[1],100)
+        for bad in (base.replace(b'/N 1',b'/N 2'),base.replace(b'1 0 0]',b'.5 0 0]'),
+                    base.replace(b'[true true]',b'[false true]'),base.replace(b'/DeviceRGB',b'/DeviceCMYK'),
+                    base.replace(b'/DeviceRGB',b'/DeviceGray'),
+                    base.replace(b'/N 1',b'/N 1 /Range [0 .5 0 1 0 1]')):
+            failure = self.read(make(bad),1)
+            self.assertEqual((failure['code'],failure['details']['object']),('UNSUPPORTED',4))
+
+    def test_direct_pdf_shading_retains_coordinates_and_function_until_a_stop_is_added(self):
+        from copy import deepcopy
+        for kind, coords in [(2,[4,16,28,16]), (3,[16,16,0,16,16,12])]:
+            with self.subTest(shading_type=kind):
+                objects = page_objects(b'q 2 2 28 28 re W n /G sh Q',
+                                       resources=b'<< /Shading << /G 5 0 R >> >>')
+                objects[5] = ('<< /ShadingType %d /Coords [%s] /ColorSpace /DeviceRGB /Extend [true true] '
+                              '/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>'
+                              % (kind, ' '.join(map(str,coords)))).encode()
+                document = self.read(pdf(objects))['document']
+                item, = document['items']
+                field = deepcopy(item['content']['fill'])
+                self.assertEqual([s['offset'] for s in field['stops']], [0,1])
+                for added_stop in (False, True):
+                    if added_stop:
+                        field['stops'].insert(1,dict(offset=.5,color=[0,255,0,255]))
+                        document = self.edit(document,[dict(op='fill',id=item['id'],paint=field)])
+                    reader = Pdf(self.invoke(dict(command='document.export',document=document,format='pdf')))
+                    shading, = [o for o in reader.objects.values() if isinstance(o,dict) and 'ShadingType' in o]
+                    function = reader.get(shading['Function'])
+                    if added_stop:
+                        self.assertEqual((function['FunctionType'],function['Bounds']), (3,[.5,1]))
+                        restored = self.read(reader.data)['document']
+                        painted, = [i for i in restored['items'] if i['content']['type']=='vector']
+                        ramp = deepcopy(painted['content']['fill'])
+                        self.assertEqual([s['offset'] for s in ramp['stops']], [0,.5,1,1])
+                        self.assertEqual(ramp['stops'][-2]['color'],ramp['stops'][-1]['color'])
+                        ramp['stops'][-1]['color'] = [255,255,0,255]
+                        edited = self.edit(restored,[dict(op='fill',id=painted['id'],paint=ramp)])
+                        new = Pdf(self.invoke(dict(command='document.export',document=edited,format='pdf')))
+                        shade, = [o for o in new.objects.values() if isinstance(o,dict) and 'ShadingType' in o]
+                        pieces = [new.get(ref) for ref in new.get(shade['Function'])['Functions']]
+                        self.assertEqual((pieces[-2]['C1'],pieces[-1]['C0'],pieces[-1]['C1']),
+                                         ([0,0,1],[1,1,0],[1,1,0]))
+                    else:
+                        self.assertEqual((shading['Coords'],shading['Domain'],function['FunctionType']), (coords,[0,1],2))
+
     def test_sampled_gray_mask_retains_native_codes_and_one_code_edits(self):
         for bits, inverted, mode in [(8, False, 'Luminosity'), (16, False, 'Luminosity'),
                                      (16, True, 'Luminosity'), (16, True, 'Alpha')]:

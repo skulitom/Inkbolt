@@ -40,24 +40,19 @@ pub(super) fn field(
 
 pub(super) fn artwork_field(
     writer: &mut Writer,
-    mut stream: Stream,
+    stream: Stream,
     mode: crate::artwork_masks::Mode,
     outside: f64,
     region: Option<([f64; 4], Matrix)>,
     transfer: Option<crate::artwork_masks::PdfForm>,
 ) -> Result<Field, Error> {
     let form = if let Some(([x, y, w, h], transform)) = region {
-        // Stream geometry is already in world coordinates. Retain the original
-        // form bounds and place them through the PDF form's own matrix.
+        // The caller supplies the contents in this form's coordinate system.
         let dictionary = format!(
             "/Type /XObject /Subtype /Form /BBox [{}] /Matrix [{}] /Group << /S /Transparency /CS /DeviceGray /I true >> /Resources {}",
             numbers(&[x, y, x + w, y + h])?,
             numbers(&transform)?,
             stream.dictionary(None)
-        );
-        stream.content.insert_str(
-            0,
-            &format!("{} cm\n", numbers(&geometry::inverse(transform)?)?),
         );
         writer.form(&dictionary, &stream)?
     } else {

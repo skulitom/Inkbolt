@@ -226,6 +226,33 @@ before the client launched. Its recorded trial used a fresh workspace.
 | GPT-6.1 Sol | 30 | 2 | 116 s | 379,339 |
 | GPT-6 Luna | 60 | 8 | 168 s | 722,447 |
 
+### Editing an axial or radial shading
+
+Source builds after v0.87.0 can reopen a PDF shading as an editable
+linear or radial gradient. The drawing matrix places the gradient, and
+the current clip bounds its painted area. Stitched linear intervals retain
+their stop positions and abrupt color changes. A radial fill needs
+concentric circles starting at radius zero. Both ends of the gradient
+must use padding.
+
+A direct two-stop ramp keeps its original extent and PDF function when an
+endpoint color changes. Adding an intermediate stop produces a stitched
+function. An explicit constant interval after the ramp retains its own
+right-edge color, which can be edited independently of the preceding stop.
+
+The importer accepts unremapped DeviceRGB shading colors that have exact
+eight-bit components at their stops. A DeviceGray shading inside
+a luminosity mask can supply a separate, editable opacity ramp. For another
+stop color, copy the recovered fill, change the stop and apply the `fill`
+operation to that item. Other shading functions, color spaces and precision
+requirements receive a located error.
+
+Windows and native Linux each opened an independently drawn axial ramp and
+a concentric radial ramp, changed the blue endpoint to green, and reopened
+the edited PDF. Both hosts wrote the same four PDFs. MuPDF, Poppler and
+Ghostscript each matched every pixel of all four independent references
+at 72, 144 and 288 dpi (36 comparisons).
+
 ### Editing a painted label
 
 Source builds after v0.85.1 can reopen a horizontal PDF label as native text.
@@ -819,7 +846,19 @@ transfer. On diagnostic copies, replacing that transfer exposed another
 unsupported mask operation on every one of those pages. On the original
 files, 36 other pages stopped at a mask drawing operator, 12 at a mask
 group declaration and 11 at an Indexed color space with a profiled base.
-These are outstanding editable-import cases.
+The shaded-fill work subsequently raised the result to **146 of 256 pages**.
+The original 122 deliveries remained byte-identical. Windows and native
+Linux agreed on every admission, refusal and delivered PDF.
+
+The 24 newly opened pages include clipped gradients, opacity masks and
+knockout groups. At the three sizes, MuPDF matched 40 of 72 comparisons
+exactly (largest channel difference 6 out of 255), Ghostscript matched
+53 of 72 (largest difference 3), and Poppler matched 25 of 72 (largest
+difference 255). On one axial fill at 72 dpi, all 123 Poppler pixels that
+differed by more than six codes lay on the bottom or right clip edge.
+Check delivery in the intended reader when exact edge appearance matters.
+Reversed mask transfers, additional mask group types and profiled palettes
+remain open.
 
 ### Opening writer-generated drawing and image pages
 

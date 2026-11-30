@@ -528,9 +528,10 @@ fn gradient(
     stream: &mut Stream,
     field: &crate::paint::Field,
     paint_matrix: Matrix,
+    mask: Option<usize>,
 ) -> Result<(), Error> {
     use crate::paint::{Field, Interpolation, Spread};
-    let (kind, coordinates, stops, spread, space) = match field {
+    let (kind, mut coordinates, stops, spread, space) = match field {
         Field::Linear {
             start,
             end,
@@ -540,12 +541,7 @@ fn gradient(
             ..
         } => (
             2,
-            vec![
-                start[0],
-                start[1],
-                2.0 * end[0] - start[0],
-                2.0 * end[1] - start[1],
-            ],
+            vec![start[0], start[1], end[0], end[1]],
             stops,
             spread,
             space,
@@ -559,14 +555,7 @@ fn gradient(
             ..
         } => (
             3,
-            vec![
-                center[0],
-                center[1],
-                0.0,
-                center[0],
-                center[1],
-                2.0 * radius,
-            ],
+            vec![center[0], center[1], 0.0, center[0], center[1], *radius],
             stops,
             spread,
             space,
@@ -596,7 +585,19 @@ fn gradient(
     // Extend the function beyond the final stop so its right-continuous value
     // supplies padding even when offset 1 is a discontinuity. Doubling both the
     // shading extent and domain preserves the original gradient slope.
-    positions.push(2.0);
+    // Color and opacity fields for translucent artwork share the stitched
+    // sampling grid, including when the artwork is placed on a marked sheet.
+    let direct = matches!(stops.as_slice(), [a, b]
+        if a.offset == 0. && b.offset == 1. && a.color[3] == 255 && b.color[3] == 255);
+    if !direct {
+        positions.push(2.0);
+        if kind == 2 {
+            coordinates[2] = 2.0 * coordinates[2] - coordinates[0];
+            coordinates[3] = 2.0 * coordinates[3] - coordinates[1];
+        } else {
+            coordinates[5] *= 2.0;
+        }
+    }
     let coords = numbers(&coordinates)?;
     let transform = numbers(&geometry::multiply(paint_matrix, field.transform()))?;
     let channels = if stream.scalar_artwork {
@@ -637,6 +638,10 @@ fn gradient(
         writer.page_requires_backdrop = true;
         writer.gradient_opacity_masks += 1;
     }
+    if let Some(mask) = mask {
+        stream.use_resource("ExtGState", mask, "gs");
+        writer.page_requires_backdrop = true;
+    }
     stream.content.push_str(&format!("{transform} cm\n"));
     stream.use_resource("Shading", color, "sh");
     Ok(())
@@ -664,6 +669,7 @@ fn gradient_shading(
         let [r, g, b, a] = color.map(|v| f64::from(v) / 255.0);
         match channels {
             ShadingChannels::Rgb => numbers(&[r, g, b]),
+            ShadingChannels::Luminance if r == g && g == b => number(r),
             ShadingChannels::Luminance => number(crate::artwork_masks::encoded_luminance(r, g, b)),
             ShadingChannels::Alpha => number(a),
         }
@@ -685,6 +691,10 @@ fn gradient_shading(
             "<< /FunctionType 2 /Domain [0 1] /C0 [{c0}] /C1 [{c1}] /N 1 >>"
         ))?;
         functions.push(format!("{f} 0 R"));
+    }
+    if functions.len() == 1 {
+        let function = &functions[0];
+        return writer.add(format!("<< /ShadingType {kind} /ColorSpace /{space} /Domain [0 1] /Coords [{coords}] /Function {function} /Extend [true true] >>"));
     }
     let bounds = numbers(&positions[1..positions.len() - 1])?;
     let function = writer.add(format!(
@@ -754,7 +764,7 @@ fn paint(
     stream.content.push_str("q\n");
     if let Paint::Field(field) = paint {
         clip(writer, stream, shape, shape_matrix, rule)?;
-        gradient(writer, stream, field, paint_matrix)?;
+        gradient(writer, stream, field, paint_matrix, None)?;
     } else {
         flat_paint(writer, stream, paint)?;
         stream.path(writer, shape, shape_matrix)?;
@@ -1226,6 +1236,26 @@ fn items(
         writer.control.check()?;
         let item = &document.items[i];
         let world = scene::world_transform(document, i)?;
+        if !writer.native_inks
+            && !output.scalar_artwork
+            && knockout_group.is_none()
+            && union.is_none()
+            && let Some(mask) = resources.artwork_masks.get(&item.id)
+            && item
+                .artwork_mask
+                .as_ref()
+                .is_some_and(|m| m.pdf_form.is_some())
+            && let Some((field, geometry, rule)) = artwork::opaque_shading(item)
+        {
+            // Paint the recoverable mask on the primitive before the gradient
+            // transform. A separate isolated form changes clipped stroke edges.
+            output.content.push_str("q\n");
+            item_clip(writer, output, item, world, false)?;
+            clip(writer, output, geometry, world, rule)?;
+            gradient(writer, output, field, world, Some(mask.paint))?;
+            output.content.push_str("Q\n");
+            continue;
+        }
         if output.scalar_artwork
             && let Content::Samples { grid } = &item.content
             && let Some(decode) = grid.pdf_gray_decode

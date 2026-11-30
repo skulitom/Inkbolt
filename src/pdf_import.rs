@@ -439,6 +439,7 @@ fn read_page(
         matrix,
         page.get(b"Group".as_slice()),
     )?;
+    drawing.fold_shading_clips();
     let native = drawing.native_page()?;
     let placement_blending = options
         .as_placement

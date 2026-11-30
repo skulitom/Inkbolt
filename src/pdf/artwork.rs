@@ -1,6 +1,65 @@
 use super::*;
 use crate::artwork_masks::{self, Mode};
 
+pub(super) fn opaque_shading(item: &Item) -> Option<(&crate::paint::Field, &Geometry, FillRule)> {
+    let Content::Vector {
+        geometry,
+        fill: Some(Paint::Field(field)),
+        fill_rule,
+        stroke: None,
+    } = &item.content
+    else {
+        return None;
+    };
+    let (crate::paint::Field::Linear { stops, .. } | crate::paint::Field::Radial { stops, .. }) =
+        field
+    else {
+        return None;
+    };
+    (item.blend == BlendMode::Normal
+        && item.mask.is_none()
+        && stops.iter().all(|s| s.color[3] == 255))
+    .then_some((field, geometry, *fill_rule))
+}
+
+/// When the mask consists solely of a shading that fills its form, the PDF
+/// form box already clips it. Paint in source coordinates to keep hard-stop
+/// colors aligned with the corresponding page gradient.
+fn full_form_shading<'a>(
+    document: &'a Document,
+    instance: &Document,
+    mask: &artwork_masks::Mask,
+    region: &Geometry,
+) -> Result<Option<&'a crate::paint::Field>, Error> {
+    if mask.mode != Mode::Luminance
+        || mask.region_transform != identity()
+        || instance.items.len() != 2
+    {
+        return Ok(None);
+    }
+    let Some(child) = instance
+        .items
+        .iter()
+        .find(|i| i.parent.as_deref() == Some(&mask.source))
+    else {
+        return Ok(None);
+    };
+    let source = &document.items[scene::index(document, &mask.source)?];
+    let item = &document.items[scene::index(document, &child.id)?];
+    let unchanged = |i: &Item| {
+        i.visible
+            && i.opacity == 1.
+            && i.fill_opacity == 1.
+            && i.blend == BlendMode::Normal
+            && i.clip.is_none()
+            && i.artwork_mask.is_none()
+            && i.transform == identity()
+    };
+    Ok(opaque_shading(item)
+        .filter(|(_, geometry, _)| *geometry == region && unchanged(source) && unchanged(item))
+        .map(|(field, _, _)| field))
+}
+
 pub(super) fn prepare(
     writer: &mut Writer,
     document: &Document,
@@ -54,7 +113,13 @@ pub(super) fn prepare(
         {
             clip(writer, &mut stream, region, region_world, FillRule::Nonzero)?;
         }
-        if !mask.clip_region || region.is_some() {
+        let local_shading = match (form_region, &region) {
+            (Some(_), Some(geometry)) => full_form_shading(document, &instance, mask, geometry)?,
+            _ => None,
+        };
+        if let Some(field) = local_shading {
+            gradient(writer, &mut stream, field, identity(), None)?;
+        } else if !mask.clip_region || region.is_some() {
             let resources = PageResources {
                 layouts,
                 scalar_luminosity: mask.mode == Mode::Luminance && mask.pdf_form.is_some(),
@@ -84,6 +149,15 @@ pub(super) fn prepare(
                 None,
             )
             .map_err(|e| e.at_item(&owner.id))?;
+        }
+        if local_shading.is_none()
+            && let Some((_, transform)) = form_region
+        {
+            // Other mask artwork is already expressed in sheet coordinates.
+            stream.content.insert_str(
+                0,
+                &format!("{} cm\n", numbers(&geometry::inverse(transform)?)?),
+            );
         }
         let parent = owner
             .parent
