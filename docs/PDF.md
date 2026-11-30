@@ -212,6 +212,20 @@ editable snapshots at all three revisions. Against separately drawn controls,
 MuPDF and Ghostscript matched all 108 RGB and printing-plate comparisons
 at 72, 144 and 288 dpi. MuPDF also matched every character and its origin.
 
+Two agents received the sheet, two source graphics, editable font and license.
+Both delivered the revised PDF and snapshot with both frames movable, the
+lower A changed to B, the upper AB untouched and all five inputs unchanged.
+MuPDF matched the controls for page boxes, text positions, RGB and all five
+plates. Windows and Linux each reproduced the agent's delivered PDF from
+its snapshot and font store. Each model ran once through Codex CLI with
+medium reasoning. The smaller model's first workspace failed a write check
+before the client launched. Its recorded trial used a fresh workspace.
+
+| Model | Native calls | Rejected calls | Client time | Input + output tokens |
+| --- | ---: | ---: | ---: | ---: |
+| GPT-6.1 Sol | 30 | 2 | 116 s | 379,339 |
+| GPT-6 Luna | 60 | 8 | 168 s | 722,447 |
+
 ### Editing a painted label
 
 Source builds after v0.85.1 can reopen a horizontal PDF label as native text.
@@ -783,6 +797,29 @@ verification manifests have SHA-256
 for `7110560` and
 `ea3fc204a46dc671cfdd98973bc5aaf396011a5ca7f07d038f45be8d3917da82`
 for `ddb4c71`.
+
+### Reopening Inkbolt's own vector output
+
+A separate check at `ad99512` collected 252 distinct PDF files produced by
+nine public vector-export test modules. They included 256 pages with paths,
+outlined text, gradients, masks, blends, marks and knockout artwork. Windows
+and Linux reopened and exported **122 of 256 pages**, with identical PDFs on
+both hosts. These figures describe this fixture set. The 35 archived print
+proofs above were a separate test.
+
+For the 122 reopened pages, MuPDF matched **348 of 366** RGBA comparisons
+and Poppler matched **354 of 366** RGB comparisons. Both readers matched all
+three sizes on 110 pages. The requested resolutions were 72, 144 and 288 dpi,
+with the longest edge capped at 1,024 pixels for one comparison. The largest
+Poppler difference occurred on a geometric clip. Outlined text and blending
+also accounted for differences.
+
+The most common first refusal affected 56 pages with a reversed soft-mask
+transfer. On diagnostic copies, replacing that transfer exposed another
+unsupported mask operation on every one of those pages. On the original
+files, 36 other pages stopped at a mask drawing operator, 12 at a mask
+group declaration and 11 at an Indexed color space with a profiled base.
+These are outstanding editable-import cases.
 
 ### Opening writer-generated drawing and image pages
 
