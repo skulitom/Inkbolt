@@ -503,6 +503,9 @@ fn read_page(
     if drawing.used_text_setup {
         losses.push("Unpainted PDF text setup produced no editable item. Font selection and line leading remain in the source PDF.");
     }
+    if drawing.used_alpha_group_blend {
+        losses.push("Isolated blend groups retain editable opacity in the alpha mask. On pages with nested masks, re-exported coverage can differ in print renderers.");
+    }
     if drawing.used_indexed_fill {
         losses.push("Indexed PDF fills retain the selected colors. The original palette and its indices remain in the source PDF.");
     }

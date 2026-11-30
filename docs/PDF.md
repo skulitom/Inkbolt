@@ -41,7 +41,10 @@ at the `gs` operator and respects save, restore and `/SMask /None`. An ordinary
 form inherits the mask for each painted path. A transparency group receives
 one mask on its combined artwork.
 
-Alpha masks retain the path geometry and opacity. Luminosity masks support
+Alpha masks retain the path geometry and opacity. An isolated group inside
+an alpha mask can retain Multiply, Screen or Exclusion. Its opacity can
+be edited after import. These three group blends require every reference
+to that mask source to use alpha coverage. Luminosity masks support
 DeviceGray fills on any unit gray backdrop. Both support clipping and nested vector
 forms. PDF delivery retains the mask form's bounds and its coverage transfer.
 Admitted transfers include identity, a proportional ramp, a reversed ramp
@@ -875,6 +878,17 @@ used alpha coverage and the other a grayscale Difference blend. Editing
 the mask and reopening the PDF produced identical results on Windows and
 Linux. The original and edited deliveries matched all 36 pixel comparisons
 across the three readers at 72, 144 and 288 dpi.
+
+Isolated blend groups in alpha masks bring the result to **163 of 256
+pages**. All 147 earlier PDF deliveries are byte-identical. Of the 48
+comparisons for the additional 16 pages, Poppler matched all 48, MuPDF
+matched 39 (largest channel difference 3), and Ghostscript matched 12
+(largest difference 159). Some deeply nested masks change the interior
+color of a shape in Ghostscript. The import receipt reports this limit.
+Three independent controls exercised Multiply, Screen and Exclusion
+over partially transparent artwork. After changing each group's opacity
+from 50% to 75%, the original and edited PDFs matched all 54 comparisons
+across the three readers and three resolutions.
 
 The standard item budget stopped 31 pages. Retrying those pages with
 `resource_profile: "large_vector"` reached the 32 artwork-mask reference

@@ -204,6 +204,15 @@ pub(crate) fn validate(document: &Document) -> Result<(), Error> {
     }
     let mut edges = BTreeMap::<&str, Vec<&str>>::new();
     let mut gray_blend_sources = HashSet::new();
+    let mut alpha_only = HashMap::new();
+    for mask in document
+        .items
+        .iter()
+        .filter_map(|i| i.artwork_mask.as_ref())
+    {
+        let exclusively_alpha = alpha_only.entry(mask.source.as_str()).or_insert(true);
+        *exclusively_alpha &= mask.mode == Mode::Alpha;
+    }
     for (i, item) in document.items.iter().enumerate() {
         if let Some(source) = source_owner(document, i)? {
             if document.items[source].parent.is_some() {
@@ -238,16 +247,23 @@ pub(crate) fn validate(document: &Document) -> Result<(), Error> {
                             ..
                         }
                 );
+            // These blend functions change color while source-over coverage is
+            // independent of the colors. Retain the mode on the isolated group.
+            let supported_blend = match item.blend {
+                BlendMode::Normal | BlendMode::ColorDodge | BlendMode::Difference => true,
+                BlendMode::Multiply | BlendMode::Screen | BlendMode::Exclusion => {
+                    matches!(item.content, Content::Group { isolated: true, .. })
+                        && alpha_only.get(document.items[source].id.as_str()) == Some(&true)
+                }
+                _ => false,
+            };
             if !supported_content
                 || item.content.is_knockout()
                 || i == source && item.artwork_mask.is_some()
                 || item.mask.is_some()
                 || item.clip_to.is_some()
                 || !item.filters.is_empty()
-                || !matches!(
-                    item.blend,
-                    BlendMode::Normal | BlendMode::ColorDodge | BlendMode::Difference
-                )
+                || !supported_blend
             {
                 return Err(Error::new(
                     "UNSUPPORTED",

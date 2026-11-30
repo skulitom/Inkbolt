@@ -37,6 +37,7 @@ pub(super) struct Drawing<'a> {
     pub used_indexed_fill: bool,
     pub used_device_color_in_path: bool,
     pub used_text_setup: bool,
+    pub used_alpha_group_blend: bool,
     active: BTreeSet<Id>,
     mask_depth: usize,
     pub remaining_bytes: usize,
@@ -497,6 +498,7 @@ impl<'a> Drawing<'a> {
             used_indexed_fill: false,
             used_device_color_in_path: false,
             used_text_setup: false,
+            used_alpha_group_blend: false,
             active: BTreeSet::new(),
             mask_depth: 0,
             remaining_bytes: vector_native::MAX_DECODED_BYTES,
@@ -898,6 +900,9 @@ impl<'a> Drawing<'a> {
             })
             .transpose()?;
         let is_group = group.as_ref().map(|g| g.isolated);
+        self.used_alpha_group_blend |= is_group == Some(true)
+            && state.mask_source == Some(crate::artwork_masks::Mode::Alpha)
+            && state.blend != BlendMode::Normal;
         next.calibrated_blend = self.blend_profile.is_some();
         if is_group == Some(false) && state.blend != BlendMode::Normal {
             return Err(unsupported(
