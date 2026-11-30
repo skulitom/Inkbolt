@@ -8,6 +8,7 @@ pub(super) enum FillSpace {
     Rgb,
     Cmyk,
     ProcessPlates([bool; 4]),
+    NoColorants,
     Registration,
     Spot(String),
     ProfiledSpot(String),
@@ -55,7 +56,7 @@ impl FillSpace {
                     .map(Self::Profile);
             }
             if family.named(b"DeviceN") {
-                return print::process_plates(drawing, parts).map(Self::ProcessPlates);
+                return print::process_plates(drawing, parts);
             }
             if family.named(b"Separation") {
                 return print::separation(drawing, parts, default_rgb);
@@ -74,7 +75,9 @@ impl FillSpace {
 
     pub fn initial(&self) -> [f64; 4] {
         match self {
-            Self::Spot(_) | Self::ProfiledSpot(_) | Self::Registration => [1., 0., 0., 0.],
+            Self::Spot(_) | Self::ProfiledSpot(_) | Self::Registration | Self::NoColorants => {
+                [1., 0., 0., 0.]
+            }
             Self::ProcessPlates(_) => [1.; 4],
             Self::Cmyk => [0., 0., 0., 1.],
             _ => [0.; 4],
@@ -122,6 +125,13 @@ impl FillSpace {
                 return Ok(named(
                     profiles.swatch(p, values, policy, swatches)?,
                     1.,
+                    None,
+                ));
+            }
+            Self::NoColorants => {
+                return Ok(named(
+                    crate::swatches::import_process_cmyk(swatches, "pdf", [0.; 4])?,
+                    a,
                     None,
                 ));
             }

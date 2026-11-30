@@ -129,41 +129,55 @@ impl State {
             },
         }
     }
+    fn mask_paint(&self, mode: crate::artwork_masks::Mode) -> Result<crate::paint::Paint, Error> {
+        let named_alpha = mode == crate::artwork_masks::Mode::Alpha
+            && matches!(
+                self.space,
+                color::FillSpace::ProcessPlates(_) | color::FillSpace::Spot(_)
+            );
+        let gray_dodge =
+            mode == crate::artwork_masks::Mode::Luminance && self.blend == BlendMode::ColorDodge;
+        if self.fill_overprint && !named_alpha || self.blend != BlendMode::Normal && !gray_dodge {
+            return Err(unsupported(
+                "PDF mask artwork requires normal fills or a DeviceGray luminosity Color Dodge blend. Only alpha masks admit named-plate overprint.",
+            ));
+        }
+        let gray = match mode {
+            crate::artwork_masks::Mode::Alpha => 1.,
+            crate::artwork_masks::Mode::Luminance
+                if self.mask_fill_declared && matches!(self.space, color::FillSpace::Gray) =>
+            {
+                self.values[0]
+            }
+            _ => {
+                return Err(unsupported(
+                    "PDF luminosity mask artwork requires an unambiguous DeviceGray fill",
+                ));
+            }
+        };
+        Ok(crate::paint::Paint::Precise(crate::paint::Precise {
+            rgba: [gray, gray, gray, self.alpha],
+        }))
+    }
     pub fn fill_paint(
         &self,
         swatches: &mut print::Swatches,
         profiles: &mut icc::Profiles,
     ) -> Result<crate::paint::Paint, Error> {
         if let Some(mode) = self.mask_source {
-            let named_alpha = mode == crate::artwork_masks::Mode::Alpha
-                && matches!(
-                    self.space,
-                    color::FillSpace::ProcessPlates(_) | color::FillSpace::Spot(_)
-                );
-            let gray_dodge = mode == crate::artwork_masks::Mode::Luminance
-                && self.blend == BlendMode::ColorDodge;
-            if self.fill_overprint && !named_alpha || self.blend != BlendMode::Normal && !gray_dodge
+            if !matches!(self.space, color::FillSpace::NoColorants) {
+                return self.mask_paint(mode);
+            }
+            // Native PDF must paint the original operand here. Readers differ
+            // about the alpha produced by an otherwise colorless shape.
+            if mode != crate::artwork_masks::Mode::Alpha
+                || !self.native_cmyk_page
+                || !self.fill_overprint
             {
                 return Err(unsupported(
-                    "PDF mask artwork requires normal fills or a DeviceGray luminosity Color Dodge blend. Only alpha masks admit named-plate overprint.",
+                    "A PDF mask containing DeviceN /None requires an overprinting colorless shape in an alpha mask on a DeviceCMYK page",
                 ));
             }
-            let gray = match mode {
-                crate::artwork_masks::Mode::Alpha => 1.,
-                crate::artwork_masks::Mode::Luminance
-                    if self.mask_fill_declared && matches!(self.space, color::FillSpace::Gray) =>
-                {
-                    self.values[0]
-                }
-                _ => {
-                    return Err(unsupported(
-                        "PDF luminosity mask artwork requires an unambiguous DeviceGray fill",
-                    ));
-                }
-            };
-            return Ok(crate::paint::Paint::Precise(crate::paint::Precise {
-                rgba: [gray, gray, gray, self.alpha],
-            }));
         }
         if !matches!(
             self.space,
@@ -187,7 +201,11 @@ impl State {
                 "PDF ICCBased process overprint cannot be recovered as device CMYK overprint",
             ));
         }
-        if matches!(self.space, color::FillSpace::ProcessPlates(_)) && !self.fill_overprint {
+        if matches!(
+            self.space,
+            color::FillSpace::ProcessPlates(_) | color::FillSpace::NoColorants
+        ) && !self.fill_overprint
+        {
             return Err(unsupported(
                 "Explicit PDF process plates require a nonstroking overprint",
             ));
@@ -208,7 +226,9 @@ impl State {
             let named_plate = self.native_cmyk_page
                 && matches!(
                     self.space,
-                    color::FillSpace::ProcessPlates(_) | color::FillSpace::Spot(_)
+                    color::FillSpace::ProcessPlates(_)
+                        | color::FillSpace::NoColorants
+                        | color::FillSpace::Spot(_)
                 );
             if self.blend != BlendMode::Normal
                 || !named_plate && (self.alpha != 1. || self.in_isolated_or_faded_form)
@@ -218,6 +238,7 @@ impl State {
                 ));
             }
             reference.overprint = match self.space {
+                color::FillSpace::NoColorants => crate::swatches::Overprint::NoColorants,
                 color::FillSpace::ProcessPlates(plates) => {
                     crate::swatches::Overprint::ProcessPlates(plates)
                 }
@@ -494,6 +515,12 @@ impl<'a> Drawing<'a> {
         let id = format!("pdf-{}", self.document.items.len() + 1);
         if state.mask_source.is_none() {
             self.record_paint(state, &content, opacity, blend, loc)?;
+        } else if let Content::Vector {
+            fill: Some(crate::paint::Paint::Named(r)),
+            ..
+        } = &content
+        {
+            self.painted_swatches.insert(r.swatch.clone());
         }
         let artwork_mask = if matches!(content, Content::Group { .. } | Content::MaskSource {}) {
             None

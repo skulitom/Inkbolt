@@ -323,6 +323,22 @@ omitted colorants. Native PDF export and `document.prepress` both use the
 saved selection. Named-plate overprint inside an alpha mask contributes the
 path's opacity to that mask.
 
+A DeviceN space whose sole colorant is `/None` addresses no printing
+plate. Inkbolt retains a normally blended overprinting path of this type
+as a zero CMYK process swatch with `"overprint":"no_colorants"`. The
+reference keeps its original tint, including the default tint of one.
+The accepted calculator consumes one tint and supplies four zero alternate
+components. PDF delivery retains the DeviceN operand and the editable path.
+On a DeviceCMYK page the same overprinting operand can appear inside an
+alpha mask. MuPDF and Ghostscript counted its shape toward opacity. Poppler
+left the region clear. Native PDF delivery retains the operand so that each
+reader reproduces its own source. Inkbolt's native plate evaluation uses
+the shape opacity. Other mask modes and colorless mask shapes with overprint
+disabled receive a located refusal. Twelve controls covered zero, fractional,
+full and default tints on the page and inside isolated or nonisolated forms.
+Their exports matched all 468 reader comparisons. The overprinting alpha
+mask matched all 21 RGB and plate comparisons. [PDF color space specification](https://pdf-issues.pdfa.org/32000-2-2020/clause08.html)
+
 A separate clipped sheet exercised all 15 nonempty process-plate selections.
 Changing the cyan-and-yellow path's opacity from 50% to 87.5% preserved the
 other fourteen paints. The original and edited deliveries matched independently
@@ -542,7 +558,12 @@ across the three readers.
 
 One remaining proof uses a 16-bit grayscale image inside a luminosity mask.
 The other selects a DeviceN space containing only the special colorant
-`/None`, which addresses no printing plate. Both stop with a located refusal.
+`/None`, which addresses no printing plate. Both originally stopped with a located refusal. With the colorless-operand
+support described above, Windows and Linux now reopen and export 34 of the
+same 35 proofs. All 34 snapshot and PDF pairs match across hosts.
+MuPDF and Poppler matched all 630 RGB and separation comparisons.
+Ghostscript matched all 624 RGB and plate comparisons at 72, 144 and 288 dpi. The 16-bit sampled mask remains
+open.
 
 Six smaller display-PDF controls distinguish ordinary forms from transparency
 groups. With two overlapping paths under a proportional mask, MuPDF rendered
@@ -567,6 +588,36 @@ separately authored 75% reference. The 50% input failed that comparison.
 Each rejected call omitted a repeated `field:` prefix during schema lookup.
 Both clients recovered. One earlier Sol launch failed the sandbox recorder's
 write probe before the model ran. These are two completed trials of one edit.
+
+
+### Editing one fill inside four nested masks
+
+A 48 by 40 point CMYK proof has a Reed spot plate and four linked
+luminosity masks. Two agents received the same source and were asked to
+change the gray base of the innermost mask from 25% to 10%, keep all three
+bands and deliver a native PDF with an editable snapshot. The independent
+reference changes one gray operand in the source PDF. Its other operators,
+object offsets and resources stay identical.
+
+| Codex CLI model on Windows build `7d2e559` | Result | Native calls | Time |
+| --- | --- | ---: | ---: |
+| GPT-6.1 Sol | Changed only the requested mask fill. The snapshot reproduced the PDF on Windows and Linux. All 39 RGB and plate comparisons matched the reference. | 21 | 80 s |
+| GPT-6 Luna | Delivered both files and the snapshot reproduced the PDF on both hosts. It recolored the printed process path and left the mask base at 25%. All 39 comparisons differed. | 19 | 142 s |
+
+To locate the editable fill, read the painted item's `artwork_mask.source`.
+List the children of that source, follow any nested mask reference, and
+check the candidate child's parent, geometry and current fill. An agent can
+then use the child's ID in a `fill` edit. A follow-up Luna trial received
+these instructions but stopped at command discovery before importing the
+page. Its three guessed command names all returned a bare error in workspace
+mode. The CLI `--help` response contained the discovery index. Each model
+attempt above used an external evaluation configuration.
+
+On the candidate with discovery links for unknown commands, Luna received
+the same follow-up brief. It changed the intended fill in 99 seconds with
+18 native calls. Its snapshot reproduced the delivery on both operating
+systems and all 39 reader comparisons matched. That run used known command
+names throughout, so it did not exercise the new error response.
 
 ### Editing registration marks
 

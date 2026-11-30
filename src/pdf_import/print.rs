@@ -36,7 +36,7 @@ pub(super) fn spot_id(plate: &str) -> String {
 pub(super) fn process_plates(
     drawing: &mut drawing::Drawing,
     parts: &[Value],
-) -> Result<[bool; 4], Error> {
+) -> Result<color::FillSpace, Error> {
     let pdf = drawing.pdf;
     let [_, names, alternate, function] = parts else {
         return Err(unsupported(
@@ -55,6 +55,9 @@ pub(super) fn process_plates(
     let mut next = 0;
     for v in names {
         let v = pdf.resolve(v)?;
+        if names.len() == 1 && v.named(b"None") {
+            break;
+        }
         let i = [b"Cyan".as_slice(), b"Magenta", b"Yellow", b"Black"]
             .iter()
             .position(|name| v.named(name))
@@ -134,7 +137,11 @@ pub(super) fn process_plates(
     {
         return Err(fail());
     }
-    Ok(plates)
+    Ok(if mask == 0 {
+        color::FillSpace::NoColorants
+    } else {
+        color::FillSpace::ProcessPlates(plates)
+    })
 }
 
 pub(super) fn separation(

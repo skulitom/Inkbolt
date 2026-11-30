@@ -91,6 +91,7 @@ fn overprint_process(
     stream: &mut Stream,
     values: &[f64],
     policy: Overprint,
+    tint: f64,
 ) -> Result<(), Error> {
     let mut mask = 0u8;
     let mut names = Vec::new();
@@ -108,7 +109,11 @@ fn overprint_process(
     }
     if mask == 0 {
         names.push("/None");
-        tints.push(0.0);
+        tints.push(if policy == Overprint::NoColorants {
+            tint
+        } else {
+            0.
+        });
     }
     let space = if let Some(&id) = writer.process_overprint_spaces.get(&mask) {
         id
@@ -226,10 +231,10 @@ pub(super) fn paint(
                 .content
                 .push_str(&format!("{} rg\n", numbers(&values)?)),
             Process::Cmyk { .. }
-                if matches!(p.overprint, Overprint::ProcessPlates(_))
+                if p.overprint.has_explicit_colorants()
                     || overprint && writer.form_depths.is_some() =>
             {
-                overprint_process(writer, stream, &values, p.overprint)?;
+                overprint_process(writer, stream, &values, p.overprint, p.tint)?;
             }
             Process::Cmyk { .. } => stream
                 .content

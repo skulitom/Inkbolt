@@ -24,8 +24,8 @@ pub(super) fn prepare(
         // even when the surrounding artwork is delivered on native plates.
         if writer.native_inks
             && !instance.swatches.is_empty()
-            && let Some(resolved) =
-                crate::swatches::evaluate(&instance).map_err(|e| e.at_item(&owner.id))?
+            && let Some(resolved) = crate::swatches::evaluate_mask(&instance, mask.mode, true)
+                .map_err(|e| e.at_item(&owner.id))?
         {
             instance = resolved;
         }

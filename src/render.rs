@@ -1630,7 +1630,8 @@ pub(crate) fn plan_artwork_masks(
         let item = &document.items[i];
         let mask = item.artwork_mask.as_ref().unwrap();
         let instance = crate::artwork_masks::instance(document, mask, placement.source_to_sheet)?;
-        let instance = crate::swatches::evaluate(&instance)?.unwrap_or(instance);
+        let instance =
+            crate::swatches::evaluate_mask(&instance, mask.mode, false)?.unwrap_or(instance);
         validate(&instance).map_err(|e| e.at_item(&item.id))?;
         dash_work += crate::strokes::document_work(&instance)?;
         crate::strokes::check_work(dash_work, crate::strokes::MAX_INSTANCE_WORK)?;

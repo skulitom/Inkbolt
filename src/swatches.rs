@@ -228,17 +228,23 @@ pub enum Overprint {
     /// Explicit process colorants in cyan, magenta, yellow, black order.
     /// A selected zero tint still addresses (clears) its plate.
     ProcessPlates([bool; 4]),
+    /// A DeviceN paint with one /None operand addresses no printing plate.
+    NoColorants,
 }
 impl Overprint {
     pub(crate) fn addresses_process(self, channel: usize, tint: f64) -> bool {
         match self {
             Self::ProcessPlates(plates) => plates[channel],
+            Self::NoColorants => false,
             Self::PreserveNonzero => tint != 0.,
             Self::Knockout | Self::Preserve => true,
         }
     }
     pub fn is_knockout(&self) -> bool {
         *self == Self::Knockout
+    }
+    pub(crate) fn has_explicit_colorants(self) -> bool {
+        matches!(self, Self::ProcessPlates(_) | Self::NoColorants)
     }
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -284,6 +290,14 @@ pub(crate) fn native(
                 "Explicit process plates require a nonempty CMYK selection with zero unselected components",
             ));
         }
+    }
+    if reference.overprint == Overprint::NoColorants
+        && (resolved.spot_id.is_some()
+            || !matches!(&color, Process::Cmyk { components, .. } if *components == [0.; 4]))
+    {
+        return Err(invalid(
+            "A no-colorant paint requires a zero CMYK process swatch",
+        ));
     }
     if let Some(policy) = reference.profile_policy {
         policy.apply(&mut color)?;
@@ -573,7 +587,7 @@ pub fn validate(d: &Document) -> Result<(), Error> {
                     format!("Swatch {} does not exist", reference.swatch),
                 ));
             }
-            if matches!(reference.overprint, Overprint::ProcessPlates(_)) {
+            if reference.overprint.has_explicit_colorants() {
                 native(&d.swatches, reference)?;
             }
             if let Some(policy) = reference.profile_policy {
@@ -627,11 +641,55 @@ pub(crate) fn remap(item: &mut Item, ids: &BTreeMap<String, String>) -> Result<(
     })
 }
 pub(crate) fn evaluate(d: &Document) -> Result<Option<Document>, Error> {
+    evaluate_display_paints(d, ColorlessShapes::DeferToMask)
+}
+
+enum ColorlessShapes {
+    DeferToMask,
+    NativePdf,
+    AlphaCoverage,
+}
+
+pub(crate) fn evaluate_mask(
+    d: &Document,
+    mode: crate::artwork_masks::Mode,
+    native_pdf: bool,
+) -> Result<Option<Document>, Error> {
+    let colorless = match (mode, native_pdf) {
+        (crate::artwork_masks::Mode::Luminance, _) => ColorlessShapes::DeferToMask,
+        (_, true) => ColorlessShapes::NativePdf,
+        (_, false) => ColorlessShapes::AlphaCoverage,
+    };
+    evaluate_display_paints(d, colorless)
+}
+
+fn evaluate_display_paints(
+    d: &Document,
+    colorless: ColorlessShapes,
+) -> Result<Option<Document>, Error> {
     let mut changed = false;
     let mut out = d.clone();
-    for item in &mut out.items {
+    for (index, item) in out.items.iter_mut().enumerate() {
         walk(item, &mut |p| {
             if let Paint::Named(r) = p {
+                if r.overprint == Overprint::NoColorants {
+                    match colorless {
+                        ColorlessShapes::NativePdf => return Ok(()),
+                        ColorlessShapes::AlphaCoverage => {
+                            *p = Paint::Precise(crate::paint::Precise {
+                                rgba: [1., 1., 1., r.opacity],
+                            });
+                            changed = true;
+                            return Ok(());
+                        }
+                        ColorlessShapes::DeferToMask
+                            if crate::artwork_masks::source_owner(d, index)?.is_some() =>
+                        {
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                }
                 if !r.overprint.is_knockout() {
                     return Err(Error::new(
                         "OVERPRINT_PREVIEW_UNSUPPORTED",

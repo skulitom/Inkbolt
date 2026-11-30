@@ -338,6 +338,7 @@ class EditablePdfPage(unittest.TestCase):
         base = [.25, .375, .5, .75]
         fields = b'/Group << /S /Transparency /CS /DeviceCMYK /I true >>'
         cases = [
+            (b'/None', b'{pop 0 0 2 1 roll 0 3 1 roll 0 4 1 roll}', [.375], []),
             (b'/Black', b'{0 2 1 roll 0 3 1 roll 0 4 1 roll}', [0], [3]),
             (b'/Cyan /Yellow', b'{0 0 3 1 roll}', [.875, 0], [0, 2]),
             (b'/Cyan /Magenta /Black', b'{0 2 1 roll}', [.5, 0, .25], [0, 1, 3]),
@@ -357,7 +358,11 @@ class EditablePdfPage(unittest.TestCase):
                     doc = result['document']
                     path = [i for i in doc['items'] if i['content']['type'] == 'vector'][-1]
                     paint = path['content']['fill']
-                    self.assertEqual(paint['overprint'], {'process_plates': [c in addressed for c in range(4)]})
+                    if addressed:
+                        self.assertEqual(paint['overprint'], {'process_plates': [c in addressed for c in range(4)]})
+                    else:
+                        self.assertEqual(paint['overprint'], 'no_colorants')
+                        self.assertEqual(paint['tint'], tints[0])
                     expected = base.copy()
                     for channel, tint in zip(addressed, tints):
                         expected[channel] = (expected[channel]+tint)/2
@@ -369,6 +374,13 @@ class EditablePdfPage(unittest.TestCase):
                     saved = self.read(base64.b64decode(delivered['data']))['document']
                     self.assertEqual([i['content']['fill']['overprint'] for i in saved['items']
                                       if i['content'].get('fill', {}).get('overprint')], [paint['overprint']])
+                    if not addressed:
+                        fill = next(i['content']['fill'] for i in saved['items']
+                                    if i['content'].get('fill', {}).get('overprint') == 'no_colorants')
+                        self.assertEqual(fill['tint'], tints[0])
+                        fill['swatch'] = next(i['content']['fill']['swatch'] for i in saved['items']
+                                              if i['content'].get('fill', {}).get('overprint') is None and 'fill' in i['content'])
+                        self.assertEqual(self.invoke(dict(command='document.validate', document=saved), 1)['code'], 'INVALID_SWATCH')
                     obj[5] = stream(projection.replace(b'}', b' 0 mul}'), b'/FunctionType 4 /Domain ['+
                                     b'0 1 '*len(tints)+b'] /Range [0 1 0 1 0 1 0 1]')
                     self.assertEqual(self.read(pdf(obj), 1)['code'], 'UNSUPPORTED')
@@ -390,6 +402,40 @@ class EditablePdfPage(unittest.TestCase):
                 self.assertEqual(len(doc['items']), 1)
             else:
                 self.assertEqual(self.read(pdf(objects), 1)['code'], 'RESOURCE_LIMIT')
+
+    def test_native_alpha_mask_keeps_the_colorless_operand_and_its_tint(self):
+        for flag in (b'false', b'true'):
+            objects = page_objects(b'/A gs 1 0 0 0 k 0 0 48 40 re f',
+                                   resources=b'<< /ExtGState << /A << /SMask << /S /Alpha /G 6 0 R >> >> >> >>',
+                                   fields=b'/Group << /S /Transparency /CS /DeviceCMYK /I true >>')
+            objects[5] = stream(b'{pop 0 0 2 1 roll 0 3 1 roll 0 4 1 roll}',
+                                b'/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]')
+            objects[6] = stream(b'/G gs /P cs .375 scn 0 0 24 40 re f',
+                                b'/Subtype /Form /BBox [0 0 48 40] /Group << /S /Transparency /I true /CS /DeviceCMYK >> '
+                                b'/Resources << /ColorSpace << /P [/DeviceN [/None] /DeviceCMYK 5 0 R] >> '
+                                b'/ExtGState << /G << /op '+flag+b' /ca .75 >> >> >>')
+            if flag == b'false':
+                err = self.read(pdf(objects),1)
+                self.assertEqual((err['code'], err['details']['object']), ('UNSUPPORTED',6))
+                self.assertIn('colorless shape',err['message'])
+                continue
+            imported = self.read(pdf(objects))
+            def mask_fills(doc):
+                sources = {i['id'] for i in doc['items'] if i['content']['type'] == 'mask_source'}
+                return [i['content']['fill'] for i in doc['items'] if i.get('parent') in sources]
+            paint, = mask_fills(imported['document'])
+            self.assertEqual((paint['overprint'],paint['tint'],paint['opacity']), ('no_colorants',.375,.75))
+            from test_vector_plates_cli import VectorPlateTests
+            samples = VectorPlateTests.plates(self, imported['document'], samples=[[2,2],[36,2]])['samples']
+            self.assertAlmostEqual(samples[0]['ink_fractions'][0], .75, places=5)
+            self.assertEqual(samples[1]['ink_fractions'], [0,0,0,0])
+            artifact = self.invoke(dict(command='document.export', format='pdf', document=imported['document'],
+                                        pdf_options=imported['page']['pdf_options']))
+            data = base64.b64decode(artifact['data'])
+            self.assertIn(b'[/None]', data)
+            saved = self.read(data)
+            self.assertTrue(any(i['content'].get('fill', {}).get('overprint')=='no_colorants'
+                                for i in saved['document']['items']))
 
     def test_unrepresented_overprint_is_refused_at_the_drawing_operation(self):
         active = b'/ExtGState << /On << /op true /OPM 1 >> >>'
