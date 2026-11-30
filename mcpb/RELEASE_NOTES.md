@@ -1,8 +1,8 @@
-Inkbolt 0.86.0 lets an agent place a selected PDF page or a supported EPS drawing in an existing layout, then move it with one item ID. The crop travels with the artwork. Paths stay editable and the source file stays intact. [Place a drawing](https://github.com/skulitom/Inkbolt/blob/v0.86.0/docs/PAGE_PLACEMENT.md)
+Inkbolt 0.87.0 lets agents reopen more print PDFs, edit their artwork and export them with the original printing plates. Windows and Linux reopened all 35 files in the project's print-proof collection and produced identical editable documents and PDFs. Across three independent readers and three resolutions, all 1,299 RGB and plate comparisons matched the original pages. [PDF editing and tested scope](https://github.com/skulitom/Inkbolt/blob/v0.87.0/docs/PDF.md#edit-a-sampled-grayscale-mask)
 
-PDF import now reopens supported labels as editable text with an explicitly bound, licensed font. It also recovers opaque process and spot fills, palette images and standard RGB blends. The import receipt identifies the selected page, source objects and conversion losses. [PDF import and its limits](https://github.com/skulitom/Inkbolt/blob/v0.86.0/docs/PDF.md#reopen-a-page-for-editing)
+An agent can adjust a single 16-bit gray value inside a soft mask, move a clipped CMYK frame, or edit a registration mark that prints on every plate. Nested vector masks, supported process overprint and named spot inks stay editable. [Working with registration marks](https://github.com/skulitom/Inkbolt/blob/v0.87.0/docs/PDF.md#editing-registration-marks) · [Moving print artwork between layouts](https://github.com/skulitom/Inkbolt/blob/v0.87.0/docs/PAGE_PLACEMENT.md#moving-a-cmyk-frame-on-a-spot-ink-sheet)
 
-Agents can search for an edit by part of its name and see its required and optional inputs. Five paired foreground-mask trials completed on both builds. Median tokens fell 19.2% and median response bytes fell 21.6% with the new lookup. PNG export also accepts explicit 8-bit RGBA and straight-alpha settings. [Discovery results](https://github.com/skulitom/Inkbolt/blob/v0.86.0/docs/BENCHMARK_RESULTS.md#finding-the-edits-for-a-foreground-mask)
+CLI errors for missing or unknown JSON commands now include a runnable discovery request. Importing a PNG with an existing alpha channel also takes less time. On the measured 72 MiB sample, Windows import fell from 10.1 to 5.9 seconds and Linux import from 8.3 to 5.1 seconds.
 
 ## Downloads
 
@@ -12,4 +12,4 @@ Choose the native archive for Windows x64, Linux x64, Apple silicon or Intel Mac
 ./inkbolt --workspace "$PWD" examples/first-png.json
 ```
 
-The downloads include checksums and dependency inventories. [Installation and client setup](https://github.com/skulitom/Inkbolt/blob/v0.86.0/docs/INSTALLATION.md)
+The downloads include checksums and dependency inventories. [Installation and client setup](https://github.com/skulitom/Inkbolt/blob/v0.87.0/docs/INSTALLATION.md)
