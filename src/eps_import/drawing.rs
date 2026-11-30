@@ -75,22 +75,6 @@ struct State {
     miter: f64,
 }
 
-fn point_subpath(commands: &[PathCommand]) -> bool {
-    let Some((PathCommand::Move { to: start }, segments)) = commands.split_first() else {
-        return false;
-    };
-    segments.iter().all(|segment| match segment {
-        PathCommand::Line { to } => to == start,
-        PathCommand::Cubic {
-            control1,
-            control2,
-            to,
-        } => control1 == start && control2 == start && to == start,
-        PathCommand::Close {} => true,
-        PathCommand::Move { .. } => false,
-    })
-}
-
 struct Saved {
     state: State,
     path: Vec<PathCommand>,
@@ -232,9 +216,7 @@ impl Drawing {
             // A native square cap paints a square on a zero-length centerline.
             // The EPS stroke leaves that subpath unpainted.
             if self.state.cap == Cap::Square
-                && commands
-                    .chunk_by(|_, next| !matches!(next, PathCommand::Move { .. }))
-                    .any(point_subpath)
+                && crate::strokes::incompatible_point_cap(&commands, self.state.cap)
             {
                 return Err(unsupported(
                     "Square-capped EPS strokes with a point-only subpath are unsupported",

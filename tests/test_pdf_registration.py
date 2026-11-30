@@ -60,6 +60,55 @@ class RegistrationTests(unittest.TestCase):
             error = self.invoke(dict(command='document.export', document=revised, format=fmt), 1)
             self.assertEqual(error['code'], 'UNSUPPORTED')
 
+    def test_rgb_and_process_pens_keep_their_editable_geometry_and_separate_color_state(self):
+        data = (b'0 1 0 rg 1 0 0 RG 3 w 2 J 2 j 4 M 1 1 m 9 7 l S '
+                b'q 2 0 0 1 3 4 cm /DeviceCMYK CS 1 0 .5 0 SCN 2 w 1 J '
+                b'2 3 m 3 7 6 8 11 3 c s Q 1 8 m 7 8 l S 1 1 4 4 re f')
+        opened = self.open(data, fields=CMYK_GROUP)
+        doc = opened['document']
+        self.assertTrue(opened['page']['device_rgb_in_cmyk_group'])
+        lines = [i for i in doc['items'] if i['content'].get('stroke')]
+        self.assertEqual(len(lines), 3)
+        first, ink, last = [i['content']['stroke'] for i in lines]
+        self.assertEqual((first['width'], first['cap'], first['join'], first['miter_limit'], first['color']),
+                         (3, 'square', 'bevel', 4, [255,0,0,255]))
+        self.assertEqual(first, last)
+        self.assertEqual(doc['swatches'][ink['color']['swatch']]['definition']['color']['components'],
+                         [1,0,.5,0])
+        self.assertEqual(doc['items'][-1]['content']['fill'], [0,255,0,255])
+        edited = self.edit(doc, [dict(op='vector', id=lines[1]['id'],
+                                      geometry=lines[1]['content']['geometry'], stroke=dict(ink, width=5))])
+        delivered = self.invoke(dict(command='document.export', format='pdf', document=edited,
+                                     pdf_options=opened['page']['pdf_options']))
+        streams = b'\n'.join(Pdf(delivered).streams.values())
+        self.assertEqual(streams.count(b'\nS\n'), 3)
+        self.assertIn(b'1 0 0 RG', streams)
+        self.assertIn(b'1 0 0.5 0 K', streams)
+        reopened = self.read(base64.b64decode(delivered['data']))['document']
+        restored = [i for i in reopened['items'] if i['content'].get('stroke')]
+        self.assertEqual([i['content']['stroke']['width'] for i in restored], [3,5,3])
+        for before, after in zip(lines, restored, strict=True):
+            self.assertEqual(before['content']['geometry'], after['content']['geometry'])
+            self.assertEqual(before['transform'], after['transform'])
+
+    def test_process_pen_refusals_are_located_and_fancy_document_pens_keep_their_outlines(self):
+        for extra in (b'0 w', b'.0001 w', b'17 M', b'/Faint gs', b'/Over gs', b'[] 0 d'):
+            with self.subTest(extra=extra):
+                err = self.open(b'1 0 0 RG '+extra+b' 2 2 m 6 8 l S', 1)
+                self.assertEqual(err['details']['object'], 4)
+        err = self.open(b'1 0 0 RG 2 J 3 3 m 3 3 l S', 1)
+        self.assertIn('cap', err['message'])
+        doc = self.open(b'1 0 0 RG 2 w 2 2 m 8 8 l S')['document']
+        vector = next(i['content'] for i in doc['items'] if i['content'].get('stroke'))
+        for change in ({'color':[255,0,0,128]}, {'scaling':'document'}):
+            with self.subTest(change=change):
+                vector['stroke'].update(change)
+                delivery = self.invoke(dict(command='document.export', document=doc, format='pdf'))
+                streams = b'\n'.join(Pdf(delivery).streams.values())
+                self.assertNotIn(b'\nS\n', streams)
+                self.assertIn(b'\nf\n', streams)
+                vector['stroke'].update(color=[255,0,0,255], scaling='object')
+
     def test_registration_on_existing_and_additional_spot_plates(self):
         doc = self.open(b'/Reg cs .5 scn 4 2 5 5 re f /Reg CS .75 SC 2 w 1 10 m 12 10 l S',
                         fields=CMYK_GROUP)['document']

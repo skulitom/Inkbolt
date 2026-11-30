@@ -441,6 +441,7 @@ fn read_page(
     )?;
     drawing.fold_shading_clips();
     let native = drawing.native_page()?;
+    let ungrouped_pen_page = drawing.ungrouped_pen_page();
     let placement_blending = options
         .as_placement
         .then(|| drawing.placement_blending())
@@ -573,6 +574,7 @@ fn read_page(
         || drawing.used_form_profile
         || drawing.used_profiles
         || drawing.used_registration
+        || ungrouped_pen_page
     {
         let grouped = document.output_profile.is_some() || native && drawing.page_has_group;
         result["page"]["pdf_options"] =

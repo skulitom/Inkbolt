@@ -1223,7 +1223,11 @@ edge pixels differ, especially on light strokes.
 
 - Paths retain line/cubic controls, transforms, compound winding and geometric
   clips. Frames always clip. Ellipses use the shared four-cubic approximation.
-  Strokes become shared evaluated outlines, including their declared curve
+  On unprofiled pages without blend modes, explicit paths with simple opaque
+  object-scaled RGB pens or full-tint process CMYK pens retain their stroke
+  operators. Use native-ink delivery for CMYK. Reimport keeps the centerline,
+  pen matrix, width, cap, join and miter limit. Other ordinary strokes use
+  shared evaluated outlines, including their declared curve
   tolerance, dashes, variable widths, arrowheads, brushes and scaling space.
 - Text uses the same pinned font instances, feature selection, Unicode shaping,
   bidi resolution, marks and path placement as rendering and outlined SVG.

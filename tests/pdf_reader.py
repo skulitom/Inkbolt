@@ -145,21 +145,33 @@ class Pdf:
         result=[]
         def visit(data,resources,matrix,opacity,active):
             args=[];path=[];stack=[];color=None;space=None;alpha=1
+            pen=dict(color=None,alpha=1,width=1,cap=0,join=0,miter=10)
             for token in data.split():
                 if re.fullmatch(rb'[+-]?(?:\d+(?:\.\d*)?|\.\d+)',token):args.append(float(token));continue
                 if token.startswith(b'/'):args.append(token[1:].decode());continue
-                if token==b'q':stack.append((matrix[:],color,space,alpha))
-                elif token==b'Q':matrix,color,space,alpha=stack.pop()
+                if token==b'q':stack.append((matrix[:],color,space,alpha,pen.copy()))
+                elif token==b'Q':matrix,color,space,alpha,pen=stack.pop()
                 elif token==b'cm':matrix=multiply(matrix,args)
                 elif token==b'rg':color=args[:];space=None
+                elif token in (b'RG', b'K'):pen['color']=args[:]
+                elif token in (b'w', b'J', b'j', b'M'):
+                    key = {b'w':'width', b'J':'cap', b'j':'join', b'M':'miter'}[token]
+                    pen[key] = args[0]
                 elif token==b'cs':space=resources['ColorSpace'][args[0]]
                 elif token==b'scn':
                     assert space[0]=='Indexed' and space[2]==0 and args==[0] and len(space[3])==3
                     color=[v/255 for v in space[3]]
-                elif token==b'gs':alpha=self.get(resources['ExtGState'][args[0]]).get('ca',alpha)
+                elif token==b'gs':
+                    gs = self.get(resources['ExtGState'][args[0]])
+                    alpha = gs.get('ca',alpha)
+                    pen['alpha'] = gs.get('CA',pen['alpha'])
                 elif token in (b'm',b'l',b'c'):path.append((token.decode(),[point(matrix,args[i:i+2]) for i in range(0,len(args),2)]))
                 elif token==b'h':path.append(('h',[]))
                 elif token==b'n':path=[]
+                elif token==b'S':
+                    result.append(dict(pen, path=path, matrix=matrix[:],
+                                       alpha=opacity*pen['alpha'], rule='S'))
+                    path=[]
                 elif token in (b'f',b'f*'):
                     result.append(dict(path=path,color=color,alpha=opacity*alpha,rule=token.decode()));path=[]
                 elif token==b'Do':

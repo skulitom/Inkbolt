@@ -1027,6 +1027,100 @@ fn process_form_box(item: &Item, world: Matrix, page: &Document) -> Result<Optio
         .transpose()
 }
 
+/// Emit a centerline only when the PDF pen can keep its shape and color.
+fn native_stroke(
+    writer: &mut Writer,
+    stream: &mut Stream,
+    geometry: &Geometry,
+    world: Matrix,
+    stroke: &Stroke,
+) -> Result<bool, Error> {
+    if !stroke.scaling.is_object()
+        || stroke.brush.is_some()
+        || stroke.dash.is_some()
+        || !stroke.width_profile.is_empty()
+        || stroke.start_arrow.is_some()
+        || stroke.end_arrow.is_some()
+    {
+        return Ok(false);
+    }
+    let registration = matches!(stroke.color, Paint::Registration(_));
+    if !registration {
+        let Geometry::Path { commands } = geometry else {
+            return Ok(false);
+        };
+        if stream.scalar_artwork
+            || writer.page_uses_blends
+            || stream.default_rgb.is_some()
+            || !crate::strokes::is_default_tolerance(&stroke.curve_tolerance)
+            || crate::strokes::incompatible_point_cap(commands, stroke.cap)
+        {
+            return Ok(false);
+        }
+    }
+    let operand = match &stroke.color {
+        Paint::Registration(r) => {
+            if !writer.native_inks || stream.scalar_artwork {
+                return Err(unsupported(
+                    "Registration strokes require native-ink PDF artwork delivery",
+                ));
+            }
+            format!("{} SCN", number(r.registration)?)
+        }
+        Paint::Solid([r, g, b, 255]) => format!(
+            "{} RG",
+            numbers(&[*r, *g, *b].map(|c| f64::from(c) / 255.))?
+        ),
+        Paint::Precise(v) if v.rgba[3] == 1. => format!("{} RG", numbers(&v.rgba[..3])?),
+        Paint::Named(r) if writer.native_inks && writer.blend_space.is_none() => {
+            let ink = crate::swatches::native(&writer.swatches, r)?;
+            if ink.spot_id.is_some()
+                || !ink.overprint.is_knockout()
+                || ink.opacity != 1.
+                || ink.tint != 1.
+            {
+                return Ok(false);
+            }
+            let crate::swatches::Process::Cmyk { components, .. } = ink.color else {
+                return Ok(false);
+            };
+            format!("{} K", numbers(&components)?)
+        }
+        _ => return Ok(false),
+    };
+    stream.content.push_str("q\n");
+    if let Some(entry) = &mut stream.ink_entry {
+        entry.invalidate();
+    }
+    if registration {
+        stream.use_resource("ColorSpace", marks::registration_space(writer)?, "CS");
+        writer.registration_paints += 1;
+    } else {
+        graphics_state(writer, stream, 1., BlendMode::Normal)?;
+    }
+    stream.content.push_str(&operand);
+    stream.content.push('\n');
+    let cap = match stroke.cap {
+        Cap::Butt => 0,
+        Cap::Round => 1,
+        Cap::Square => 2,
+    };
+    let join = match stroke.join {
+        Join::Miter => 0,
+        Join::Round => 1,
+        Join::Bevel => 2,
+    };
+    stream.content.push_str(&format!(
+        "{} cm\n{} w\n{cap} J\n{join} j\n{} M\n",
+        numbers(&world)?,
+        number(stroke.width)?,
+        number(stroke.miter_limit)?
+    ));
+    stream.path(writer, geometry, identity())?;
+    stream.content.push_str("S\nQ\n");
+    Ok(true)
+}
+
 fn item_paint(
     writer: &mut Writer,
     stream: &mut Stream,
@@ -1083,45 +1177,7 @@ fn item_paint(
                 paint(writer, stream, geometry, world, fill, world, *fill_rule)?;
             }
             if let Some(stroke) = stroke
-                && let Paint::Registration(r) = &stroke.color
-                && stroke.scaling.is_object()
-                && stroke.brush.is_none()
-                && stroke.dash.is_none()
-                && stroke.width_profile.is_empty()
-                && stroke.start_arrow.is_none()
-                && stroke.end_arrow.is_none()
-            {
-                if !writer.native_inks || stream.scalar_artwork {
-                    return Err(unsupported(
-                        "Registration strokes require native-ink PDF artwork delivery",
-                    ));
-                }
-                stream.content.push_str("q\n");
-                if let Some(entry) = &mut stream.ink_entry {
-                    entry.invalidate();
-                }
-                stream.use_resource("ColorSpace", marks::registration_space(writer)?, "CS");
-                writer.registration_paints += 1;
-                let cap = match stroke.cap {
-                    Cap::Butt => 0,
-                    Cap::Round => 1,
-                    Cap::Square => 2,
-                };
-                let join = match stroke.join {
-                    Join::Miter => 0,
-                    Join::Round => 1,
-                    Join::Bevel => 2,
-                };
-                stream.content.push_str(&format!(
-                    "{} SCN\n{} cm\n{} w\n{cap} J\n{join} j\n{} M\n",
-                    number(r.registration)?,
-                    numbers(&world)?,
-                    number(stroke.width)?,
-                    number(stroke.miter_limit)?
-                ));
-                stream.path(writer, geometry, identity())?;
-                stream.content.push_str("S\nQ\n");
-            } else if let Some(stroke) = stroke
+                && !native_stroke(writer, stream, geometry, world, stroke)?
                 && let Some(outline) = crate::strokes::generate_placed(geometry, stroke, world)?
             {
                 paint(

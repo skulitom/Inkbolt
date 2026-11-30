@@ -38,6 +38,35 @@ pub(crate) fn mapped(g: &Geometry, matrix: Matrix) -> Result<Geometry, Error> {
     crate::geometry::map_path(&mut commands, matrix);
     Ok(Geometry::Path { commands })
 }
+fn point_subpath(commands: &[PathCommand]) -> bool {
+    let Some((PathCommand::Move { to: start }, segments)) = commands.split_first() else {
+        return false;
+    };
+    segments.iter().all(|segment| match segment {
+        PathCommand::Line { to } => to == start,
+        PathCommand::Cubic {
+            control1,
+            control2,
+            to,
+        } => control1 == start && control2 == start && to == start,
+        PathCommand::Close {} => true,
+        PathCommand::Move { .. } => false,
+    })
+}
+
+/// Source path subpaths for which a square-cap document pen and a PDF pen
+/// paint different marks. A move alone also has no PDF stroke to round off.
+pub(crate) fn incompatible_point_cap(commands: &[PathCommand], cap: Cap) -> bool {
+    commands
+        .chunk_by(|_, next| !matches!(next, PathCommand::Move { .. }))
+        .any(|subpath| match cap {
+            Cap::Butt => false,
+            Cap::Square => point_subpath(subpath),
+            Cap::Round => subpath
+                .iter()
+                .all(|command| matches!(command, PathCommand::Move { .. } | PathCommand::Close {})),
+        })
+}
 fn evaluated<'a>(
     g: &'a Geometry,
     s: &Stroke,

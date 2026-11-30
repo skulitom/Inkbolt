@@ -271,7 +271,17 @@ class PdfTests(unittest.TestCase):
             item=dict(id='line',transform=[2,0,0,2,0,0],content=dict(type='vector',geometry=dict(shape='path',commands=[dict(verb='move',to=[2,3]),dict(verb='line',to=[8,3])]),stroke=dict(width=2,color=[0,0,0,255],scaling=scaling)))
             one=self.edit(d,[dict(op='add',item=item)]);path=Pdf(self.export(one)).paths()[0]
             points=[v for _,points in path['path'] for v in points]
-            self.assertEqual(min(p[1] for p in points),4.5-extent);self.assertEqual(max(p[1] for p in points),4.5+extent)
+            if scaling == 'object':
+                self.assertEqual(path['rule'], 'S')
+                self.assertEqual([p[1] for p in points], [4.5,4.5])
+                self.assertEqual(path['width'], 2)
+                self.assertEqual(path['matrix'][2], 0)
+                radius = path['width'] * abs(path['matrix'][3]) / 2
+            else:
+                self.assertEqual(path['rule'], 'f')
+                radius = 0
+            self.assertEqual(min(p[1] for p in points) - radius, 4.5 - extent)
+            self.assertEqual(max(p[1] for p in points) + radius, 4.5 + extent)
 
     def test_mcp_session_pdf_delivery_preserves_history_and_revision_conflicts(self):
         from test_mcp import Client

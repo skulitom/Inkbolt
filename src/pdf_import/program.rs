@@ -327,18 +327,23 @@ impl Execution {
         self.current = self.start;
     }
     fn stroke(&mut self, drawing: &mut Drawing, loc: (Id, usize)) -> Result<(), Error> {
+        use crate::limits::strokes as bounds;
         let state = &self.state.stroke;
-        let tint = state.registration.ok_or_else(|| {
-            unsupported("PDF stroke paint requires the supported all-plate registration space")
-        })?;
-        if state.width == 0.
+        let registration = matches!(state.space, color::FillSpace::Registration);
+        if !registration && !matches!(state.space, color::FillSpace::Rgb | color::FillSpace::Cmyk) {
+            return Err(unsupported(
+                "PDF strokes require explicit device RGB, process CMYK or registration ink",
+            ));
+        }
+        if !(bounds::MIN_WIDTH..=f64::from(bounds::MAX_WIDTH)).contains(&state.width)
+            || state.miter_limit > f64::from(bounds::MAX_MITER_LIMIT)
             || state.alpha != 1.
             || state.overprint
             || self.state.blend != crate::model::BlendMode::Normal
-            || !self.state.registration_stroke_policy_supported()
+            || !self.state.stroke_policy_supported()
         {
             return Err(unsupported(
-                "PDF registration strokes require positive width, opaque normal ink, supported rendering policy and no overprint",
+                "PDF process and registration strokes require an editable width and miter limit, opaque normal ink, supported rendering policy and no overprint",
             ));
         }
         if !self.path.is_empty() {
@@ -350,10 +355,20 @@ impl Execution {
                 },
                 crate::geometry::inverse(self.state.matrix)?,
             )?;
+            if !registration
+                && let Geometry::Path { commands } = &geometry
+                && crate::strokes::incompatible_point_cap(commands, state.cap)
+            {
+                return Err(unsupported("PDF point-only stroke has an incompatible cap"));
+            }
             let stroke = crate::model::Stroke {
-                color: crate::paint::Paint::Registration(crate::paint::Registration {
-                    registration: tint,
-                }),
+                color: state.space.paint(
+                    state.values,
+                    1.,
+                    &mut drawing.swatches,
+                    &mut drawing.profiles,
+                    self.state.profile_policy(),
+                )?,
                 width: state.width,
                 cap: state.cap,
                 join: state.join,
@@ -553,21 +568,35 @@ impl Execution {
                     &name(operands)?,
                     self.state.default_rgb.as_ref(),
                 )?;
-                if !matches!(space, color::FillSpace::Registration) {
-                    return Err(unsupported(
-                        "PDF stroking color space requires all-plate registration ink",
-                    ));
+                if !matches!(
+                    space,
+                    color::FillSpace::Registration | color::FillSpace::Rgb | color::FillSpace::Cmyk
+                ) {
+                    return Err(unsupported("Unsupported PDF stroking color space"));
                 }
-                self.state.stroke.registration = Some(1.);
+                self.state.stroke.values = space.initial();
+                self.state.stroke.space = space;
             }
-            b"SC" | b"SCN" => {
-                let [tint] = args(operands)?;
-                if self.state.stroke.registration.is_none() || !(0.0..=1.0).contains(&tint) {
-                    return Err(unsupported(
-                        "Expected one registration stroke tint in the unit range",
-                    ));
+            b"RG" | b"K" | b"SC" | b"SCN" => {
+                let pen = &mut self.state.stroke;
+                if op == b"RG" {
+                    pen.space = color::FillSpace::rgb(self.state.default_rgb.as_ref());
+                } else if op == b"K" {
+                    pen.space = color::FillSpace::Cmyk;
                 }
-                self.state.stroke.registration = Some(tint);
+                let values = match pen.space {
+                    color::FillSpace::Rgb => {
+                        let [r, g, b] = args(operands)?;
+                        [r, g, b, 0.]
+                    }
+                    color::FillSpace::Cmyk => args(operands)?,
+                    color::FillSpace::Registration => [args::<1>(operands)?[0], 0., 0., 0.],
+                    _ => return Err(unsupported("Unsupported PDF stroking color space")),
+                };
+                if values.iter().any(|v| !(0.0..=1.0).contains(v)) {
+                    return Err(unsupported("PDF stroke components outside the unit range"));
+                }
+                pen.values = values;
             }
             b"w" => {
                 let [width] = args(operands)?;

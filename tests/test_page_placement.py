@@ -144,6 +144,8 @@ class PagePlacement(unittest.TestCase):
         result = self.invoke(dict(command='eps.import', source_path=str(path), id='lines', color_policy='encoded_srgb'))
         doc = result['document']
         frame, red, black = doc['items']
+        self.assertTrue(frame['content']['frame']['pdf_pass_through'])
+        self.assertEqual(result['page']['pdf_options'], {'color':'native_inks_ungrouped'})
         self.assertEqual(red['parent'], frame['id'])
         self.assertEqual(red['transform'], [2,0,0,-1,0,20])
         art = red['content']
@@ -157,6 +159,19 @@ class PagePlacement(unittest.TestCase):
             dict(op='vector', id=red['id'], geometry=art['geometry'], stroke=dict(art['stroke'], width=2))
         ]))['document']
         for document, (left, right, top, bottom) in ((doc,(2,22,12,16)), (updated,(4,20,13,15))):
+            delivery = self.invoke(dict(command='document.export', document=document, format='pdf',
+                                        pdf_options=result['page']['pdf_options']))
+            self.assertNotIn('Group', Pdf(delivery).pages[0])
+            placed_pdf = self.folder / 'delivered.pdf'
+            placed_pdf.write_bytes(base64.b64decode(delivery['data']))
+            reopened = self.invoke(dict(command='pdf.import', id='lines', source_path=str(placed_pdf),
+                                        color_policy='encoded_srgb'))
+            self.assertEqual(reopened['page']['pdf_options'], result['page']['pdf_options'])
+            pens = [i for i in reopened['document']['items'] if i['content'].get('stroke')]
+            self.assertEqual([i['content']['stroke']['width'] for i in pens],
+                             [document['items'][1]['content']['stroke']['width'], 1])
+            self.assertEqual(pens[0]['content']['geometry'], art['geometry'])
+            self.assertEqual(pens[0]['transform'], red['transform'])
             raster = self.pixels(document)
             for y in range(20):
                 for x in range(24):

@@ -1251,7 +1251,7 @@ class EditablePdfPage(unittest.TestCase):
         self.assertEqual(error['code'], 'INVALID_CANVAS')
 
     def test_refusals_identify_page_stream_and_decoded_offset(self):
-        for suffix in [b'BT',b'/Missing Do',b'Q',b'1 2 m S',b'0 1 0 0 K',b'notAnOperator']:
+        for suffix in [b'BT',b'/Missing Do',b'Q',b'1 2 m S',b'0 1 0 K',b'notAnOperator']:
             with self.subTest(suffix=suffix):
                 data=pdf(page_objects(b'0 g 1 2 3 4 re f '+suffix))
                 error=self.read(data,1)

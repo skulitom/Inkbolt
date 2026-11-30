@@ -123,19 +123,25 @@ explicit refusal. The sequence `gsave fill grestore stroke` preserves both
 paints. The active path and current point return with the saved graphics
 state. Copies of saved path commands share one geometry-command budget per
 import. Coordinate changes and the four-number rectangle operators require
-an empty path. Keep the Inkbolt snapshot to continue editing the centerline.
-PDF delivery converts these strokes to filled outlines. This can shift edge
-pixels compared with a reader stroking the EPS directly.
+an empty path.
 
-Windows and Linux produced byte-identical PDFs for eight test drawings,
-including a width edit, a scaled placement, a filled and stroked path and
-a CMYK border. Ghostscript compared the EPS originals with those exports at
-72, 144 and 288 dpi. Across RGB renders with antialiasing on and off and the
-four individual CMYK plates, 23 of 54 comparisons were pixel-identical.
-At 288 dpi the straight-line width edit, scaled placement, filled and stroked
-border, and all four ink plates matched. The curved stroke still differed at
-its edge. Independently authored PDFs retaining the original pens matched all
-54 comparisons. Editable pen delivery is the next step for these drawings.
+On an unprofiled page with normal blending, PDF delivery keeps simple opaque
+RGB paths and full-tint process CMYK paths as stroke operators. For a
+standalone EPS drawing, pass `page.pdf_options` from the import receipt
+to `document.export`. This keeps the frame clip and lets its artwork paint
+directly onto the page, as it does in EPS. After transferring the drawing
+to another sheet, use the destination sheet's PDF options. Reopen the
+delivered page with `pdf.import` to edit the width, cap, join or centerline
+again. Gradient pens, brushes, dashes and document-scaled pens use filled
+outlines.
+
+Windows and WSL Linux produced byte-identical PDFs for eight drawings,
+including a changed width, a scaled placement, cubic curves and a process
+CMYK border. Reopening recovered all 16 pens. Ghostscript compared each
+export to the original EPS at 72, 144 and 288 dpi, including RGB with and
+without antialiasing and all four CMYK plates. All 54 comparisons matched
+pixel for pixel, and all 54 matched again after reopening and exporting.
+The previous outline delivery matched 23 of the same 54 comparisons.
 
 ### CMYK fills
 

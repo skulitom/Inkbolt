@@ -94,7 +94,8 @@ pub(super) struct State {
 }
 #[derive(Clone, PartialEq)]
 pub(super) struct StrokeState {
-    pub registration: Option<f64>,
+    pub space: color::FillSpace,
+    pub values: [f64; 4],
     pub width: f64,
     pub cap: crate::model::Cap,
     pub join: crate::model::Join,
@@ -105,7 +106,8 @@ pub(super) struct StrokeState {
 impl Default for StrokeState {
     fn default() -> Self {
         Self {
-            registration: None,
+            space: color::FillSpace::Gray,
+            values: [0.; 4],
             width: 1.,
             cap: Default::default(),
             join: Default::default(),
@@ -116,7 +118,7 @@ impl Default for StrokeState {
     }
 }
 impl State {
-    pub fn registration_stroke_policy_supported(&self) -> bool {
+    pub fn stroke_policy_supported(&self) -> bool {
         self.intent == crate::profiles::Intent::RelativeColorimetric
             && (self.black_point == PdfBlackPoint::Inherited
                 || self.calibrated_blend && self.black_point == PdfBlackPoint::Off)
@@ -363,6 +365,19 @@ impl Drawing<'_> {
             device,
         })
     }
+    pub fn ungrouped_pen_page(&self) -> bool {
+        !self.page_has_group
+            && self.first_ungrouped_incompatible.is_none()
+            && self.document.items.iter().any(|item| {
+                matches!(
+                    &item.content,
+                    Content::Vector {
+                        stroke: Some(_),
+                        ..
+                    }
+                )
+            })
+    }
     pub fn native_page(&self) -> Result<bool, Error> {
         if self.used_registration
             && let Some((id, offset)) = self.first_non_normal
@@ -567,11 +582,17 @@ impl<'a> Drawing<'a> {
         blend: BlendMode,
         loc: (Id, usize),
     ) -> Result<(), Error> {
-        let fill = match content {
-            Content::Vector { fill, .. } => fill.as_ref(),
-            // Each shown string has one fill. Its word-spacing ranges share it.
-            Content::Text { frame } => Some(&frame.style.fill),
-            _ => None,
+        // A PDF path-paint operation creates one vector paint. The pen has
+        // its own color space, independent of the current nonstroking color.
+        let (paint, space) = match content {
+            Content::Vector {
+                fill: Some(fill), ..
+            } => (Some(fill), &state.space),
+            Content::Vector {
+                stroke: Some(pen), ..
+            } => (Some(&pen.color), &state.stroke.space),
+            Content::Text { frame } => (Some(&frame.style.fill), &state.space),
+            _ => (None, &state.space),
         };
         if self.blend_profile.is_some() {
             if blend != BlendMode::Normal {
@@ -579,7 +600,7 @@ impl<'a> Drawing<'a> {
                     "Editable calibrated PDF pages require normal blending",
                 ));
             }
-            if let Some(crate::paint::Paint::Named(r)) = fill
+            if let Some(crate::paint::Paint::Named(r)) = paint
                 && matches!(
                     self.swatches[&r.swatch].definition,
                     crate::swatches::Definition::Process {
@@ -594,23 +615,22 @@ impl<'a> Drawing<'a> {
                 ));
             }
         }
-        let registration = matches!(fill, Some(crate::paint::Paint::Registration(_)))
-            || matches!(content, Content::Vector { stroke: Some(s), .. } if matches!(s.color, crate::paint::Paint::Registration(_)));
+        let registration = matches!(paint, Some(crate::paint::Paint::Registration(_)));
         self.used_registration |= registration;
         if blend != BlendMode::Normal {
             self.first_non_normal.get_or_insert(loc);
         }
         let native_rgb = self.cmyk_page_group
             && self.blend_profile.is_none()
-            && matches!(state.space, color::FillSpace::Rgb)
+            && matches!(space, color::FillSpace::Rgb)
             && matches!(
-                fill,
+                paint,
                 Some(crate::paint::Paint::Solid(_) | crate::paint::Paint::Precise(_))
             );
         self.device_rgb_on_cmyk |= native_rgb;
         let native_compatible = if registration || native_rgb {
             true
-        } else if let Some(crate::paint::Paint::Named(reference)) = fill {
+        } else if let Some(crate::paint::Paint::Named(reference)) = paint {
             self.painted_swatches.insert(reference.swatch.clone());
             self.used_profiles |= matches!(
                 self.swatches[&reference.swatch].definition,
@@ -625,7 +645,7 @@ impl<'a> Drawing<'a> {
             matches!(content, Content::Group { .. }) && (opacity == 1. || self.cmyk_page_group)
         };
         let opaque_fill = registration
-            || match fill {
+            || match paint {
                 Some(crate::paint::Paint::Named(r)) => {
                     r.opacity == 1.
                         && (r.overprint.is_knockout()
