@@ -158,6 +158,34 @@ fn painted_region(
             );
         }
         let sampler = crate::paint::Sampler::new(source, world)?;
+        let sample = |canvas| {
+            let mut color = sampler.sample(canvas);
+            if dither != Dither::None {
+                color = crate::paint::dither(color, geometry::map(local, canvas), dither);
+            }
+            if linear {
+                for v in &mut color[..3] {
+                    *v = crate::hdr::decode(*v);
+                }
+            }
+            color
+        };
+        // A solid's working-space color is independent of the pixel. The
+        // first paint also shares the same value at every fully covered
+        // pixel, because the item surface starts transparent.
+        let solid = (dither == Dither::None
+            && matches!(
+                source,
+                crate::paint::Paint::Solid(_)
+                    | crate::paint::Paint::Precise(_)
+                    | crate::paint::Paint::Registration(_)
+            ))
+        .then(|| {
+            let color = sample([0.; 2]);
+            let mut full = [0.; 4];
+            composite(&mut full, color, 1., BlendMode::Normal, linear);
+            (color, full)
+        });
         for (i, (dst, pixel)) in result
             .as_chunks_mut::<4>()
             .0
@@ -179,18 +207,21 @@ fn painted_region(
             if alpha == 0 {
                 continue;
             }
-            let canvas = [
-                origin[0] as f64 + (i % width as usize) as f64 + 0.5,
-                origin[1] as f64 + (i / width as usize) as f64 + 0.5,
-            ]
-            .map(|v| v / scale as f64);
-            let mut color =
-                crate::paint::dither(sampler.sample(canvas), geometry::map(local, canvas), dither);
-            if linear {
-                for v in &mut color[..3] {
-                    *v = crate::hdr::decode(*v);
+            let color = if let Some((color, full)) = solid {
+                if part == 0 && alpha == 255 {
+                    *dst = full;
+                    continue;
                 }
-            }
+                color
+            } else {
+                sample(
+                    [
+                        origin[0] as f64 + (i % width as usize) as f64 + 0.5,
+                        origin[1] as f64 + (i / width as usize) as f64 + 0.5,
+                    ]
+                    .map(|v| v / scale as f64),
+                )
+            };
             composite(dst, color, alpha as f64 / 255.0, BlendMode::Normal, linear);
         }
     }
