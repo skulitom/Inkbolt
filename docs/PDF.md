@@ -555,19 +555,19 @@ snapshots and PDF bytes. At 72,
 144 and 288 dpi, MuPDF and Poppler matched all 558 RGB and separation
 comparisons, and Ghostscript matched all 561 RGB and plate comparisons.
 
-With nested masks and grayscale Color Dodge, 33 of the same 35 proofs now
-reopen and export. Windows and Linux produced identical editable snapshots
+Nested masks and grayscale Color Dodge brought editable reopening and export
+to 33 of the same 35 proofs. Windows and Linux produced identical editable snapshots
 and PDF bytes for all 33. MuPDF and Poppler matched all 606 RGB and separation
 comparisons. Ghostscript matched all 603 RGB and plate comparisons at 72,
 144 and 288 dpi. Four smaller controls isolate the effect of nesting and
 Color Dodge. The exports matched the original in all 156 comparisons
 across the three readers.
 
-One remaining proof uses a 16-bit grayscale image inside a luminosity mask.
-The other selects a DeviceN space containing only the special colorant
-`/None`, which addresses no printing plate. Both originally stopped with a located refusal. With the colorless-operand
-support described above, Windows and Linux now reopen and export 34 of the
-same 35 proofs. All 34 snapshot and PDF pairs match across hosts.
+Of the last two proofs, one used a 16-bit grayscale image inside a luminosity
+mask. The other selected a DeviceN space containing only the special colorant
+`/None`, which addresses no printing plate. Both originally stopped with a
+located refusal. Support for the colorless operand brought both platforms to
+34 of 35. All 34 snapshot and PDF pairs matched across hosts.
 MuPDF and Poppler matched all 630 RGB and separation comparisons.
 Ghostscript matched all 624 RGB and plate comparisons at 72, 144 and 288 dpi.
 
@@ -630,6 +630,26 @@ checks caught an extra transparency group that rounded the mask before
 its transfer function on one reader. The PDF writer now paints the samples
 directly into the mask form when the source is visible, unclipped and has
 normal blending and unit opacity.
+
+##### Agent trials on a single 16-bit sample
+
+Two agents used the Windows CLI to change the top-middle gray value of a
+3 × 2 luminosity mask from 32768 to 32769. Both kept the original file, the
+five surrounding samples and the fully opaque alpha. An independent reader
+recovered all six expected 16-bit values from each delivered PDF. Windows and
+Linux each reproduced the delivery from the agent's editable snapshot. All
+39 RGB and plate comparisons for each delivery matched a separately authored
+one-code edit.
+
+| Evaluation model | Engine calls | Rejected calls | Response bytes | Input + output tokens | Time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Luna | 17 | 1 | 264,603 | 252,601 | 69 s |
+| Sol | 18 | 0 | 63,977 | 232,524 | 73 s |
+
+The client recorded one run per model on the corrected Windows build.
+On an earlier build Luna edited the correct sample, but three of 18
+Ghostscript comparisons differed on the magenta plate. Removing the extra
+transparency group fixed that discrepancy.
 
 ### Editing one fill inside four nested masks
 
