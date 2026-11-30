@@ -221,6 +221,14 @@ painted baseline. Subsequent lines use the original line origin and leading.
 A negative scale mirrors a label. Painted labels must have a nonsingular
 transform within the engine's coordinate bounds.
 
+A synthetic CFF page combines raised, lowered and mirrored labels, adjusted
+spacing and a saved graphics state. Windows and Linux produced identical
+snapshots and searchable PDFs for the page, two independently positioned
+controls and a one-character edit. MuPDF recovered all seven characters at
+their original positions in each delivery. At 72, 144 and 288 dpi, Ghostscript
+matched all 12 reference renders exactly. MuPDF differed by at most one
+channel level out of 255.
+
 Windows and Linux recovered identical documents and searchable PDFs from a
 rotated TrueType label and a single-byte CFF label. In MuPDF and Poppler,
 the recovered shorthand and the recovered absolute-position controls matched
