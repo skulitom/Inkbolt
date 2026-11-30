@@ -44,14 +44,18 @@ one mask on its combined artwork.
 Alpha masks retain the path geometry and opacity. Luminosity masks support
 DeviceGray fills on any unit gray backdrop. Both support clipping and nested vector
 forms. PDF delivery retains the mask form's bounds and its coverage transfer.
-Admitted transfers include identity, a proportional ramp and the one-input
+Admitted transfers include identity, a proportional ramp, a reversed ramp
+that falls to zero, and the one-input
 uniform-opacity backdrop survival curve used in print output. The snapshot
 exposes its parameters in `artwork_mask.pdf_form`. A nonlinear curve requires
 PDF or raster delivery, as does a nonblack backdrop. Paths inside a mask can
-carry another soft mask. PDF 2.0 DeviceGray forms can also use Color Dodge
-on grayscale vector fills. Import preserves the distinction between a
-geometric clip and a nonisolated transparency form. Image or text mask
-sources and other calculator functions return a located refusal.
+carry another soft mask. DeviceGray luminosity forms can use Difference
+on grayscale fills and PDF 2.0 forms can also use Color Dodge. A reversed
+mask covers the exterior according to the transferred backdrop. Import
+preserves geometric clips and nonisolated transparency forms separately.
+Sampled 8- and 16-bit grayscale mask images are editable. Other image
+types, text mask sources and unsupported calculator functions return a
+located refusal.
 
 Some PDF writers choose a fill color after starting the path. Source builds
 accept this ordering for device gray, RGB and CMYK fills (`g`, `rg` and `k`)
@@ -857,8 +861,25 @@ exactly (largest channel difference 6 out of 255), Ghostscript matched
 difference 255). On one axial fill at 72 dpi, all 123 Poppler pixels that
 differed by more than six codes lay on the bottom or right clip edge.
 Check delivery in the intended reader when exact edge appearance matters.
-Reversed mask transfers, additional mask group types and profiled palettes
-remain open.
+
+With reversed mask transfers and editable grayscale Difference fills,
+both hosts reopen **147 of 256 pages**. The additional marked sheet
+matched MuPDF, Poppler and Ghostscript at all three resolutions. Across
+the earlier 146 pages, all 438 MuPDF and 438 Poppler renders were
+unchanged. Fifteen exported files used a simpler representation for the
+same transfer. The overall comparisons against the source PDFs now match
+391 of 441 in MuPDF and 382 of 441 in Poppler.
+
+Two independent drawings used a reversed mask on a red rectangle. One
+used alpha coverage and the other a grayscale Difference blend. Editing
+the mask and reopening the PDF produced identical results on Windows and
+Linux. The original and edited deliveries matched all 36 pixel comparisons
+across the three readers at 72, 144 and 288 dpi.
+
+The standard item budget stopped 31 pages. Retrying those pages with
+`resource_profile: "large_vector"` reached the 32 artwork-mask reference
+limit on all 31. Other refusals include unsupported composition inside
+mask sources, mask-group color spaces and profiled palettes.
 
 ### Opening writer-generated drawing and image pages
 

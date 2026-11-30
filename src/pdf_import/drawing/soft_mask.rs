@@ -93,30 +93,35 @@ impl Drawing<'_> {
         if !matches!(field(f, b"FunctionType")?, Value::Integer(2))
             || numbers::<2>(pdf, field(f, b"Domain")?)? != [0., 1.]
             || number(pdf.resolve(field(f, b"N")?)?)? != 1.
-            || f.get(b"C0".as_slice())
-                .map(|v| numbers::<1>(pdf, v))
-                .transpose()?
-                .unwrap_or([0.])
-                != [0.]
             || f.get(b"Range".as_slice())
                 .map(|v| numbers::<2>(pdf, v))
                 .transpose()?
                 .is_some_and(|r| r != [0., 1.])
         {
             return Err(unsupported(
-                "PDF mask transfer requires an identity or proportional unit ramp",
+                "PDF mask transfer requires a linear unit-domain ramp",
             ));
         }
-        let [weight] = f
+        let [start] = f
+            .get(b"C0".as_slice())
+            .map(|v| numbers::<1>(pdf, v))
+            .transpose()?
+            .unwrap_or([0.]);
+        let [end] = f
             .get(b"C1".as_slice())
             .map(|v| numbers::<1>(pdf, v))
             .transpose()?
             .unwrap_or([1.]);
-        if !(0. ..=1.).contains(&weight) {
+        if !(0. ..=1.).contains(&start) || !(0. ..=1.).contains(&end) {
             return Err(unsupported("PDF mask transfer exceeds the unit range"));
         }
+        if start != 0. && end != 0. {
+            return Err(unsupported("PDF mask ramp requires a zero endpoint"));
+        }
         Ok(PdfForm {
-            scale: weight,
+            scale: start.max(end),
+            // At zero owner opacity the existing survival curve is 1 - field.
+            survival_opacity: (start != 0.).then_some(0.),
             ..identity
         })
     }

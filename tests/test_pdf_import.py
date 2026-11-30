@@ -335,7 +335,7 @@ class EditablePdfPage(unittest.TestCase):
     def test_soft_mask_unsupported_content_is_located(self):
         controls = [
             masked_page(b'Luminosity', b'1 0 0 rg'),
-            masked_page(transfer=b'/TR << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>'),
+            masked_page(transfer=b'/TR << /FunctionType 2 /Domain [0 1] /C0 [.25] /C1 [.75] /N 1 >>'),
             masked_page(b'Alpha', b'.5 g', b'/BC [.25]'),
         ]
         nested = masked_page()
@@ -383,6 +383,30 @@ class EditablePdfPage(unittest.TestCase):
             err = self.read(malformed, 1)
             self.assertEqual(err['details']['object'], 4)
             self.assertNotIn('document', err)
+
+    def test_reverse_transfer_preserves_exterior_and_editable_gray_difference(self):
+        objects = page_objects(b'/Mask gs 1 0 0 rg 0 0 48 40 re f',
+                               resources=b'<< /ExtGState << /Mask << /ca .5 /SMask << /S /Luminosity /G 5 0 R '
+                                         b'/TR << /FunctionType 2 /Domain [0 1] /C0 [.8] /C1 [0] /N 1 >> >> >> >> >>')
+        objects[5] = stream(b'.25 g 6 4 28 26 re f /D gs .75 g 12 4 14 26 re f',
+                            b'/Subtype /Form /BBox [6 4 34 30] /Group << /S /Transparency /CS /DeviceGray /I true >> '
+                            b'/Resources << /ExtGState << /D << /BM /Difference >> >> >>')
+        doc = self.read(pdf(objects))['document']
+        item, = [i for i in doc['items'] if i.get('blend')=='difference']
+        for edited, middle in [(False,51),(True,64)]:
+            if edited:
+                doc = self.edit(doc,[dict(op='fill',id=item['id'],paint=dict(rgba=[.625,.625,.625,1.]))])
+            buf = self.rgba(doc)
+            for x, alpha in [(3,102),(9,77),(18,middle),(40,102)]:
+                self.assertLessEqual(abs(buf[(20*48+x)*4+3]-alpha),1)
+            result = Pdf(self.invoke(dict(command='document.export',document=doc,format='pdf')))
+            masks = [o['SMask'] for o in result.objects.values() if isinstance(o,dict)
+                     and isinstance(o.get('SMask'),dict) and 'TR' in o['SMask']]
+            mask, = [m for m in masks if m['TR'].get('C0')==[.8] and m['TR'].get('C1')==[0]]
+            # A second isolated form here changes the exterior coverage in print readers.
+            self.assertIn(b'1 0 0 rg',result.streams[result.pages[0]['Contents']])
+            self.assertNotIn(b' Do',result.streams[mask['G']])
+            self.assertEqual(self.rgba(self.read(result.data)['document']),buf)
 
     def test_backdrop_survival_transfer_including_exterior_and_opaque_endpoint(self):
         expression = b'{dup 1 ge {pop 0} {dup 1 exch sub exch .5 mul 1 exch sub div} ifelse .75 mul}'

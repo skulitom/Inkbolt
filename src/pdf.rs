@@ -1271,14 +1271,24 @@ fn items(
             )?;
             continue;
         }
-        if resources.scalar_luminosity
-            && artwork::luminosity_fill(
-                writer,
-                output,
-                item,
-                world,
-                resources.artwork_masks.get(&item.id),
-            )?
+        let artwork_state = resources.artwork_masks.get(&item.id);
+        let reverse_luminosity = artwork_state.is_some()
+            && !writer.native_inks
+            && !output.scalar_artwork
+            && knockout_group.is_none()
+            && union.is_none()
+            && item.mask.is_none()
+            && !item.has_pdf_blending_space()
+            && item.blend == BlendMode::Normal
+            && item.artwork_mask.as_ref().is_some_and(|mask| {
+                mask.enabled
+                    && mask.mode == crate::artwork_masks::Mode::Luminance
+                    && mask
+                        .pdf_form
+                        .is_some_and(|f| f.survival_opacity == Some(0.))
+            });
+        if (resources.scalar_luminosity || reverse_luminosity)
+            && artwork::uniform_fill(writer, output, item, world, artwork_state)?
         {
             continue;
         }

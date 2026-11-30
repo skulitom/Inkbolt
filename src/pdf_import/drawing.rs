@@ -138,11 +138,11 @@ impl State {
                 self.space,
                 color::FillSpace::ProcessPlates(_) | color::FillSpace::Spot(_)
             );
-        let gray_dodge =
-            mode == crate::artwork_masks::Mode::Luminance && self.blend == BlendMode::ColorDodge;
-        if self.fill_overprint && !named_alpha || self.blend != BlendMode::Normal && !gray_dodge {
+        let gray_blend = mode == crate::artwork_masks::Mode::Luminance
+            && matches!(self.blend, BlendMode::ColorDodge | BlendMode::Difference);
+        if self.fill_overprint && !named_alpha || self.blend != BlendMode::Normal && !gray_blend {
             return Err(unsupported(
-                "PDF mask artwork requires normal fills or a DeviceGray luminosity Color Dodge blend. Only alpha masks admit named-plate overprint.",
+                "PDF mask artwork requires normal fills or a DeviceGray luminosity Color Dodge or Difference blend. Only alpha masks admit named-plate overprint.",
             ));
         }
         let gray = match mode {

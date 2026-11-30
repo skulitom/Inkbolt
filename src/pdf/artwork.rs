@@ -126,18 +126,19 @@ pub(super) fn prepare(
                 artwork_masks: std::mem::take(&mut children[index]),
                 ..PageResources::default()
             };
-            // The mask form already isolates its artwork. A second group around
-            // a native gray plane rounds its samples before the mask transfer.
+            // The mask form already isolates its artwork. An extra group can
+            // round gray samples or change the backdrop of a Difference fill.
             let source = &instance.items[scene::index(&instance, &mask.source)?];
             let direct_source = source.visible
                 && source.opacity == 1.
                 && source.fill_opacity == 1.
                 && source.blend == BlendMode::Normal
                 && source.clip.is_none()
+                && !resources.artwork_masks.contains_key(&source.id)
                 && instance.items.iter().any(|item| {
                     matches!(
                         &item.content, Content::Samples { grid } if grid.pdf_gray_decode.is_some()
-                    )
+                    ) || (resources.scalar_luminosity && item.blend == BlendMode::Difference)
                 });
             items(
                 writer,
@@ -195,9 +196,9 @@ pub(super) fn prepare(
     Ok(states)
 }
 
-/// A single gray PDF fill receives the current mask directly. An extra
-/// isolated transparency group rounds the field before a subsequent blend.
-pub(super) fn luminosity_fill(
+/// A single PDF fill receives the current mask directly. Applying the mask
+/// on an enclosing transparency group can change luminosity or edge coverage.
+pub(super) fn uniform_fill(
     writer: &mut Writer,
     stream: &mut Stream,
     item: &Item,
@@ -206,14 +207,18 @@ pub(super) fn luminosity_fill(
 ) -> Result<bool, Error> {
     let Content::Vector {
         geometry,
-        fill: Some(Paint::Precise(p)),
+        fill: Some(paint),
         stroke: None,
         fill_rule,
     } = &item.content
     else {
         return Ok(false);
     };
-    let [r, g, b, alpha] = p.rgba;
+    let [r, g, b, alpha] = match paint {
+        Paint::Precise(p) => p.rgba,
+        Paint::Solid(color) if !stream.scalar_artwork => color.map(|v| f64::from(v) / 255.),
+        _ => return Ok(false),
+    };
     stream.content.push_str("q\n");
     item_clip(writer, stream, item, world, false)?;
     let opacity = if mask.is_some() {
@@ -224,6 +229,7 @@ pub(super) fn luminosity_fill(
     graphics_state(writer, stream, opacity, item.blend)?;
     if let Some(mask) = mask {
         stream.use_resource("ExtGState", mask.paint, "gs");
+        writer.page_requires_backdrop |= !stream.scalar_artwork;
     }
     stream.solid_color([r, g, b])?;
     stream.path(writer, geometry, world)?;

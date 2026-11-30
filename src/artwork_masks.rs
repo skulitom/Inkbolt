@@ -179,6 +179,12 @@ fn gray_fill(item: &Item) -> bool {
             Some(crate::paint::Paint::Precise(p)) => {
                 p.rgba[0] == p.rgba[1] && p.rgba[1] == p.rgba[2]
             }
+            Some(crate::paint::Paint::Field(
+                crate::paint::Field::Linear { stops, .. }
+                | crate::paint::Field::Radial { stops, .. },
+            )) => stops
+                .iter()
+                .all(|s| s.color[0] == s.color[1] && s.color[1] == s.color[2]),
             _ => false,
         },
         _ => false,
@@ -197,7 +203,7 @@ pub(crate) fn validate(document: &Document) -> Result<(), Error> {
         )));
     }
     let mut edges = BTreeMap::<&str, Vec<&str>>::new();
-    let mut dodge_sources = HashSet::new();
+    let mut gray_blend_sources = HashSet::new();
     for (i, item) in document.items.iter().enumerate() {
         if let Some(source) = source_owner(document, i)? {
             if document.items[source].parent.is_some() {
@@ -238,7 +244,10 @@ pub(crate) fn validate(document: &Document) -> Result<(), Error> {
                 || item.mask.is_some()
                 || item.clip_to.is_some()
                 || !item.filters.is_empty()
-                || !matches!(item.blend, BlendMode::Normal | BlendMode::ColorDodge)
+                || !matches!(
+                    item.blend,
+                    BlendMode::Normal | BlendMode::ColorDodge | BlendMode::Difference
+                )
             {
                 return Err(Error::new(
                     "UNSUPPORTED",
@@ -246,8 +255,8 @@ pub(crate) fn validate(document: &Document) -> Result<(), Error> {
                 )
                 .at_item(&item.id));
             }
-            if item.blend == BlendMode::ColorDodge {
-                dodge_sources.insert(source);
+            if matches!(item.blend, BlendMode::ColorDodge | BlendMode::Difference) {
+                gray_blend_sources.insert(source);
             }
             if let Some(mask) = &item.artwork_mask {
                 edges
@@ -327,14 +336,14 @@ pub(crate) fn validate(document: &Document) -> Result<(), Error> {
             }
         }
     }
-    for source in dodge_sources {
+    for source in gray_blend_sources {
         if scene::subtree(document, source)
             .into_iter()
             .any(|i| !gray_fill(&document.items[i]))
         {
             return Err(Error::new(
                 "UNSUPPORTED",
-                "Color Dodge mask artwork requires grayscale fills or grayscale samples",
+                "Color Dodge and Difference mask artwork require grayscale fills or samples",
             )
             .at_item(&document.items[source].id));
         }

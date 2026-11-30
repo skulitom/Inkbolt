@@ -76,7 +76,13 @@ impl Field {
     // pass-through group can change the backdrop seen by its children.
     pub(super) fn state(&self, writer: &mut Writer, owner_opacity: f64) -> Result<usize, Error> {
         let weight = owner_opacity * self.transfer.map_or(1., |f| f.scale);
-        let transfer = if let Some(opacity) = self.transfer.and_then(|f| f.survival_opacity) {
+        let survival = self.transfer.and_then(|f| f.survival_opacity);
+        let transfer = if survival == Some(0.) {
+            format!(
+                " /TR << /FunctionType 2 /Domain [0 1] /C0 [{}] /C1 [0] /N 1 >>",
+                number(weight)?
+            )
+        } else if let Some(opacity) = survival {
             let id = survival_transfer(writer, opacity, weight)?;
             format!(" /TR {id} 0 R")
         } else if weight == 1.0 {
