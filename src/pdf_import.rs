@@ -506,6 +506,9 @@ fn read_page(
     if drawing.used_alpha_group_blend {
         losses.push("Isolated groups retain their blend modes and editable opacity in the alpha mask. Re-exporting nested masks can change individual color values in a reader.");
     }
+    if drawing.used_profiled_alpha_group {
+        losses.push("The RGB blending profile in an alpha-mask group was validated. The editable source retains the group's opacity. Its RGB color profile remains in the source PDF.");
+    }
     if drawing.used_indexed_fill {
         losses.push("Indexed PDF fills retain the selected colors. The original palette and its indices remain in the source PDF.");
     }

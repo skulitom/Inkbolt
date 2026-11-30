@@ -304,6 +304,37 @@ class EditablePdfPage(unittest.TestCase):
         self.assertEqual(colored[overlap+3], 191)
         self.assertTrue(all(i['content']['type'] == 'vector' for i in plain['items'] if i.get('artwork_mask')))
 
+    def test_rgb_profiled_alpha_group_preserves_coverage_in_nested_forms(self):
+        from test_profiles_cli import linear_profile
+        page = b'<< /ExtGState << /M << /SMask << /S /Alpha /G 5 0 R >> >> >> >>'
+        objects = page_objects(b'/M gs 1 0 0 rg 0 0 48 40 re f', resources=page)
+        group = b'/Subtype /Form /BBox [0 0 48 40] /Group << /S /Transparency /I true /CS '
+        objects[5] = stream(b'/Half gs /Inner Do', group+b'[/ICCBased 7 0 R] >> /Resources << '
+                            b'/ExtGState << /Half << /ca .5 >> >> /XObject << /Inner 6 0 R >> >>')
+        objects[6] = stream(b'.2 .7 .9 rg 4 5 10 9 re f', group+b'9 0 R >>')
+        objects[9] = b'[/ICCBased 8 0 R]'
+        objects[7] = stream(linear_profile(gamma=1), b'/N 3 /Alternate /DeviceRGB')
+        objects[8] = stream(linear_profile(gamma=2), b'/N 3 /Alternate /DeviceRGB')
+        loaded = self.read(pdf(objects))
+        doc = loaded['document']
+        self.assertNotIn('output_profile', doc)
+        self.assertTrue(any('RGB blending profile in an alpha-mask group' in loss for loss in loaded['losses']))
+        inner, = [i for i in doc['items'] if i['content']['type']=='group' and i['opacity']==.5]
+        changed = self.edit(doc, [dict(op='properties', id=inner['id'], opacity=.75)])
+        for current, alpha in [(doc,128), (changed,191)]:
+            preview = self.rgba(current)
+            self.assertEqual(preview[(30*48+8)*4+3], alpha)
+            self.assertEqual(preview[(30*48+20)*4+3], 0)
+            out = Pdf(self.invoke(dict(command='document.export', document=current, format='pdf')))
+            self.assertEqual(self.rgba(self.read(out.data)['document']), preview)
+        for replacement, value in [(8, stream(b'invalid profile', b'/N 3')),
+                                   (8, stream(linear_profile(), b'/N 1 /Alternate /DeviceGray')),
+                                   (6, stream(b'1 g 0 0 2 2 re f', group+b'/Missing >>')),
+                                   (3, b'<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources '+
+                                    page.replace(b'/Alpha', b'/Luminosity')+b' >>')]:
+            bad = {**objects, replacement:value}
+            self.assertIn('details', self.read(pdf(bad), 1))
+
     def test_reused_pdf_mask_links_edits_but_keeps_owner_placement_and_transfer(self):
         states = (b'<< /A << /SMask << /S /Luminosity /G 5 0 R >> >> '
                   b'/B << /SMask << /S /Luminosity /G 5 0 R '

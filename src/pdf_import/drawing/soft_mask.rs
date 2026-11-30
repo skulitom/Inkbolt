@@ -43,7 +43,12 @@ pub(super) struct Source<'a> {
 impl<'a> Drawing<'a> {
     // Mask artwork is evaluated in its own scalar space. Its blending space
     // must not select a native printing or display space for the page.
-    pub(super) fn mask_group(&self, value: &Value, mode: Mode, root: bool) -> Result<Group, Error> {
+    pub(super) fn mask_group(
+        &mut self,
+        value: &Value,
+        mode: Mode,
+        root: bool,
+    ) -> Result<Group, Error> {
         let d = self.pdf.resolve(value)?.dict()?;
         allowed(d, &[b"Type", b"S", b"CS", b"I", b"K"])?;
         let isolated = match d.get(b"I".as_slice()) {
@@ -59,6 +64,13 @@ impl<'a> Drawing<'a> {
             (None, Mode::Luminance) => !root,
             (None, Mode::Alpha) => true,
             (Some(space), Mode::Luminance) => space.named(b"DeviceGray"),
+            (Some(space @ Value::Array(_)), Mode::Alpha) => {
+                // The group contributes its alpha independently of the mixed RGB
+                // color. Validate the source profile without changing the page profile.
+                self.rgb_profile(space)?;
+                self.used_profiled_alpha_group = true;
+                true
+            }
             (Some(space), Mode::Alpha) => [b"DeviceGray".as_slice(), b"DeviceRGB", b"DeviceCMYK"]
                 .iter()
                 .any(|name| space.named(name)),

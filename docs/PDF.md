@@ -923,6 +923,21 @@ backdrops and placement. Other mask compositions can export with a separate
 form per placement. A saved Inkbolt document keeps its source links in both
 cases.
 
+### RGB profiles in alpha masks
+
+An alpha mask may declare an RGB ICC blending profile on its root form or a
+nested transparency group. Inkbolt validates the profile, retains editable
+coverage and reports the color information kept only in the source PDF.
+The page keeps its own blending space. A luminosity mask still requires its
+supported DeviceGray interpretation. [PDF transparency specification and errata](https://pdf-issues.pdfa.org/32000-2-2020/clause11.html)
+
+This brought the export archive to **164 of 256 pages**. The additional page
+matched its source in MuPDF, Poppler and Ghostscript at 72, 144 and 288 dpi.
+The previous 163 deliveries were byte-identical. In a separate control with
+two different RGB profiles, increasing a nested group's opacity from 50% to
+75% matched the independently drawn edit in all three readers at all three
+resolutions. Ten other pages reached an indexed fill with a profiled palette.
+
 ### Opening writer-generated drawing and image pages
 
 Some PDF writers select a default font and line spacing before drawing
