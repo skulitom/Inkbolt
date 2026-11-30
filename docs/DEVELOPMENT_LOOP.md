@@ -74,6 +74,14 @@ Do not separately repeat formatting, Clippy, build and full Rust tests after the
 
 ## Budget, execution and results
 
+When a quick run selects Python tests and has at least two workers, the
+tests can start as soon as the guarded, formatted build is available. If
+Clippy needs to run, it takes one worker while the tests use the copied
+executable. A test can report a pass even if Clippy later fails or reaches
+the deadline. The overall result still requires both, and an identical
+retry uses the completed passes. Single-worker, Rust test and thorough
+runs keep Clippy before the test stage.
+
 Quick mode has a **180-second total check budget**, including Cargo stages. `--budget SECONDS` explicitly changes it. When the budget ends, owned running process trees stop and checks remain pending. Shutdown, source-identity checks and report writing add a small amount of bookkeeping after the deadline. A fresh build or a broad engine change can require more work than one quick window; this is reported, never silently waived. Rerun to resume already completed stages, narrow the selection for immediate feedback, or use thorough acceptance at the milestone.
 
 A check left pending before launch preserves any earlier pass for its original

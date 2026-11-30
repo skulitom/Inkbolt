@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Event
 import time
 import unittest
 from unittest.mock import patch
@@ -244,19 +245,40 @@ class VerificationTests(unittest.TestCase):
 
     def test_timeout_stops_owned_descendants_and_retains_failure_output(self):
         heartbeat = self.root / 'heartbeat.txt'
-        child = self.write('child.py', "from pathlib import Path\nimport time,sys\np=Path(sys.argv[1])\nwhile True:\n p.write_text(str(time.monotonic()))\n time.sleep(.02)\n")
-        parent = self.write('parent.py', "import subprocess,sys,time\nsubprocess.Popen([sys.executable,sys.argv[1],sys.argv[2]])\nprint('owned-start',flush=True)\ntime.sleep(60)\n")
-        started = time.monotonic()
-        row = process.run([sys.executable, str(parent), str(child), str(heartbeat)], self.root, timeout=2, observe_memory=True)
+        child = self.write('child.py', "import sys,time\nwith open(sys.argv[1],'ab',buffering=0) as f:\n while True:\n  f.write(b'.')\n  time.sleep(.02)\n")
+        parent = self.write('parent.py', "import subprocess,sys,time\nsubprocess.Popen([sys.executable,'-S',sys.argv[1],sys.argv[2]])\nprint('owned-start',flush=True)\ntime.sleep(60)\n")
+        real_wait = subprocess.Popen.wait
+        armed_at = None
+        def wait_after_first_heartbeat(owned, timeout=None):
+            nonlocal armed_at
+            if armed_at is None and timeout is not None:
+                setup_deadline = time.monotonic() + 10
+                while not heartbeat.exists() and owned.poll() is None and time.monotonic() < setup_deadline:
+                    time.sleep(.01)
+                armed_at = time.monotonic()
+            return real_wait(owned, timeout=timeout)
+
+        # An actual timeout must terminate a live descendant. Startup of the
+        # fixture can take longer than that timeout on a loaded worker.
+        with patch.object(subprocess.Popen, 'wait', wait_after_first_heartbeat):
+            row = process.run([sys.executable, '-S', str(parent), str(child), str(heartbeat)], self.root,
+                              timeout=.25, observe_memory=True)
         self.assertEqual(row['status'], 'deferred')
         self.assertIn('owned-start', row['output'])
-        self.assertLess(time.monotonic() - started, 5)
-        self.assertTrue(heartbeat.exists())
+        self.assertIsNotNone(armed_at)
+        self.assertLess(time.monotonic() - armed_at, 5)
         before = heartbeat.read_bytes()
+        self.assertTrue(before)
         time.sleep(.15)
         self.assertEqual(heartbeat.read_bytes(), before)
         self.assertEqual(row['memory']['available'], os.name == 'nt', row['memory'])
-        failed = process.run([sys.executable, '-c', "print('test-error');raise SystemExit(7)"], self.root, timeout=3)
+        # The ordinary entry point also enforces its deadline during startup.
+        started = time.monotonic()
+        unarmed = process.run([sys.executable, '-S', '-c', 'import time; time.sleep(60)'], self.root, timeout=.25)
+        self.assertEqual(unarmed['status'], 'deferred')
+        self.assertLess(time.monotonic() - started, 5)
+        failed = process.run([sys.executable, '-S', '-c', "print('test-error');raise SystemExit(7)"],
+                             self.root, timeout=20)
         self.assertEqual((failed['status'], failed['exit_code']), ('failed', 7))
         self.assertIn('test-error', failed['output'])
         self.assertNotIn('memory', failed)
@@ -802,6 +824,51 @@ class VerificationTests(unittest.TestCase):
             return dict(status='passed', seconds=.01, exit_code=0, output='Ran 1 test in 0.01s\nOK\n')
         self.assertEqual(self.mini_run(['--only', 'test_one'], fake, state), 1)
         self.assertEqual(verify.load_state(state/'state.json')['checks'], {})
+
+    def test_selected_python_tests_overlap_clippy_and_keep_their_pass_after_a_lint_timeout(self):
+        self.write('tests/test_one.py', 'value=1')
+        self.write('engine.exe', 'test-binary')
+        state = self.root / 'state'
+        state.mkdir()
+        lint_started, test_started = Event(), Event()
+        commands = []
+        def fake(argv, root, timeout, env):
+            commands.append(argv)
+            if argv[:2] == ['cargo', 'clippy'] and not lint_started.is_set():
+                lint_started.set()
+                self.assertTrue(test_started.wait(5))
+                return dict(status='deferred', seconds=.01, exit_code=None, output='unfinished lint')
+            if 'test_one.py' in argv:
+                self.assertTrue(lint_started.wait(5))
+                self.assertEqual(Path(env['INKBOLT_EXE']).read_text(), 'test-binary')
+                test_started.set()
+            return dict(status='passed', seconds=.01, exit_code=0, output='Ran 1 test in 0.01s\nOK\n')
+
+        args = ['--only', 'test_one', '--jobs', '2']
+        self.assertEqual(self.mini_run(args, fake, state), 2)
+        saved = verify.load_state(state / 'state.json')
+        report = json.loads(Path(saved['latest_report']).read_text())
+        self.assertEqual(report['deferred'], ['clippy'])
+        self.assertEqual(report['checks']['test_one']['status'], 'passed')
+        commands.clear()
+        self.assertEqual(self.mini_run(args, fake, state), 0)
+        self.assertEqual(len(commands), 2)
+        self.assertTrue(any(cmd[:2] == ['cargo', 'clippy'] for cmd in commands))
+
+    def test_failed_lint_stops_single_worker_rust_and_thorough_test_runs(self):
+        self.write('tests/test_one.py', 'value=1')
+        self.write('engine.exe', 'test-binary')
+        for i, args in enumerate((['--only','test_one','--jobs','1'],
+                                  ['--only','test_one,rust','--jobs','2'], ['--thorough','--jobs','2'])):
+            with self.subTest(args=args):
+                state = self.root / 'state' / str(i)
+                state.mkdir(parents=True)
+                def fake(argv, *unused):
+                    self.assertNotIn('test_one.py', argv)
+                    self.assertNotEqual(argv[:2], ['cargo','test'])
+                    lint = argv[:2] == ['cargo','clippy']
+                    return dict(status='failed' if lint else 'passed', seconds=.01, exit_code=int(lint), output='')
+                self.assertEqual(self.mini_run(args, fake, state), 1)
 
     def test_budget_resume_and_locked_copy_preserve_finished_checks(self):
         for n in ('one', 'two'): self.write(f'tests/test_{n}.py', 'value=1')

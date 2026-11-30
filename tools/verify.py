@@ -347,18 +347,30 @@ def verify(args, state, started, deadline):
         if row['status'] == 'failed':
             print(log.read_text(encoding='utf-8')[-12000:], flush=True)
         return row
-    # The material guard always runs against current bytes. It is never cached.
-    for name, argv in [('guard', PY + ['tools/check_repo.py'] + (['--public'] if args.public else [])),
-                       ('fmt', ['cargo', 'fmt', '--check']),
-                       ('build', ['cargo', 'build', '--locked']),
-                       ('clippy', ['cargo', 'clippy', '--locked', '--all-targets', '--', '-D', 'warnings'])]:
-        rows[name] = command(name, argv, keys.get(name, digest(baseline)),
-                             force=name == 'guard' or (name == 'build' and (before_exe is None or before_exe != cache.get('executable'))))
-        print(f"{name}: {rows[name]['status']} ({rows[name]['seconds']:.1f}s)", flush=True)
+    clippy = ['cargo', 'clippy', '--locked', '--all-targets', '--', '-D', 'warnings']
+    work = names - {'guard', 'fmt', 'clippy', 'build'}
+    parallel_lint = (not args.thorough and args.jobs > 1 and bool(work)
+                     and all(name.startswith('test_') for name in work)
+                     and (args.force or not reusable(history.get('clippy', {}), keys['clippy'])))
+    prerequisites = [('guard', PY + ['tools/check_repo.py'] + (['--public'] if args.public else [])),
+                     ('fmt', ['cargo', 'fmt', '--check']), ('build', ['cargo', 'build', '--locked'])]
+    if not parallel_lint:
+        prerequisites.append(('clippy', clippy))
+
+    def stage(name, argv):
+        # The guard always runs against current bytes. A missing or changed
+        # executable must also be rebuilt before any test can take a copy.
+        row = command(name, argv, keys.get(name, digest(baseline)),
+                      force=name == 'guard' or (name == 'build' and (before_exe is None or before_exe != cache.get('executable'))))
+        print(f"{name}: {row['status']} ({row['seconds']:.1f}s)", flush=True)
+        return row
+
+    for name, argv in prerequisites:
+        rows[name] = stage(name, argv)
         if rows[name]['status'] not in ('passed', 'reused'):
             break
     binary = file_hash(EXE)
-    if all(rows.get(n, {}).get('status') in ('passed', 'reused') for n in ('guard', 'fmt', 'build', 'clippy')):
+    if all(rows.get(n, {}).get('status') in ('passed', 'reused') for n, _ in prerequisites):
         if binary is None:
             raise RuntimeError('Build did not produce the expected debug executable')
         engine_copy = directory / EXE.name
@@ -379,7 +391,6 @@ def verify(args, state, started, deadline):
                 return command(name, PY + ['tools/verify_case.py', name], fingerprint, expected=1)
             return command(name, PY + ['-m', 'unittest', 'discover', '-s', 'tests', '-p', name + '.py', '-v'],
                            fingerprint, expected=counts[name])
-        work = names - {'guard', 'fmt', 'clippy', 'build'}
         # Reuse before scheduling: an expired budget must never turn a valid
         # unchanged pass into a deferred check and erase its reusable evidence.
         if not (args.thorough or args.force):
@@ -393,7 +404,18 @@ def verify(args, state, started, deadline):
             work -= rows.keys()
         # Explicit force permits a new timing measurement, still under the hard
         # quick deadline. Thorough mode has no deadline and never defers by hint.
-        rows.update(schedule(work, worker, args.jobs, deadline, {} if args.force else history, changed))
+        def run_tests(jobs):
+            return schedule(work, worker, jobs, deadline, {} if args.force else history, changed)
+
+        if parallel_lint:
+            # Python workers use the copied executable. Clippy can inspect the
+            # build concurrently without another Cargo command taking its lock.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                lint = pool.submit(stage, 'clippy', clippy)
+                rows.update(run_tests(args.jobs - 1))
+                rows['clippy'] = lint.result()
+        else:
+            rows.update(run_tests(args.jobs))
         # Job containment has stopped this run's workers; remove only our copy.
         try:
             engine_copy.unlink()
