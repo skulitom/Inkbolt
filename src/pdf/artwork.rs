@@ -120,9 +120,33 @@ pub(super) fn prepare(
         if let Some(field) = local_shading {
             gradient(writer, &mut stream, field, identity(), None)?;
         } else if !mask.clip_region || region.is_some() {
+            let scalar_luminosity = mask.mode == Mode::Luminance && mask.pdf_form.is_some();
+            let mut gray_difference = false;
+            let mut nested_gray_difference = false;
+            if scalar_luminosity {
+                for (i, item) in instance.items.iter().enumerate() {
+                    if item.blend != BlendMode::Difference {
+                        continue;
+                    }
+                    if std::iter::once(i)
+                        .chain(scene::ancestors(&instance, i)?)
+                        .all(|j| {
+                            let node = &instance.items[j];
+                            node.visible && node.opacity > 0. && node.fill_opacity > 0.
+                        })
+                    {
+                        gray_difference = true;
+                        if matches!(item.content, Content::Group { isolated: true, .. }) {
+                            nested_gray_difference = true;
+                            break;
+                        }
+                    }
+                }
+            }
             let resources = PageResources {
                 layouts,
-                scalar_luminosity: mask.mode == Mode::Luminance && mask.pdf_form.is_some(),
+                scalar_luminosity,
+                nested_gray_difference,
                 artwork_masks: std::mem::take(&mut children[index]),
                 ..PageResources::default()
             };
@@ -135,11 +159,11 @@ pub(super) fn prepare(
                 && source.blend == BlendMode::Normal
                 && source.clip.is_none()
                 && !resources.artwork_masks.contains_key(&source.id)
-                && instance.items.iter().any(|item| {
+                && (gray_difference || instance.items.iter().any(|item| {
                     matches!(
                         &item.content, Content::Samples { grid } if grid.pdf_gray_decode.is_some()
-                    ) || (resources.scalar_luminosity && item.blend == BlendMode::Difference)
-                });
+                    )
+                }));
             items(
                 writer,
                 &mut stream,
@@ -204,6 +228,7 @@ pub(super) fn uniform_fill(
     item: &Item,
     world: Matrix,
     mask: Option<&opacity::States>,
+    nested_gray_difference: bool,
 ) -> Result<bool, Error> {
     let Content::Vector {
         geometry,
@@ -219,8 +244,14 @@ pub(super) fn uniform_fill(
         Paint::Solid(color) if !stream.scalar_artwork => color.map(|v| f64::from(v) / 255.),
         _ => return Ok(false),
     };
-    stream.content.push_str("q\n");
-    item_clip(writer, stream, item, world, false)?;
+    // Each scalar paint sets its own blend, opacity and mask. Saving and
+    // restoring that state around an unclipped fill can change the coverage
+    // of a nested Difference group in print readers. A path clip stays local.
+    let scoped = !nested_gray_difference || item.clip.as_ref().is_some_and(|c| c.enabled);
+    if scoped {
+        stream.content.push_str("q\n");
+        item_clip(writer, stream, item, world, false)?;
+    }
     let opacity = if mask.is_some() {
         alpha
     } else {
@@ -234,10 +265,13 @@ pub(super) fn uniform_fill(
     stream.solid_color([r, g, b])?;
     stream.path(writer, geometry, world)?;
     stream.content.push_str(if *fill_rule == FillRule::EvenOdd {
-        "f*\nQ\n"
+        "f*\n"
     } else {
-        "f\nQ\n"
+        "f\n"
     });
+    if scoped {
+        stream.content.push_str("Q\n");
+    }
     Ok(true)
 }
 

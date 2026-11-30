@@ -936,6 +936,7 @@ fn preflight(document: &Document, display_blends: bool, native_cmyk: bool) -> Re
 #[derive(Default)]
 struct PageResources {
     scalar_luminosity: bool,
+    nested_gray_difference: bool,
     fonts: crate::fonts::Cache,
     text: TextDelivery,
     pixels: BTreeMap<String, assets::Pixels>,
@@ -1288,7 +1289,14 @@ fn items(
                         .is_some_and(|f| f.survival_opacity == Some(0.))
             });
         if (resources.scalar_luminosity || reverse_luminosity)
-            && artwork::uniform_fill(writer, output, item, world, artwork_state)?
+            && artwork::uniform_fill(
+                writer,
+                output,
+                item,
+                world,
+                artwork_state,
+                resources.nested_gray_difference,
+            )?
         {
             continue;
         }
@@ -1740,6 +1748,7 @@ pub fn export_controlled(
             artwork::prepare(&mut writer, page, &fonts, &footprint_unions, external)?;
         let page_resources = PageResources {
             scalar_luminosity: false,
+            nested_gray_difference: false,
             fonts,
             text: options.text,
             pixels,

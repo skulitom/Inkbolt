@@ -881,10 +881,14 @@ across the three readers at 72, 144 and 288 dpi.
 
 Isolated blend groups in alpha masks bring the result to **163 of 256
 pages**. All 147 earlier PDF deliveries are byte-identical. Of the 48
-comparisons for the additional 16 pages, Poppler matched all 48, MuPDF
-matched 39 (largest channel difference 3), and Ghostscript matched 12
-(largest difference 159). Some deeply nested masks change the interior
-color of a shape in Ghostscript. The import receipt reports this limit.
+comparisons for the additional 16 pages, Poppler and Ghostscript matched
+all 48. MuPDF matched 39, with a largest channel difference of 3 out of
+255. Within a luminosity mask that contains an isolated Difference group,
+the exporter sets each flat fill's graphics state directly. It saves
+and restores that state for a clipped fill so its clip ends at the fill.
+This corrected the 36 Ghostscript mismatches previously seen on these
+pages. The 35 archived print proofs also matched all 1,299 RGB and plate
+comparisons after the change.
 Three independent controls exercised Multiply, Screen and Exclusion
 over partially transparent artwork. After changing each group's opacity
 from 50% to 75%, the original and edited PDFs matched all 54 comparisons

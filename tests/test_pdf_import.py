@@ -408,6 +408,36 @@ class EditablePdfPage(unittest.TestCase):
             self.assertNotIn(b' Do',result.streams[mask['G']])
             self.assertEqual(self.rgba(self.read(result.data)['document']),buf)
 
+    def test_nested_gray_difference_keeps_a_fill_clip_local(self):
+        objects = page_objects(b'/M gs 1 0 0 rg 0 0 48 40 re f', resources=
+                               b'<< /ExtGState << /M << /SMask << /S /Luminosity /G 5 0 R >> >> >> >>')
+        form = b'/Subtype /Form /BBox [0 0 48 40] /Group << /S /Transparency /I true /CS /DeviceGray >>'
+        objects[5] = stream(b'.25 g 6 4 28 26 re f /D gs /F Do', form +
+                            b' /Resources << /ExtGState << /D << /BM /Difference >> >> /XObject << /F 6 0 R >> >>')
+        objects[6] = stream(b'.75 g 12 4 14 26 re f',form)
+        doc = self.read(pdf(objects))['document']
+        source, = [i for i in doc['items'] if i['content']['type']=='mask_source']
+        base, = [i for i in doc['items'] if i.get('parent')==source['id'] and i['content']['type']=='vector']
+        for clipped, middle in [(False,128),(True,191)]:
+            if clipped:
+                clip = dict(geometry=dict(shape='rect',x=6,y=0,width=6,height=40))
+                doc = self.edit(doc,[dict(op='clip',id=base['id'],clip=clip)])
+            pixels = self.rgba(doc)
+            for x, alpha in [(3,0),(9,64),(18,middle),(40,0)]:
+                self.assertLessEqual(abs(pixels[(20*48+x)*4+3]-alpha),1)
+            out = Pdf(self.invoke(dict(command='document.export',document=doc,format='pdf')))
+            fields = [o['SMask']['G'] for o in out.objects.values()
+                      if isinstance(o,dict) and isinstance(o.get('SMask'),dict)]
+            body = out.streams[fields[0]]
+            self.assertEqual(body.index(b'q\n') < body.index(b'0.25 g'),clipped)
+            self.assertEqual(self.rgba(self.read(out.data)['document']),pixels)
+        group, = [i for i in doc['items'] if i['blend']=='difference']
+        deliveries = []
+        for op in (dict(op='properties',id=group['id'],visible=False),dict(op='remove',id=group['id'])):
+            changed = self.edit(doc,[op])
+            deliveries.append(self.invoke(dict(command='document.export',document=changed,format='pdf'))['data'])
+        self.assertEqual(deliveries[0],deliveries[1])
+
     def test_isolated_blend_groups_in_alpha_masks_retain_editable_coverage(self):
         from copy import deepcopy
         for mode in ('Multiply', 'Screen', 'Exclusion'):
