@@ -106,6 +106,34 @@ class EditablePdfPage(unittest.TestCase):
         self.assertEqual(colored[overlap+3], 191)
         self.assertTrue(all(i['content']['type'] == 'vector' for i in plain['items'] if i.get('artwork_mask')))
 
+    def test_nested_gray_mask_fields_and_clipped_color_dodge(self):
+        from advertised_limits import capabilities
+        limit = capabilities()['artwork_masks']['max_source_depth']
+        def sheet(levels):
+            objects = page_objects(b'/Mask gs 1 0 0 rg 0 0 48 40 re f',
+                                   resources=b'<< /ExtGState << /Mask << /SMask << /S /Luminosity /G 5 0 R >> >> >> >>')
+            fields = (b'/Subtype /Form /BBox [0 0 48 40] '
+                      b'/Group << /S /Transparency /CS /DeviceGray /I true >> /Resources << /ExtGState ')
+            for n in range(levels-1):
+                objects[5+n] = stream(b'/Next gs .5 g 0 0 48 40 re f',
+                                      fields + b'<< /Next << /SMask << /S /Luminosity /G %d 0 R >> >> >> >>' % (6+n))
+            objects[4+levels] = stream(b'.25 g 0 0 48 40 re f q 8 0 16 40 re W n '
+                                       b'/D gs .5 g 0 0 48 40 re f Q', fields + b'<< /D << /BM /ColorDodge >> >> >>')
+            return pdf(objects).replace(b'%PDF-1.7', b'%PDF-2.0', 1)
+        for depth in (1, 3, limit):
+            with self.subTest(depth=depth):
+                doc = self.read(sheet(depth))['document']
+                self.assertEqual(sum(i['content']['type']=='mask_source' for i in doc['items']), depth)
+                first = self.rgba(doc)
+                for x, value in [(2,.25),(12,.5),(30,.25)]:
+                    self.assertAlmostEqual(first[(20*48+x)*4+3], 255*value*.5**(depth-1), delta=.5)
+                output = self.invoke(dict(command='document.export', document=doc, format='pdf'))
+                reopened = self.read(base64.b64decode(output['data']))['document']
+                self.assertEqual(self.rgba(reopened), first)
+        failure = self.read(sheet(limit+1), 1)
+        self.assertEqual(failure['code'], 'RESOURCE_LIMIT')
+        self.assertIn('nesting', failure['message'])
+
     def test_soft_mask_unsupported_content_is_located(self):
         controls = [
             masked_page(b'Luminosity', b'1 0 0 rg'),

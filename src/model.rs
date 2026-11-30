@@ -196,6 +196,8 @@ pub enum GroupRole {
     #[default]
     Group,
     Layer,
+    /// An explicitly nonisolated transparency form retains its PDF group boundary.
+    PdfForm,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]

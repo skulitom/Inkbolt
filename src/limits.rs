@@ -45,6 +45,10 @@ pub mod appearance {
 pub mod artwork_masks {
     /// Max masks (artwork masks).
     pub const MAX_MASKS: usize = 32;
+    /// Maximum number of source definitions in an artwork mask chain.
+    pub const MAX_NESTING: usize = 8;
+    /// Maximum independently positioned artwork masks after resolving shared sources.
+    pub const MAX_INSTANCES: usize = 256;
     /// Max coverage pixels (artwork masks).
     pub const MAX_COVERAGE_PIXELS: u64 = 1_048_576;
     /// Max svg items (artwork masks).

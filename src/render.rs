@@ -1586,19 +1586,20 @@ fn rasterize_final<T>(
 }
 
 pub(crate) struct ArtworkMaskPlan {
-    prepared: Vec<(
-        String,
-        crate::artwork_masks::Mask,
-        Matrix,
-        Document,
-        Resources,
-    )>,
+    prepared: Vec<PreparedArtworkMask>,
     size: [u32; 3],
     antialias: crate::render_quality::Antialias,
     pub work: u64,
     pub buffer_values: u64,
     pub retained_values: u64,
     pub receipts: Vec<Value>,
+}
+struct PreparedArtworkMask {
+    id: String,
+    placement: crate::artwork_masks::Placement,
+    mask: crate::artwork_masks::Mask,
+    instance: Document,
+    resources: Resources,
 }
 pub(crate) fn plan_artwork_masks(
     document: &Document,
@@ -1616,13 +1617,19 @@ pub(crate) fn plan_artwork_masks(
     let mut receipts = Vec::new();
     let mut dash_work = crate::strokes::document_work(document)?;
     // Validate every instance, transformed geometry and aggregate work before
-    // allocating output-sized buffers. Sources cannot contain opacity masks.
-    for (i, item) in document.items.iter().enumerate() {
-        let Some(mask) = item.artwork_mask.as_ref().filter(|m| m.enabled) else {
-            continue;
-        };
-        let world = scene::world_transform(document, i)?;
-        let instance = crate::artwork_masks::instance(document, mask, world)?;
+    // allocating output-sized buffers, including repeated nested sources.
+    let placements = crate::artwork_masks::placements(document)?;
+    let retained_values = count * placements.len() as u64;
+    if retained_values > crate::artwork_masks::MAX_COVERAGE_PIXELS {
+        return Err(limit(
+            "Artwork mask coverage exceeds the aggregate sample bound",
+        ));
+    }
+    for placement in placements {
+        let i = placement.owner;
+        let item = &document.items[i];
+        let mask = item.artwork_mask.as_ref().unwrap();
+        let instance = crate::artwork_masks::instance(document, mask, placement.source_to_sheet)?;
         let instance = crate::swatches::evaluate(&instance)?.unwrap_or(instance);
         validate(&instance).map_err(|e| e.at_item(&item.id))?;
         dash_work += crate::strokes::document_work(&instance)?;
@@ -1671,12 +1678,12 @@ pub(crate) fn plan_artwork_masks(
         let evaluated_source_sha256 =
             crate::assets::sha256(&serde_json::to_vec(&instance.items).unwrap());
         receipts.push(json!({"id":item.id,"source":mask.source,"mode":mask.mode,"definition":mask,"source_sha256":crate::artwork_masks::dependency_hash(document,i)?,"evaluated_source_sha256":evaluated_source_sha256,"scalar_space":if mask.mode==crate::artwork_masks::Mode::Alpha {"source_alpha"} else {"encoded_sRGB;0.2125R+0.7154G+0.0721B"},"source_changed":false}));
-        prepared.push((
-            item.id.clone(),
-            mask.as_ref().clone(),
-            world,
+        prepared.push(PreparedArtworkMask {
+            id: item.id.clone(),
+            placement,
+            mask: mask.as_ref().clone(),
             instance,
-            Resources {
+            resources: Resources {
                 member_knockout: false,
                 spatial: None,
                 control: crate::control::Control::default(),
@@ -1691,14 +1698,7 @@ pub(crate) fn plan_artwork_masks(
                 inline_samples: BTreeMap::new(),
                 texts,
             },
-        ));
-    }
-
-    let retained_values = count * prepared.len() as u64;
-    if retained_values > crate::artwork_masks::MAX_COVERAGE_PIXELS {
-        return Err(limit(
-            "Artwork mask coverage exceeds the aggregate sample bound",
-        ));
+        });
     }
     let buffer_values = retained_values
         + if prepared.is_empty() {
@@ -1736,8 +1736,16 @@ impl ArtworkMaskPlan {
         let [width, height, scale] = self.size;
         let count = width as u64 * height as u64;
         let mut values = BTreeMap::new();
-        let no_nested_masks = BTreeMap::new();
-        for (id, mask, world, instance, instance_resources) in &self.prepared {
+        let mut children = vec![BTreeMap::new(); self.prepared.len()];
+        for (n, prepared) in self.prepared.iter().enumerate().rev() {
+            let PreparedArtworkMask {
+                id,
+                mask,
+                placement,
+                instance,
+                resources: instance_resources,
+            } = prepared;
+            let nested = std::mem::take(&mut children[n]);
             if let Some(control) = control {
                 control.check()?;
             }
@@ -1752,7 +1760,7 @@ impl ArtworkMaskPlan {
                     tile: None,
                     origin: [0; 2],
                     base: instance_resources,
-                    artwork_masks: &no_nested_masks,
+                    artwork_masks: &nested,
                     control: control.unwrap_or(&instance_resources.control),
                 },
                 None,
@@ -1769,7 +1777,7 @@ impl ArtworkMaskPlan {
                     .collect()
             } else if let Some(region) = mask.region_geometry() {
                 let transform =
-                    geometry::multiply(mask.world_transform(*world), mask.region_transform)
+                    geometry::multiply(placement.source_to_sheet, mask.region_transform)
                         .map(|v| v * scale as f64);
                 let region = geometry_mask(
                     &region,
@@ -1795,7 +1803,11 @@ impl ArtworkMaskPlan {
                     *sample = form.apply(*sample);
                 }
             }
-            values.insert(id.clone(), coverage);
+            if let Some(parent) = placement.parent {
+                children[parent].insert(id.clone(), coverage);
+            } else {
+                values.insert(id.clone(), coverage);
+            }
         }
 
         if let Some(control) = control {

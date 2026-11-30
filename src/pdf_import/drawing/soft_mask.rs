@@ -183,6 +183,11 @@ impl Drawing<'_> {
             return Err(unsupported("A PDF soft mask requires a transparency form"));
         }
         self.mask_group(field(form, b"Group")?, mode, true)?;
+        if self.mask_depth >= crate::limits::artwork_masks::MAX_NESTING {
+            return Err(limit(
+                "PDF soft-mask nesting exceeds the source depth limit",
+            ));
+        }
         if self.active.len() >= bounds::MAX_DEPTH || !self.active.insert(id) {
             return Err(limit("Repeated or deep PDF soft-mask form invocation"));
         }
@@ -224,7 +229,9 @@ impl Drawing<'_> {
         inner.parent = Some(source.clone());
         let mut program = program::Program::default();
         program.append(id, self.decode(id)?);
+        self.mask_depth += 1;
         program.run(self, local, inner)?;
+        self.mask_depth -= 1;
         self.active.remove(&id);
         Ok(Mask {
             pdf_form: Some(transfer),

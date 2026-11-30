@@ -2,11 +2,12 @@
 use crate::{Error, geometry, model::*, scene};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub use crate::limits::artwork_masks::MAX_COVERAGE_PIXELS;
 pub use crate::limits::artwork_masks::MAX_MASKS;
 pub use crate::limits::artwork_masks::MAX_SVG_ITEMS;
+use crate::limits::artwork_masks::{MAX_INSTANCES, MAX_NESTING};
 fn yes() -> bool {
     true
 }
@@ -99,6 +100,89 @@ pub(crate) fn source_owner(document: &Document, index: usize) -> Result<Option<u
         .chain(scene::ancestors(document, index)?)
         .find(|&i| matches!(document.items[i].content, Content::MaskSource {})))
 }
+
+/// Each occurrence has its own world coordinates, even when several owners
+/// reference the same source. Parents precede children for reverse evaluation.
+#[derive(Clone, Copy)]
+pub(crate) struct Placement {
+    pub owner: usize,
+    pub parent: Option<usize>,
+    pub source_to_sheet: Matrix,
+}
+
+pub(crate) fn placements(document: &Document) -> Result<Vec<Placement>, Error> {
+    let mut placed = Vec::new();
+    let mut children = HashMap::<&str, Vec<usize>>::new();
+    for (i, item) in document.items.iter().enumerate() {
+        let Some(mask) = item.artwork_mask.as_ref().filter(|m| m.enabled) else {
+            continue;
+        };
+        if let Some(source) = source_owner(document, i)? {
+            children
+                .entry(&document.items[source].id)
+                .or_default()
+                .push(i);
+        } else {
+            placed.push(Placement {
+                owner: i,
+                parent: None,
+                source_to_sheet: mask.world_transform(scene::world_transform(document, i)?),
+            });
+        }
+    }
+    let mut at = 0;
+    while let Some(&Placement {
+        owner,
+        source_to_sheet,
+        ..
+    }) = placed.get(at)
+    {
+        let mask = document.items[owner].artwork_mask.as_ref().unwrap();
+        if let Some(nested) = children.get(mask.source.as_str()) {
+            if placed.len() + nested.len() > MAX_INSTANCES {
+                return Err(limit(
+                    "Expanded artwork-mask instances exceed the placement limit",
+                ));
+            }
+            for &i in nested {
+                let nested_mask = document.items[i].artwork_mask.as_ref().unwrap();
+                let local = nested_mask.world_transform(scene::world_transform(document, i)?);
+                let source_to_sheet = geometry::multiply(source_to_sheet, local);
+                geometry::validate_matrix(source_to_sheet)?;
+                if let Some(region) = nested_mask.region_geometry() {
+                    validate_world_geometry(
+                        &region,
+                        geometry::multiply(source_to_sheet, nested_mask.region_transform),
+                    )?;
+                }
+                placed.push(Placement {
+                    owner: i,
+                    parent: Some(at),
+                    source_to_sheet,
+                });
+            }
+        }
+        at += 1;
+    }
+    Ok(placed)
+}
+
+fn gray_fill(item: &Item) -> bool {
+    match &item.content {
+        Content::MaskSource {} | Content::Group { .. } => true,
+        Content::Vector {
+            fill, stroke: None, ..
+        } => match fill {
+            None => true,
+            Some(crate::paint::Paint::Solid([r, g, b, _])) => r == g && g == b,
+            Some(crate::paint::Paint::Precise(p)) => {
+                p.rgba[0] == p.rgba[1] && p.rgba[1] == p.rgba[2]
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
 pub(crate) fn validate(document: &Document) -> Result<(), Error> {
     if document
         .items
@@ -111,32 +195,63 @@ pub(crate) fn validate(document: &Document) -> Result<(), Error> {
             "Document exceeds {MAX_MASKS} artwork-mask references"
         )));
     }
+    let mut edges = BTreeMap::<&str, Vec<&str>>::new();
+    let mut dodge_sources = HashSet::new();
     for (i, item) in document.items.iter().enumerate() {
         if let Some(source) = source_owner(document, i)? {
             if document.items[source].parent.is_some() {
                 return Err(invalid("Mask sources must be top-level resources"));
             }
-            if !matches!(
+            let clip_group = matches!(
                 item.content,
-                Content::MaskSource {}
-                    | Content::Instance { .. }
-                    | Content::Appearance { .. }
-                    | Content::Volume { .. }
-                    | Content::Interpolation { .. }
-                    | Content::Repeat { .. }
-                    | Content::Warp { .. }
-                    | Content::Vector { .. }
-                    | Content::Text { .. }
-                    | Content::StoryFrame { .. }
-                    | Content::Group { isolated: true, .. }
-            ) || item.content.is_knockout()
-                || item.artwork_mask.is_some()
+                Content::Group {
+                    isolated: false,
+                    ..
+                }
+            ) && item.clip.is_some()
+                && item.opacity == 1.
+                && item.fill_opacity == 1.;
+            let supported_content = clip_group
+                || matches!(
+                    item.content,
+                    Content::MaskSource {}
+                        | Content::Instance { .. }
+                        | Content::Appearance { .. }
+                        | Content::Volume { .. }
+                        | Content::Interpolation { .. }
+                        | Content::Repeat { .. }
+                        | Content::Warp { .. }
+                        | Content::Vector { .. }
+                        | Content::Text { .. }
+                        | Content::StoryFrame { .. }
+                        | Content::Group { isolated: true, .. }
+                        | Content::Group {
+                            role: GroupRole::PdfForm,
+                            ..
+                        }
+                );
+            if !supported_content
+                || item.content.is_knockout()
+                || i == source && item.artwork_mask.is_some()
                 || item.mask.is_some()
                 || item.clip_to.is_some()
                 || !item.filters.is_empty()
-                || item.blend != BlendMode::Normal
+                || !matches!(item.blend, BlendMode::Normal | BlendMode::ColorDodge)
             {
-                return Err(Error::new("UNSUPPORTED", "Mask sources support vector shapes, text, isolated groups and geometric clips; nested opacity masks, pixel content, filters, knockout and non-normal blending are not yet supported").at_item(&item.id));
+                return Err(Error::new(
+                    "UNSUPPORTED",
+                    "Unsupported composition inside an artwork mask source",
+                )
+                .at_item(&item.id));
+            }
+            if item.blend == BlendMode::ColorDodge {
+                dodge_sources.insert(source);
+            }
+            if let Some(mask) = &item.artwork_mask {
+                edges
+                    .entry(&document.items[source].id)
+                    .or_default()
+                    .push(&mask.source);
             }
         }
         if let Some(mask) = &item.artwork_mask {
@@ -210,18 +325,69 @@ pub(crate) fn validate(document: &Document) -> Result<(), Error> {
             }
         }
     }
+    for source in dodge_sources {
+        if scene::subtree(document, source)
+            .into_iter()
+            .any(|i| !gray_fill(&document.items[i]))
+        {
+            return Err(Error::new(
+                "UNSUPPORTED",
+                "Color Dodge mask artwork requires grayscale vector fills",
+            )
+            .at_item(&document.items[source].id));
+        }
+    }
+    // Validate unused and disabled definitions too. Memoizing each depth
+    // prevents shared definitions from multiplying validation work.
+    fn depth<'a>(
+        id: &'a str,
+        edges: &BTreeMap<&'a str, Vec<&'a str>>,
+        seen: &mut Vec<&'a str>,
+        done: &mut BTreeMap<&'a str, usize>,
+    ) -> Result<usize, Error> {
+        if seen.contains(&id) {
+            return Err(
+                Error::new("UNSUPPORTED", "Artwork mask sources must not form a cycle").at_item(id),
+            );
+        }
+        if let Some(&d) = done.get(id) {
+            return Ok(d);
+        }
+        seen.push(id);
+        let mut d = 1;
+        for &child in edges.get(id).into_iter().flatten() {
+            d = d.max(1 + depth(child, edges, seen, done)?);
+        }
+        seen.pop();
+        if d > MAX_NESTING {
+            return Err(limit("Artwork-mask nesting exceeds the source depth limit").at_item(id));
+        }
+        done.insert(id, d);
+        Ok(d)
+    }
+    let mut done = BTreeMap::new();
+    for &id in edges.keys() {
+        depth(id, &edges, &mut Vec::new(), &mut done)?;
+    }
     Ok(())
 }
 pub(crate) fn check_dependents_unlocked(document: &Document, index: usize) -> Result<(), Error> {
     if let Some(source) = source_owner(document, index)? {
-        let id = &document.items[source].id;
         for (i, item) in document.items.iter().enumerate() {
-            if item.artwork_mask.as_ref().is_some_and(|m| &m.source == id)
-                && (scene::effective_locked(document, i)?
-                    || scene::subtree(document, i)
-                        .iter()
-                        .any(|&j| document.items[j].locked))
+            let Some(mask) = &item.artwork_mask else {
+                continue;
+            };
+            if !scene::effective_locked(document, i)?
+                && !scene::subtree(document, i)
+                    .iter()
+                    .any(|&j| document.items[j].locked)
             {
+                continue;
+            }
+            let root = scene::index(document, &mask.source)?;
+            let mut inputs = scene::subtree(document, root).into_iter().collect();
+            crate::instances::include_sources(document, &mut inputs)?;
+            if inputs.contains(&source) {
                 return Err(Error::new(
                     "LOCKED",
                     "Mask artwork affects a locked referencing item or descendant",
@@ -235,7 +401,7 @@ pub(crate) fn check_dependents_unlocked(document: &Document, index: usize) -> Re
 pub(crate) fn instance(
     document: &Document,
     mask: &Mask,
-    owner_world: Matrix,
+    source_to_sheet: Matrix,
 ) -> Result<Document, Error> {
     let source = scene::index(document, &mask.source)?;
     let members: HashSet<_> = scene::subtree(document, source).into_iter().collect();
@@ -255,7 +421,12 @@ pub(crate) fn instance(
         .iter()
         .enumerate()
         .filter(|(i, _)| members.contains(i))
-        .map(|(_, i)| i.clone())
+        .map(|(_, i)| {
+            let mut node = i.clone();
+            // The caller supplies coverage for this occurrence separately.
+            node.artwork_mask = None;
+            node
+        })
         .collect();
     let index = scene::index(&instance, &mask.source)?;
     instance.items[index].content = Content::Group {
@@ -263,10 +434,8 @@ pub(crate) fn instance(
         role: GroupRole::Group,
         knockout: false,
     };
-    instance.items[index].transform = geometry::multiply(
-        mask.world_transform(owner_world),
-        instance.items[index].transform,
-    );
+    instance.items[index].transform =
+        geometry::multiply(source_to_sheet, instance.items[index].transform);
     Ok(instance)
 }
 /// Fingerprint transitive source artwork, including component and font dependencies.

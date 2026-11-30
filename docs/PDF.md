@@ -47,8 +47,11 @@ forms. PDF delivery retains the mask form's bounds and its coverage transfer.
 Admitted transfers include identity, a proportional ramp and the one-input
 uniform-opacity backdrop survival curve used in print output. The snapshot
 exposes its parameters in `artwork_mask.pdf_form`. A nonlinear curve requires
-PDF or raster delivery. A nonblack backdrop also requires PDF or raster delivery. Nested soft masks, image or text mask sources and
-other calculator functions return a located refusal.
+PDF or raster delivery, as does a nonblack backdrop. Paths inside a mask can
+carry another soft mask. PDF 2.0 DeviceGray forms can also use Color Dodge
+on grayscale vector fills. Import preserves the distinction between a
+geometric clip and a nonisolated transparency form. Image or text mask
+sources and other calculator functions return a located refusal.
 
 Some PDF writers choose a fill color after starting the path. Source builds
 accept this ordering for device gray, RGB and CMYK fills (`g`, `rg` and `k`)
@@ -528,10 +531,18 @@ reopened and exported 31 of the same proofs and produced identical
 snapshots and PDF bytes. At 72,
 144 and 288 dpi, MuPDF and Poppler matched all 558 RGB and separation
 comparisons, and Ghostscript matched all 561 RGB and plate comparisons.
-Four proofs still require an active soft mask inside another mask source.
-All four also use Color Dodge in a grayscale form to combine two coverage
-values. Starting at the first refused form, three reference one further
-level of masks and one reaches three more levels.
+
+With nested masks and grayscale Color Dodge, 33 of the same 35 proofs now
+reopen and export. Windows and Linux produced identical editable snapshots
+and PDF bytes for all 33. MuPDF and Poppler matched all 606 RGB and separation
+comparisons. Ghostscript matched all 603 RGB and plate comparisons at 72,
+144 and 288 dpi. Four smaller controls isolate the effect of nesting and
+Color Dodge. The exports matched the original in all 156 comparisons
+across the three readers.
+
+One remaining proof uses a 16-bit grayscale image inside a luminosity mask.
+The other selects a DeviceN space containing only the special colorant
+`/None`, which addresses no printing plate. Both stop with a located refusal.
 
 Six smaller display-PDF controls distinguish ordinary forms from transparency
 groups. With two overlapping paths under a proportional mask, MuPDF rendered
@@ -1033,6 +1044,8 @@ In source builds after v0.84.0, `document.export` and publication preserve
 an enabled `artwork_mask` as a PDF vector soft mask. For example, two icons
 can reference the same gradient, one using its opacity and one using its
 brightness. Each icon gets its own mask placement and region clip in the PDF.
+Mask source children can themselves reference shared sources. Each child
+mask is evaluated in the coordinates of the enclosing placement.
 Keep the Inkbolt snapshot to edit their shared source after delivery.
 
 Alpha mode uses the combined source opacity. Luminance mode paints each

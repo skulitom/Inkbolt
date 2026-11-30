@@ -26,7 +26,9 @@ Format cardinalities and mathematical definitions remain with their algorithms.
 | `adjustments.SIMPLE_OPERATOR_WORK` | `u64` | 4 | `4` |
 | `appearance.MAX_PASSES` | `usize` | 16 | `16` |
 | `artwork_masks.MAX_COVERAGE_PIXELS` | `u64` | 1048576 | `1_048_576` |
+| `artwork_masks.MAX_INSTANCES` | `usize` | 256 | `256` |
 | `artwork_masks.MAX_MASKS` | `usize` | 32 | `32` |
+| `artwork_masks.MAX_NESTING` | `usize` | 8 | `8` |
 | `artwork_masks.MAX_SVG_ITEMS` | `usize` | 4096 | `4096` |
 | `assets.MAX_ASSETS` | `usize` | 64 | `64` |
 | `assets.MAX_ASSET_PIXELS` | `u64` | 67108864 | `super::raster::MAX_PIXELS` |

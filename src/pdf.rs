@@ -837,7 +837,10 @@ fn preflight(document: &Document, display_blends: bool, native_cmyk: bool) -> Re
         if blend_name(item.blend).is_none() {
             return Err(unsupported("Blend mode has no standard PDF equivalent").at_item(&item.id));
         }
-        if item.blend != BlendMode::Normal && !display_blends {
+        if item.blend != BlendMode::Normal
+            && !display_blends
+            && crate::artwork_masks::source_owner(document, i)?.is_none()
+        {
             return Err(unsupported("Non-normal vector PDF blending requires display color with the working RGB blending space").at_item(&item.id));
         }
         if item.content.is_knockout() && !(display_blends || native_cmyk) {
@@ -913,6 +916,7 @@ fn preflight(document: &Document, display_blends: bool, native_cmyk: bool) -> Re
 
 #[derive(Default)]
 struct PageResources {
+    scalar_luminosity: bool,
     fonts: crate::fonts::Cache,
     text: TextDelivery,
     pixels: BTreeMap<String, assets::Pixels>,
@@ -1213,6 +1217,17 @@ fn items(
         writer.control.check()?;
         let item = &document.items[i];
         let world = scene::world_transform(document, i)?;
+        if resources.scalar_luminosity
+            && artwork::luminosity_fill(
+                writer,
+                output,
+                item,
+                world,
+                resources.artwork_masks.get(&item.id),
+            )?
+        {
+            continue;
+        }
         let mut different_space = false;
         let enclosing = if item.has_pdf_blending_space() {
             if (item.pdf_blending_profile.is_some() && !writer.native_inks) || output.scalar_artwork
@@ -1327,7 +1342,7 @@ fn items(
             && !stream.scalar_artwork
             && !item.content.is_container()
             && knockout_group.is_none();
-        let group = if stream.scalar_artwork {
+        let group = if stream.scalar_artwork && isolated {
             "/I true /CS /DeviceGray".into()
         } else if native_ink_leaf {
             "/I false".into()
@@ -1368,9 +1383,17 @@ fn items(
             && (matches!(&item.content, Content::Frame { frame } if frame.pdf_pass_through)
                 || (!isolated && item.clip.is_some()));
         let plain_container = ((writer.ungrouped_page || calibrated_inks) && !isolated
+            || stream.scalar_artwork && !isolated && item.clip.is_some()
             || direct_ink
             || opaque_profile_frame
             || matching_page_frame)
+            && !matches!(
+                item.content,
+                Content::Group {
+                    role: crate::model::GroupRole::PdfForm,
+                    ..
+                }
+            )
             && !different_space
             && knockout_group.is_none()
             && item.blend == BlendMode::Normal;
@@ -1651,6 +1674,7 @@ pub fn export_controlled(
         let artwork_masks =
             artwork::prepare(&mut writer, page, &fonts, &footprint_unions, external)?;
         let page_resources = PageResources {
+            scalar_luminosity: false,
             fonts,
             text: options.text,
             pixels,

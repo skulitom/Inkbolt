@@ -378,12 +378,12 @@ pub fn standalone(document: &Document, id: &str, include_bleed: bool) -> Result<
     let board_world = scene::world_transform(document, i)?;
     use geometry::TransformFactor::{Forward, Inverse};
     for item in &mut result.items {
-        // Unlinked masks in a definition use component coordinates. Instances
-        // rebase those after placement, so do not treat them as document masks.
-        let component =
-            crate::instances::source_owner(document, scene::index(document, &item.id)?)?.is_some();
+        // Each instance places its definition's unlinked masks in its own coordinates.
+        let index = scene::index(document, &item.id)?;
+        let in_definition = crate::instances::source_owner(document, index)?.is_some()
+            || crate::artwork_masks::source_owner(document, index)?.is_some();
         if let Some(mask) = item.artwork_mask.as_mut() {
-            if !mask.linked && !component {
+            if !mask.linked && !in_definition {
                 mask.transform = geometry::transform_expression(&[
                     Forward(offset),
                     Inverse(board_world),
@@ -398,7 +398,7 @@ pub fn standalone(document: &Document, id: &str, include_bleed: bool) -> Result<
             .iter_mut()
             .chain(item.filters.iter_mut().filter_map(|f| f.mask.as_mut()))
         {
-            if !mask.linked && !component {
+            if !mask.linked && !in_definition {
                 mask.transform = geometry::transform_expression(&[
                     Forward(offset),
                     Inverse(board_world),

@@ -214,7 +214,8 @@ pub(crate) fn svg_work(document: &Document) -> Result<u64, Error> {
         let world = worlds[i];
         count += svg_item_work(item, world)?;
         if let Some(mask) = item.artwork_mask.as_ref().filter(|m| m.enabled) {
-            let instance = crate::artwork_masks::instance(document, mask, world)?;
+            let instance =
+                crate::artwork_masks::instance(document, mask, mask.world_transform(world))?;
             crate::model::validate(&instance)?;
             let instance_worlds =
                 crate::scene::world_transforms(&instance, &crate::control::Control::default())?;
@@ -344,17 +345,15 @@ pub(crate) fn item_work(item: &Item, world: Matrix) -> Result<u64, Error> {
 pub(crate) fn repeated_work(document: &Document) -> Result<(u64, u64), Error> {
     let mut dash = document_work(document)?;
     let mut generated = generated_work(document)?;
-    for (i, item) in document.items.iter().enumerate() {
-        if let Some(mask) = item.artwork_mask.as_ref().filter(|m| m.enabled) {
-            let view = crate::artwork_masks::instance(
-                document,
-                mask,
-                crate::scene::world_transform(document, i)?,
-            )?;
-            crate::model::validate(&view)?;
-            dash += document_work(&view)?;
-            generated += generated_work(&view)?;
-        }
+    for placement in crate::artwork_masks::placements(document)? {
+        let mask = document.items[placement.owner]
+            .artwork_mask
+            .as_ref()
+            .unwrap();
+        let view = crate::artwork_masks::instance(document, mask, placement.source_to_sheet)?;
+        crate::model::validate(&view)?;
+        dash += document_work(&view)?;
+        generated += generated_work(&view)?;
     }
     Ok((dash, generated))
 }

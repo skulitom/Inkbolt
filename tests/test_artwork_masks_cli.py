@@ -249,6 +249,57 @@ class ArtworkMaskTests(unittest.TestCase):
         self.assertEqual(self.invoke(dict(command='document.export',document=copies,format='svg'),1)['code'],'RESOURCE_LIMIT')
         self.assertEqual(d,original)
 
+    def test_nested_shared_sources_follow_each_placement_and_lock(self):
+        shift = [1,0,0,1,6,0]
+        gate = dict(id='gate', content=dict(type='mask_source'))
+        inner = dict(mask(), source='gate')
+        doc = self.document([gate, rect('reveal', w=2, parent='gate', opacity=.5),
+                             source(), rect('panel', w=4, parent='source', artwork_mask=inner),
+                             rect('first', w=4, artwork_mask=mask()),
+                             group('second', transform=shift, artwork_mask=mask()),
+                             rect('second-ink', w=4, parent='second')])
+        self.assert_alpha(doc, lambda x,y: .5 if x<2 or 6<=x<8 else 0)
+        locked = self.edit(doc, [dict(op='properties', id='second-ink', locked=True)])
+        self.assertEqual(self.edit(locked, [dict(op='properties', id='reveal', opacity=.25)], 1)['code'], 'LOCKED')
+        revised = self.edit(doc, [dict(op='properties', id='reveal', opacity=.25)])
+        self.assert_alpha(revised, lambda x,y: .25 if x<2 or 6<=x<8 else 0)
+        unlinked = self.edit(doc, [dict(op='artwork_mask', id='panel', mask=dict(inner, linked=False)),
+                                   dict(op='transform', id='panel', matrix=[1,0,0,1,1,0])])
+        self.assert_alpha(unlinked, lambda x,y: .5 if 1<=x<2 or 7<=x<8 else 0)
+        cycle = self.edit(doc, [dict(op='artwork_mask', id='reveal', mask=dict(mask(), enabled=False))], 1)
+        self.assertEqual(cycle['code'], 'UNSUPPORTED')
+        self.assertIn('cycle', cycle['message'])
+
+    def test_artboard_rebases_owners_and_keeps_unlinked_nested_masks_in_source_space(self):
+        board = dict(id='board', transform=[1,0,0,1,8,3],
+                     content=dict(type='frame', frame=dict(role='artboard', width=6, height=4)))
+        gate = dict(id='gate', content=dict(type='mask_source'))
+        nested = dict(mask(), source='gate', linked=False, transform=[1,0,0,1,1,0])
+        doc = self.document([gate, rect('window', w=2, parent='gate'), source(),
+                             rect('panel', parent='source', artwork_mask=nested), board,
+                             rect('ink', parent='board', artwork_mask=mask())], width=20,height=10)
+        self.assert_alpha(doc, lambda x,y: int(9<=x<11 and 3<=y<7))
+        exported = self.invoke(dict(command='artboard.export', document=doc, format='png'))
+        image = exported['artifacts'][0]['artifact']
+        w,h,p,_ = editing.png_pixels(base64.b64decode(image['data']))
+        self.assertEqual((w,h), (6,4))
+        self.assertEqual(p[3::4], bytes(255 if 1<=x<3 else 0 for _ in range(h) for x in range(w)))
+
+    def test_expanded_shared_mask_budget_applies_to_render_and_pdf(self):
+        items = [dict(id=f's{i}', content=dict(type='mask_source')) for i in range(8)]
+        items.append(rect('window', parent='s0'))
+        for i in range(1,8):
+            for copy_index in range(2):
+                items.append(rect(f'p{i}-{copy_index}', parent=f's{i}',
+                                  artwork_mask=dict(mask(), source=f's{i-1}')))
+        # Each of the two owners would expand 255 mask placements.
+        items.extend(rect(owner, artwork_mask=dict(mask(), source='s7')) for owner in ('left','right'))
+        doc = self.document(items)
+        for req in (dict(command='document.render'), dict(command='document.export', format='pdf')):
+            error = self.invoke(dict(req, document=doc), 1)
+            self.assertEqual(error['code'], 'RESOURCE_LIMIT')
+            self.assertIn('placement limit', error['message'])
+
     def test_adjustments_skip_resource_roots_and_nested_masks_attenuate_once(self):
         color=[30,90,180,160]
         # A resource between a base and its bound correction must not break the chain.

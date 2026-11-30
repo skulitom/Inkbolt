@@ -687,7 +687,7 @@ impl Execution {
                         d.enter_group(
                             &mut self.state,
                             Some((Geometry::Path { commands }, rule)),
-                            false,
+                            None,
                             None,
                             (1., Default::default()),
                             loc,

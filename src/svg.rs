@@ -464,6 +464,17 @@ pub fn export_controlled(
     let document = &outlined;
     crate::meshes::svg_texture_pixels(document)?;
     let mut mesh_textures = Vec::new();
+    for (i, item) in document.items.iter().enumerate() {
+        if item.artwork_mask.as_ref().is_some_and(|m| m.enabled)
+            && crate::artwork_masks::source_owner(document, i)?.is_some()
+        {
+            return Err(Error::new(
+                "UNSUPPORTED",
+                "Nested artwork mask sources require PDF or raster delivery",
+            )
+            .at_item(&item.id));
+        }
+    }
     if crate::strokes::svg_work(document)? > crate::strokes::MAX_SVG_COMMANDS {
         return Err(crate::model::limit(
             "SVG stroke outlines exceed the generated-command copy budget",

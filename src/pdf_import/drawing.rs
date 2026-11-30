@@ -37,6 +37,7 @@ pub(super) struct Drawing<'a> {
     pub used_device_color_in_path: bool,
     pub used_text_setup: bool,
     active: BTreeSet<Id>,
+    mask_depth: usize,
     pub remaining_bytes: usize,
     pub operations: usize,
 }
@@ -139,9 +140,12 @@ impl State {
                     self.space,
                     color::FillSpace::ProcessPlates(_) | color::FillSpace::Spot(_)
                 );
-            if self.fill_overprint && !named_alpha || self.blend != BlendMode::Normal {
+            let gray_dodge = mode == crate::artwork_masks::Mode::Luminance
+                && self.blend == BlendMode::ColorDodge;
+            if self.fill_overprint && !named_alpha || self.blend != BlendMode::Normal && !gray_dodge
+            {
                 return Err(unsupported(
-                    "PDF mask artwork requires normal fills. Only alpha masks admit named-plate overprint.",
+                    "PDF mask artwork requires normal fills or a DeviceGray luminosity Color Dodge blend. Only alpha masks admit named-plate overprint.",
                 ));
             }
             let gray = match mode {
@@ -470,6 +474,7 @@ impl<'a> Drawing<'a> {
             used_device_color_in_path: false,
             used_text_setup: false,
             active: BTreeSet::new(),
+            mask_depth: 0,
             remaining_bytes: vector_native::MAX_DECODED_BYTES,
             operations: 0,
         }
@@ -613,7 +618,7 @@ impl<'a> Drawing<'a> {
         &mut self,
         state: &mut State,
         clip: Option<(Geometry, FillRule)>,
-        isolated: bool,
+        form_isolation: Option<bool>,
         mask: Option<crate::artwork_masks::Mask>,
         composite: (f64, BlendMode),
         loc: (Id, usize),
@@ -628,7 +633,11 @@ impl<'a> Drawing<'a> {
             state.clip_bounds = [left.max(l), bottom.max(b), right.min(r), top.min(t)];
             !(l <= left && b <= bottom && r >= right && t >= top)
         });
-        if clip.is_none() && !isolated && mask.is_none() && composite == (1., BlendMode::Normal) {
+        if clip.is_none()
+            && form_isolation.is_none()
+            && mask.is_none()
+            && composite == (1., BlendMode::Normal)
+        {
             return Ok(());
         }
         if state.depth >= bounds::MAX_DEPTH {
@@ -637,8 +646,12 @@ impl<'a> Drawing<'a> {
         let id = self.add(
             state,
             Content::Group {
-                isolated: isolated || state.mask_source.is_some(),
-                role: Default::default(),
+                isolated: form_isolation.unwrap_or(false),
+                role: if form_isolation == Some(false) {
+                    crate::model::GroupRole::PdfForm
+                } else {
+                    Default::default()
+                },
                 knockout: false,
             },
             clip.map(|(geometry, fill_rule)| Clip {
@@ -886,7 +899,7 @@ impl<'a> Drawing<'a> {
                 },
                 FillRule::Nonzero,
             )),
-            is_group.unwrap_or(false),
+            is_group,
             mask,
             composite,
             loc,
@@ -1014,7 +1027,7 @@ pub(super) fn graphics_state(
                 }
             }
             b"SMask" if v.named(b"None") => state.soft_mask = None,
-            b"SMask" if state.mask_source.is_none() => {
+            b"SMask" => {
                 state.soft_mask = Some(Rc::new(drawing.read_mask(
                     v.dict()?,
                     resources,
