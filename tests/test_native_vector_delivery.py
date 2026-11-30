@@ -232,6 +232,17 @@ class NativeVectorDelivery(unittest.TestCase):
     def test_saved_revision_receipt_recovery_preserves_bytes_without_job(self):
         self.delivery_workflow(False)
 
+    def test_native_export_refuses_sheet_print_boxes_before_publication(self):
+        doc = self.document()
+        box = [0, 0, 1, 1]
+        doc['vector_canvas']['print_boxes'] = dict(trim=box, bleed=box)
+        path = self.root/'sheet.vector'
+        error = self.invoke(dict(command='document.publish', document=doc, output=dict(
+            output_root=str(self.root), file_name=path.name, format='native_vector')), 1)
+        self.assertEqual(error['code'], 'UNSUPPORTED')
+        self.assertIn('trim and bleed', error['message'])
+        self.assertFalse(path.exists())
+
     @requires_capability('jobs')
     def test_saved_revision_receipt_recovery_and_background_job_preserve_bytes(self):
         self.delivery_workflow(True)

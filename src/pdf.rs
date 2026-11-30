@@ -1654,6 +1654,7 @@ pub fn export_controlled(
         let page = scoped.as_ref().unwrap_or(document);
         let packet = metadata::packet(page, ExportFormat::Pdf, 1, policy.unwrap_or_default())?;
         let logical = crate::vector_canvas::logical_size(page);
+        let sheet_boxes = page.vector_canvas.and_then(|canvas| canvas.print_boxes);
         writer.page_bbox = format!("0 0 {} {}", page.width, page.height);
         let viewport = page
             .vector_canvas
@@ -1900,6 +1901,21 @@ pub fn export_controlled(
                 layout.coordinates(layout.trim),
                 mark_space,
             )
+        } else if let Some(boxes) = sheet_boxes {
+            let to_pdf = |[left, top, right, bottom]: [f64; 4]| {
+                [
+                    left * factor,
+                    (logical[1] - bottom) * factor,
+                    right * factor,
+                    (logical[1] - top) * factor,
+                ]
+            };
+            (
+                [0., 0., width, height],
+                to_pdf(boxes.bleed),
+                to_pdf(boxes.trim),
+                None,
+            )
         } else {
             let media = [0.0, 0.0, width, height];
             (
@@ -1925,6 +1941,9 @@ pub fn export_controlled(
         }
         if let Some(source) = opaque_source {
             receipt["opaque_rgb_paper"] = source;
+        }
+        if sheet_boxes.is_some() {
+            receipt["bleed_box"] = json!(bounds);
         }
         if let Some(layout) = &marked {
             receipt["artwork_physical_points"] = receipt["physical_points"].clone();

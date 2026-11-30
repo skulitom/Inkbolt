@@ -145,6 +145,7 @@ pub fn import(
     let [l, b, r, t] = header.viewport()?;
     let size = [r - l, t - b];
     let canvas = crate::vector_canvas::Canvas {
+        print_boxes: None,
         origin_px: [0.; 2],
         size_px: size,
         unit: crate::dimensions::Unit::Pt,

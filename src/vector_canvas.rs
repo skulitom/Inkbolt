@@ -14,6 +14,26 @@ pub enum ProcessSpace {
     Rgb,
     Cmyk,
 }
+
+/// Trim and bleed rectangles in logical pixels, relative to the top-left of the sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrintBoxes {
+    pub trim: [f64; 4],
+    pub bleed: [f64; 4],
+}
+
+impl PrintBoxes {
+    pub(crate) fn contains(size: Point, [left, top, right, bottom]: [f64; 4]) -> bool {
+        0. <= left
+            && left < right
+            && right <= size[0]
+            && 0. <= top
+            && top < bottom
+            && bottom <= size[1]
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Canvas {
@@ -23,6 +43,8 @@ pub struct Canvas {
     pub unit: Unit,
     #[serde(default)]
     pub process_space: ProcessSpace,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub print_boxes: Option<PrintBoxes>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -82,6 +104,14 @@ impl Canvas {
         Ok([value(self.size_px[0])?, value(self.size_px[1])?])
     }
     pub fn dimensions(self) -> Result<[u32; 2], Error> {
+        if let Some(boxes) = self.print_boxes
+            && (!PrintBoxes::contains(self.size_px, boxes.trim)
+                || !PrintBoxes::contains(self.size_px, boxes.bleed))
+        {
+            return Err(invalid(
+                "Trim and bleed rectangles must have positive area inside the logical sheet",
+            ));
+        }
         if self
             .origin_px
             .iter()
@@ -135,7 +165,7 @@ pub fn apply(document: &mut Document, action: &Action) -> Result<Value, Error> {
             unit,
             process_space,
         } => {
-            let canvas = Canvas {
+            let mut canvas = Canvas {
                 origin_px: [
                     convert(origin[0], *unit, document.resolution_ppi, true)?,
                     convert(origin[1], *unit, document.resolution_ppi, true)?,
@@ -146,7 +176,13 @@ pub fn apply(document: &mut Document, action: &Action) -> Result<Value, Error> {
                 ],
                 unit: *unit,
                 process_space: *process_space,
+                print_boxes: None,
             };
+            // Replacing the physical sheet size starts a new layout. A change of
+            // origin, process space or display units keeps sheet-relative boxes.
+            canvas.print_boxes = before
+                .filter(|old| old.size_px == canvas.size_px)
+                .and_then(|old| old.print_boxes);
             [document.width, document.height] = canvas.dimensions()?;
             document.vector_canvas = Some(canvas);
         }
@@ -156,6 +192,7 @@ pub fn apply(document: &mut Document, action: &Action) -> Result<Value, Error> {
                 size_px: [document.width as f64, document.height as f64],
                 unit: *unit,
                 process_space: ProcessSpace::Rgb,
+                print_boxes: None,
             });
             canvas.unit = *unit;
         }

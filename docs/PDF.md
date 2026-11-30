@@ -186,6 +186,32 @@ page limits, a 16 MiB source and cumulative decoded-stream budget, and the
 selected vector profile's native item and document limits. The same checks
 apply when a form is invoked repeatedly. [PDF graphics specification](https://pdfa.org/resource/iso-32000-2/)
 
+### Keep a sheet's trim and bleed
+
+On source builds after v0.87.0, opening a standalone sheet saves its trim
+and bleed rectangles in `document.vector_canvas.print_boxes` when they
+differ from the viewport. The four coordinates are left, top, right and
+bottom in logical pixels from the top-left corner. Page rotation, crop
+origin and physical unit scaling are already applied. Editing the artwork
+and exporting a vector PDF preserves both boundaries. The import receipt's
+`page.boxes` keeps the source coordinates.
+
+If a boundary extends beyond the recovered viewport, the receipt identifies
+the affected box and PDF delivery uses the full viewport for that boundary.
+A placed page takes the receiving sheet's print layout. Choosing an artboard,
+generating new marks or requesting flattened print delivery uses that export
+layout's own boxes. Changing the logical canvas size or clearing the canvas
+starts a new sheet layout.
+
+A 48 × 40 pt sheet combined selectable CFF lettering, a translucent spot
+tint, a clipped second PDF page and a bounded EPS drawing. Its trim box
+was `[5,4,43,36]` and its bleed box was `[2,1,46,39]` in bottom-left PDF
+coordinates. Both stayed in place through layout, moving the EPS drawing
+and changing one letter. Windows and Linux delivered identical PDFs and
+editable snapshots at all three revisions. Against separately drawn controls,
+MuPDF and Ghostscript matched all 108 RGB and printing-plate comparisons
+at 72, 144 and 288 dpi. MuPDF also matched every character and its origin.
+
 ### Editing a painted label
 
 Source builds after v0.85.1 can reopen a horizontal PDF label as native text.

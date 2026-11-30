@@ -62,6 +62,7 @@ pub(super) fn standalone(
     result.channels.clear();
     result.ink_recipe = None;
     result.vector_canvas = Some(crate::vector_canvas::Canvas {
+        print_boxes: None,
         origin_px: [0.0; 2],
         size_px: [
             frame.size()[0] + (pad.left + pad.right) as f64,

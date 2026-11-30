@@ -1193,6 +1193,7 @@ fn import_text(
         resource_profile,
         vector_canvas: (width.fract() != 0.0 || height.fract() != 0.0).then_some(
             crate::vector_canvas::Canvas {
+                print_boxes: None,
                 origin_px: [0.0; 2],
                 size_px: [width, height],
                 unit: crate::dimensions::Unit::Px,

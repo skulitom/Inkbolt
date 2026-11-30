@@ -84,6 +84,29 @@ fn rect(pdf: &Container, value: &Value) -> Result<[f64; 4], Error> {
     Ok(b)
 }
 
+// The page matrix can only rotate in quarter turns. Its opposite corners
+// therefore give the complete bounds, including for a rotated crop.
+fn sheet_box(
+    source: [f64; 4],
+    view: [f64; 4],
+    matrix: crate::model::Matrix,
+    size: [f64; 2],
+) -> Option<[f64; 4]> {
+    let [x0, y0, x1, y1] = source;
+    if x0 < view[0] || y0 < view[1] || x1 > view[2] || y1 > view[3] {
+        return None;
+    }
+    let a = crate::geometry::map(matrix, [x0, y0]);
+    let b = crate::geometry::map(matrix, [x1, y1]);
+    let bounds = [
+        a[0].min(b[0]).max(0.),
+        a[1].min(b[1]).max(0.),
+        a[0].max(b[0]).min(size[0]),
+        a[1].max(b[1]).min(size[1]),
+    ];
+    crate::vector_canvas::PrintBoxes::contains(size, bounds).then_some(bounds)
+}
+
 fn located(mut e: Error, page: usize, id: Id, offset: Option<usize>) -> Error {
     if e.details.is_none() {
         e.details = Some(Box::new(
@@ -368,11 +391,28 @@ fn read_page(
     } else {
         [t - b, r - l]
     };
+    let page_box = |key: &[u8]| page.get(key).map(|value| rect(pdf, value)).transpose();
+    let trim = page_box(b"TrimBox")?;
+    let bleed = page_box(b"BleedBox")?;
+    let sheet = [0., 0., size[0], size[1]];
+    let convert_box = |source: Option<[f64; 4]>| match source {
+        Some(source) if source != view => sheet_box(source, view, matrix, size),
+        _ => Some(sheet),
+    };
+    let trim_on_sheet = convert_box(trim);
+    let bleed_on_sheet = convert_box(bleed);
+    let print_boxes = crate::vector_canvas::PrintBoxes {
+        trim: trim_on_sheet.unwrap_or(sheet),
+        bleed: bleed_on_sheet.unwrap_or(sheet),
+    };
     let canvas = crate::vector_canvas::Canvas {
         origin_px: [0.; 2],
         size_px: size,
         unit: crate::dimensions::Unit::Pt,
         process_space: Default::default(),
+        print_boxes: (!options.as_placement
+            && (print_boxes.trim != sheet || print_boxes.bleed != sheet))
+            .then_some(print_boxes),
     };
     let [width, height] = canvas.dimensions()?;
     let empty = Dict::new();
@@ -425,19 +465,27 @@ fn read_page(
         return Err(limit("Recovered PDF exceeds editable snapshot budget"));
     }
     let mut boxes = json!({"media":media,"crop":crop});
-    for (key, label) in [
-        (b"TrimBox".as_slice(), "trim"),
-        (b"BleedBox", "bleed"),
-        (b"ArtBox", "art"),
+    for (label, value) in [
+        ("trim", trim),
+        ("bleed", bleed),
+        ("art", page_box(b"ArtBox")?),
     ] {
-        if let Some(v) = page.get(key) {
-            boxes[label] = json!(rect(pdf, v)?);
+        if let Some(value) = value {
+            boxes[label] = json!(value);
         }
     }
     let mut losses = vec![
         "Painted geometry is recovered as editable paths with new item IDs. Original shape types, names and authoring history remain in the source file.",
         "Selected page artwork is placed in physical points. Page boxes are returned as source coordinates. Metadata and other pages stay in the source file.",
     ];
+    if !options.as_placement {
+        if trim_on_sheet.is_none() {
+            losses.push("The source trim box does not fit the recovered viewport. Its original coordinates are in page.boxes.trim; delivery defaults to the full sheet for trim.");
+        }
+        if bleed_on_sheet.is_none() {
+            losses.push("The source bleed box does not fit the recovered viewport. Its original coordinates are in page.boxes.bleed; delivery defaults to the full sheet for bleed.");
+        }
+    }
     if document.output_profile.is_some() || drawing.used_form_profile {
         losses.push("PDF delivery retains the RGB blending profile. Raster previews composite the artwork in working sRGB.");
     }

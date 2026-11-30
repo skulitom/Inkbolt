@@ -181,6 +181,14 @@ fn path(data: &mut String, item: &Item, matrix: Matrix) -> Result<(), Error> {
 }
 pub fn export(document: &Document, control: &Control) -> Result<Value, Error> {
     crate::model::validate_controlled(document, control)?;
+    if document
+        .vector_canvas
+        .is_some_and(|canvas| canvas.print_boxes.is_some())
+    {
+        return Err(unsupported(
+            "Native vector delivery cannot retain sheet trim and bleed rectangles. Use vector PDF delivery to preserve them.",
+        ));
+    }
     if document.metadata.is_some()
         || document.kind != DocumentKind::Vector
         || document.color_space != ColorSpace::Srgb

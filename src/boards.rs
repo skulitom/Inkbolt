@@ -103,6 +103,7 @@ pub fn validate(frame: &Frame) -> Result<(), Error> {
     }
     if let Some(size) = frame.logical_size {
         let canvas = crate::vector_canvas::Canvas {
+            print_boxes: None,
             origin_px: [0.0; 2],
             size_px: size,
             unit: crate::dimensions::Unit::Px,
@@ -353,6 +354,7 @@ pub fn standalone(document: &Document, id: &str, include_bleed: bool) -> Result<
     ];
     result.vector_canvas = if document.vector_canvas.is_some() || frame.logical_size.is_some() {
         Some(crate::vector_canvas::Canvas {
+            print_boxes: None,
             origin_px: [0.0; 2],
             size_px: logical,
             unit: document

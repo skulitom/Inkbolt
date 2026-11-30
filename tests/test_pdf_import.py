@@ -851,6 +851,52 @@ class EditablePdfPage(unittest.TestCase):
         self.assertEqual(result['mapping'][-1]['object'],7)
         self.assertEqual(self.read(data,1,page_index=2)['code'],'INVALID_REQUEST')
 
+    def test_print_boxes_survive_an_edit_and_a_second_import_in_each_orientation(self):
+        cases = [
+            (0, [6.5,8,69.5,50], [2,4,72,56]),
+            (90, [8,10.5,50,73.5], [4,8,56,78]),
+            (180, [10.5,10,73.5,52], [8,4,78,56]),
+            (270, [10,6.5,52,69.5], [4,2,56,72]),
+        ]
+        for rotation, trim, bleed in cases:
+            with self.subTest(rotation=rotation):
+                fields = (b'/CropBox [2 3 42 33] /UserUnit 2 /TrimBox [5.25 7 36.75 28] '
+                          b'/BleedBox [3 5 38 31] /Rotate %d' % rotation)
+                source = pdf(page_objects(b'.5 g 8 4 16 9 re f', fields=fields))
+                doc = self.read(source)['document']
+                edited = self.edit(doc, [dict(op='fill', id=doc['items'][0]['id'], paint=[255,0,0,255])])
+                exported = self.invoke(dict(command='document.export', document=edited, format='pdf'))
+                page = Pdf(exported).pages[0]
+                self.assertEqual((page['TrimBox'], page['BleedBox']), (trim, bleed))
+                self.assertEqual(page['MediaBox'], [0,0,60,80] if rotation % 180 else [0,0,80,60])
+                self.assertEqual(exported['pages'][0]['bleed_box'], bleed)
+                reopened = self.read(base64.b64decode(exported['data']))['document']
+                self.assertEqual(reopened['vector_canvas'], doc['vector_canvas'])
+                self.assertEqual(self.rgba(reopened), self.rgba(edited))
+
+    def test_print_boxes_belong_to_the_sheet_and_outside_boxes_are_reported(self):
+        source = pdf(page_objects(b'.5 g 8 4 16 9 re f', fields=(
+            b'/CropBox [2 3 42 33] /TrimBox [4 5 20 21] /BleedBox [0 0 48 40]')))
+        opened = self.read(source)
+        sheet = opened['document']
+        boxes = dict(trim=[2,12,18,28], bleed=[0,0,40,30])
+        self.assertEqual(sheet['vector_canvas']['print_boxes'], boxes)
+        self.assertTrue(any('page.boxes.bleed' in loss for loss in opened['losses']))
+        placed = self.read(source, as_placement=True)
+        self.assertNotIn('print_boxes', placed['document']['vector_canvas'])
+        unit = dict(op='vector_canvas', action=dict(type='unit', unit='in'))
+        self.assertEqual(self.edit(sheet, [unit])['vector_canvas']['print_boxes'], boxes)
+        resized = dict(op='vector_canvas', action=dict(type='set', origin=[0,0], size=[8,10], unit='pt'))
+        self.assertNotIn('print_boxes', self.edit(sheet, [resized])['vector_canvas'])
+        board = boards.BoardCliTests.board(self, 'clip', 8, 10)
+        sheet['items'].append(board)
+        delivery = self.invoke(dict(command='document.export', document=sheet, format='pdf',
+                                    pdf_options=dict(artboards=dict(type='ids', ids=['clip']))))
+        self.assertEqual(Pdf(delivery).pages[0]['TrimBox'], [0,0,8,10])
+        sheet['vector_canvas']['print_boxes']['trim'] = [1,1,1,2]
+        error = self.invoke(dict(command='document.export', document=sheet, format='pdf'), 1)
+        self.assertEqual(error['code'], 'INVALID_CANVAS')
+
     def test_refusals_identify_page_stream_and_decoded_offset(self):
         for suffix in [b'BT',b'/Missing Do',b'Q',b'1 2 m S',b'0 1 0 0 K',b'notAnOperator']:
             with self.subTest(suffix=suffix):

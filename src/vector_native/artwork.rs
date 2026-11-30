@@ -88,6 +88,7 @@ pub fn read(
         .map(|b| b.bounds[3])
         .fold(f64::INFINITY, f64::min);
     let canvas = crate::vector_canvas::Canvas {
+        print_boxes: None,
         origin_px: [0.0; 2],
         size_px: [right - left, top - bottom],
         unit: crate::dimensions::Unit::Pt,

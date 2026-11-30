@@ -130,6 +130,7 @@ pub(super) fn preview(
     view.variants = None;
     [view.width, view.height] = extent.map(|v| v.ceil() as u32);
     view.vector_canvas = Some(crate::vector_canvas::Canvas {
+        print_boxes: None,
         origin_px: [0.0; 2],
         size_px: extent,
         unit: crate::dimensions::Unit::Px,
