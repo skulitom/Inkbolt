@@ -27,7 +27,7 @@ fn dot(a: Point, b: Point) -> f64 {
     a[0] * b[0] + a[1] * b[1]
 }
 fn unit(a: Point) -> Point {
-    let l = a[0].hypot(a[1]);
+    let l = libm::hypot(a[0], a[1]);
     if l == 0.0 {
         [1.0, 0.0]
     } else {
@@ -364,11 +364,14 @@ impl Builder {
             return Ok(vec![p]);
         }
         let n = self.arc_steps(r, angle)?;
-        let theta = start[1].atan2(start[0]);
+        // These coordinates are serialized into editable outlines and PDFs.
+        // Use the same trigonometric implementation on every host.
+        let theta = libm::atan2(start[1], start[0]);
         let mut points = vec![add(p, mul(start, r))];
         for i in 1..n {
             let a = theta + angle * i as f64 / n as f64;
-            points.push(add(p, [r * a.cos(), r * a.sin()]));
+            let (sin, cos) = libm::sincos(a);
+            points.push(add(p, [r * cos, r * sin]));
         }
         points.push(add(p, mul(end, r)));
         Ok(points)
@@ -405,7 +408,7 @@ impl Builder {
                 if turn == 0.0 {
                     -side * PI
                 } else {
-                    turn.atan2(cosine)
+                    libm::atan2(turn, cosine)
                 },
             ),
             Join::Miter => {

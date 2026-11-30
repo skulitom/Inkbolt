@@ -278,6 +278,7 @@ dependencies = [
  "jpeg-decoder",
  "jpeg-encoder",
  "libc",
+ "libm",
  "moxcms",
  "num-rational",
  "num-traits",

@@ -16,6 +16,23 @@ pub fn map(m: Matrix, p: Point) -> Point {
         point::axis(m[1], p[0], m[3], p[1], m[5]),
     ]
 }
+pub(crate) fn map_path(commands: &mut [PathCommand], matrix: Matrix) {
+    for command in commands {
+        match command {
+            PathCommand::Move { to } | PathCommand::Line { to } => *to = map(matrix, *to),
+            PathCommand::Cubic {
+                control1,
+                control2,
+                to,
+            } => {
+                *control1 = map(matrix, *control1);
+                *control2 = map(matrix, *control2);
+                *to = map(matrix, *to);
+            }
+            PathCommand::Close {} => {}
+        }
+    }
+}
 /// Column-vector composition: apply right, then left.
 pub fn multiply(left: Matrix, right: Matrix) -> Matrix {
     let x = map(

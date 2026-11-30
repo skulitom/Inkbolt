@@ -1403,9 +1403,11 @@ fn capability_report() -> Value {
         "command":"eps.import","version":"EPSF-3.0","format":"ASCII",
         "bounds":"header_BoundingBox_optional_contained_HiResBoundingBox","source_bytes":svg_import::MAX_BYTES,
         "colors":["setgray","setrgbcolor","setcmykcolor"],"process_color":"editable_native_CMYK_on_process_only_drawings",
-        "operators":["newpath","moveto","rmoveto","lineto","rlineto","curveto","rcurveto","closepath","fill","eofill","rectfill","gsave","grestore","translate","scale","rotate","showpage"],
+        "operators":["newpath","moveto","rmoveto","lineto","rlineto","curveto","rcurveto","closepath","fill","eofill","rectfill","stroke","rectstroke","setlinewidth","setlinecap","setlinejoin","setmiterlimit","gsave","grestore","translate","scale","rotate","showpage"],
+        "strokes":"editable_centerline_with_affine_pen_width_cap_join_and_miter_limit",
+        "saved_paths":"gsave_and_grestore_preserve_current_path_and_point;total_copied_commands_within_profile_geometry_budget",
         "placement":{"root":"placement.item_id","units":"points","operation":"transfer","clip":"declared_bounds"},
-        "unsupported":["procedures","external_resources","binary_sections","strokes","fonts","images","internal_clip_paths","mixed_CMYK_and_display_fills"]
+        "unsupported":["procedures","external_resources","binary_sections","hairlines","dashed_strokes","square_capped_point_subpaths","fonts","images","internal_clip_paths","mixed_CMYK_and_display_paints"]
     });
     capabilities["pdf"]["editable_import"] = json!({
         "command":"pdf.import","selection":"one_page_by_zero_based_index",

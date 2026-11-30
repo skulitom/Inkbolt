@@ -35,23 +35,7 @@ pub(crate) fn mapped(g: &Geometry, matrix: Matrix) -> Result<Geometry, Error> {
     let Geometry::Path { mut commands } = crate::primitives::expand(g)? else {
         unreachable!()
     };
-    for command in &mut commands {
-        match command {
-            PathCommand::Move { to } | PathCommand::Line { to } => {
-                *to = crate::geometry::map(matrix, *to)
-            }
-            PathCommand::Cubic {
-                control1,
-                control2,
-                to,
-            } => {
-                *control1 = crate::geometry::map(matrix, *control1);
-                *control2 = crate::geometry::map(matrix, *control2);
-                *to = crate::geometry::map(matrix, *to);
-            }
-            PathCommand::Close {} => {}
-        }
-    }
+    crate::geometry::map_path(&mut commands, matrix);
     Ok(Geometry::Path { commands })
 }
 fn evaluated<'a>(
@@ -276,7 +260,7 @@ pub(crate) fn check_work(work: u64, maximum: u64) -> Result<(), Error> {
     Ok(())
 }
 fn distance(a: Point, b: Point) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1])
+    libm::hypot(a[0] - b[0], a[1] - b[1])
 }
 fn contours(g: &Geometry) -> Result<Vec<crate::paths::Contour>, Error> {
     let Geometry::Path { commands } = crate::primitives::expand(g)? else {

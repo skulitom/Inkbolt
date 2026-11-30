@@ -225,6 +225,6 @@ pub fn import(
         "page":{"bounding_box":header.bounds,"hires_bounding_box":header.hires,"source_to_document":[1.,0.,0.,-1.,-l,t]},
         "source":{"sha256":crate::assets::sha256(&bytes),"bytes":bytes.len(),"modified":false},
         "color_policy":color_policy,
-        "losses":["Filled paths and their paint remain editable. Source comments, program structure and original item names are not stored in the document."]}),
+        "losses":["Paths, fills and supported strokes remain editable. Source comments, program structure and original item names are not stored in the document."]}),
     )
 }

@@ -135,6 +135,76 @@ class PagePlacement(unittest.TestCase):
         self.assertAlmostEqual(x, 10 + 3 * math.sqrt(3) - .5)
         self.assertAlmostEqual(y, 35 - 3 - math.sqrt(3)/2)
 
+    def test_eps_stroke_keeps_the_affine_pen_and_a_single_editable_centerline(self):
+        path = self.folder / 'strokes.eps'
+        data = eps(b'gsave 2 1 scale 1 0 0 setrgbcolor 3 6 moveto 6 0 rlineto '
+                   b'-4 setlinewidth 2 setlinecap 2 setlinejoin 7 setmiterlimit stroke grestore '
+                   b'1 18.5 moveto 4 18.5 lineto stroke', b'0 0 24 20')
+        path.write_bytes(data)
+        result = self.invoke(dict(command='eps.import', source_path=str(path), id='lines', color_policy='encoded_srgb'))
+        doc = result['document']
+        frame, red, black = doc['items']
+        self.assertEqual(red['parent'], frame['id'])
+        self.assertEqual(red['transform'], [2,0,0,-1,0,20])
+        art = red['content']
+        self.assertEqual(art['geometry']['commands'], [dict(verb='move', to=[3,6]), dict(verb='line', to=[9,6])])
+        self.assertIsNone(art.get('fill'))
+        def settings(stroke):
+            return [stroke[k] for k in ('width','cap','join','miter_limit')]
+        self.assertEqual(settings(art['stroke']), [4,'square','bevel',7])
+        self.assertEqual(settings(black['content']['stroke']), [1,'butt','miter',10])
+        updated = self.invoke(dict(command='document.edit', document=doc, expected_revision=0, operations=[
+            dict(op='vector', id=red['id'], geometry=art['geometry'], stroke=dict(art['stroke'], width=2))
+        ]))['document']
+        for document, (left, right, top, bottom) in ((doc,(2,22,12,16)), (updated,(4,20,13,15))):
+            raster = self.pixels(document)
+            for y in range(20):
+                for x in range(24):
+                    expected = ((255,0,0,255) if left <= x < right and top <= y < bottom else
+                                (0,0,0,255) if y == 1 and 1 <= x < 4 else (0,0,0,0))
+                    at = 4 * (24*y + x)
+                    self.assertEqual(tuple(raster[at:at+4]), expected, (x,y))
+        self.assertEqual(path.read_bytes(), data)
+
+    def test_eps_saved_path_restores_paint_pen_and_relative_current_point(self):
+        path = self.folder / 'fill-and-line.eps'
+        path.write_bytes(eps(b'2 setlinewidth 2 2 moveto 6 0 rlineto 0 4 rlineto '
+                             b'gsave 1 0 0 setrgbcolor fill 7 setlinewidth 1 1 moveto '
+                             b'grestore -6 0 rlineto closepath stroke'))
+        result = self.invoke(dict(command='eps.import', source_path=str(path), id='art', color_policy='encoded_srgb'))
+        _, face, border = result['document']['items']
+        self.assertEqual(face['content']['fill']['rgba'], [1,0,0,1])
+        self.assertEqual(border['content']['stroke']['width'], 2)
+        self.assertEqual(border['content']['stroke']['color']['rgba'], [0,0,0,1])
+        self.assertEqual(border['content']['geometry']['commands'][-2:], [dict(verb='line', to=[2,6]), dict(verb='close')])
+        self.assertEqual(len(result['mapping']), 2)
+
+    def test_eps_saved_path_copy_budget_counts_repeated_saves(self):
+        path = self.folder / 'copies.eps'
+        budget = capabilities()['resource_profiles']['standard']['geometry_commands']
+        request = dict(command='eps.import', source_path=str(path), id='art', color_policy='encoded_srgb')
+        for extra in (0,1):
+            lines = b'1 1 lineto\n' * (budget // 4 - 1 + extra)
+            path.write_bytes(eps(b'0 0 moveto\n' + lines + b'gsave grestore\n' * 4 + b'newpath 0 0 2 2 rectfill'))
+            if extra:
+                self.assertEqual(self.invoke(request, 1)['code'], 'RESOURCE_LIMIT')
+            else:
+                self.assertEqual(len(self.invoke(request)['mapping']), 1)
+
+    def test_eps_rectstroke_shares_the_process_ink_with_filled_artwork(self):
+        path = self.folder / 'press-lines.eps'
+        path.write_bytes(eps(b'1 0 .5 0 setcmykcolor 2 setlinewidth 1 setlinejoin '
+                             b'2 2 8 6 rectstroke 4 4 2 2 rectfill'))
+        doc = self.invoke(dict(command='eps.import', source_path=str(path), id='press', color_policy='encoded_srgb'))['document']
+        _, outline, patch = doc['items']
+        stroke = outline['content']['stroke']
+        self.assertEqual(stroke['join'], 'round')
+        self.assertEqual(outline['content']['geometry']['commands'][-1], dict(verb='close'))
+        self.assertEqual(stroke['color']['swatch'], patch['content']['fill']['swatch'])
+        self.assertEqual(doc['swatches'][stroke['color']['swatch']]['definition']['color']['components'], [1,0,.5,0])
+        exported = self.invoke(dict(command='document.export', document=doc, format='pdf', pdf_options=dict(color='native_inks')))
+        self.assertTrue(base64.b64decode(exported['data'], validate=True).startswith(b'%PDF-'))
+
     def test_rotated_print_page_keeps_its_named_ink_on_transfer(self):
         objects = page_objects(b'/Ink cs .5 scn 3 2 10 6 re f',
                                fields=b'/CropBox [3 2 13 8] /Rotate 90 /UserUnit 2',
@@ -262,9 +332,13 @@ class PagePlacement(unittest.TestCase):
 
     def test_eps_refuses_unrepresented_content_and_malformed_inputs_without_output(self):
         path = self.folder/'source.eps'
-        cases = [eps(b'0 0 moveto 1 1 lineto stroke'), eps(b'/f { fill } def'),
+        cases = [eps(b'0 setlinewidth 0 0 moveto 1 1 lineto stroke'), eps(b'/f { fill } def'),
+                 eps(b'1.5 setlinecap'), eps(b'3 setlinejoin'), eps(b'.9 setmiterlimit'),
+                 eps(b'1.0 setlinecap'), eps(b'1e0 setlinejoin'),
+                 eps(b'17 setmiterlimit 0 0 3 3 rectstroke'), eps(b'[1 2] 0 setdash'),
+                 eps(b'2 setlinecap 1 1 moveto 3 1 lineto 4 4 moveto 4 4 4 4 4 4 curveto stroke'),
                  eps(b'%%BeginDocument: nested\n0 0 1 1 rectfill\n%%EndDocument'),
-                 eps(b'0 0 moveto gsave grestore fill'), eps(b'gsave'), eps(b'1 2'),
+                 eps(b'0 0 moveto 1 1 lineto gsave fill grestore'), eps(b'gsave'), eps(b'1 2'),
                  eps(b'1 2 rmoveto'), eps(b'0 0 moveto newpath 1 2 rlineto'),
                  eps(b'1 1 3 4 rectfill 1 2 3 4 5 6 rcurveto'), eps(b'0 0 moveto 30 rotate'),
                  eps(b'1 0 0 setcmykcolor'), eps(b'0 0 0 1 setcmykcolor 0 0 1 1 rectfill 0 setgray 1 1 1 1 rectfill'),

@@ -89,13 +89,14 @@ line that painted each recovered path.
 | --- | --- |
 | Paths | `newpath`, `moveto`, `lineto`, `curveto`, `closepath`. Source builds after v0.86.0 also read `rmoveto`, `rlineto` and `rcurveto` |
 | Fills | `fill`, `eofill`, `rectfill`, `setgray`, `setrgbcolor`. Source builds after v0.86.0 also read `setcmykcolor` on process-only drawings |
-| Placement and state | `translate`, `scale`, `gsave`, `grestore` between paths. Source builds after v0.86.0 also read `rotate` in degrees |
+| Strokes | Source builds after v0.86.0 read `stroke`, four-number `rectstroke`, `setlinewidth`, `setlinecap`, `setlinejoin` and `setmiterlimit` |
+| Placement and state | `translate`, `scale`, `gsave`, `grestore` between paths. Source builds after v0.86.0 also read `rotate` in degrees and save or restore a current path |
 | Page ending | One optional `showpage` after balanced artwork |
 
 Operands are literal numbers. Curves retain their control points. Fractional
 gray and RGB values survive as native paint. The receipt lists the source
 information retained only in the EPS file. Procedure definitions, binary
-previews, external resources, internal clipping paths, strokes, images and
+previews, external resources, internal clipping paths, images and
 text receive an explicit refusal. [Format description](https://www.loc.gov/preservation/digital/formats/fdd/fdd000246.shtml)
 
 Relative offsets are measured from the current point in EPS coordinates.
@@ -105,6 +106,36 @@ A rotated, scaled drawing using these operators recovered the same paths
 as a separately authored drawing in sheet coordinates. Ghostscript 9.55
 rendered both EPS originals and the Windows and Linux PDF exports identically
 at 72, 144 and 288 dpi.
+
+### Edit a line inside the frame
+
+An imported stroke keeps its centerline, width, cap, join and miter limit.
+The item transform places both the path and the pen. For example, scaling
+a frame twice as wide also doubles the thickness of its vertical strokes.
+A four-number `rectstroke` remains a closed centerline. Stroke color can
+share a process swatch with a fill in the same drawing.
+
+Use the `vector` edit with the item's existing `geometry` and `stroke`.
+Change `stroke.width` in source units. The supported absolute widths are
+0.001 through 1024 and miter limits are 1 through 16. Device hairlines,
+dashes and square-capped paths containing a point-only subpath receive an
+explicit refusal. The sequence `gsave fill grestore stroke` preserves both
+paints. The active path and current point return with the saved graphics
+state. Copies of saved path commands share one geometry-command budget per
+import. Coordinate changes and the four-number rectangle operators require
+an empty path. Keep the Inkbolt snapshot to continue editing the centerline.
+PDF delivery converts these strokes to filled outlines. This can shift edge
+pixels compared with a reader stroking the EPS directly.
+
+Windows and Linux produced byte-identical PDFs for eight test drawings,
+including a width edit, a scaled placement, a filled and stroked path and
+a CMYK border. Ghostscript compared the EPS originals with those exports at
+72, 144 and 288 dpi. Across RGB renders with antialiasing on and off and the
+four individual CMYK plates, 23 of 54 comparisons were pixel-identical.
+At 288 dpi the straight-line width edit, scaled placement, filled and stroked
+border, and all four ink plates matched. The curved stroke still differed at
+its edge. Independently authored PDFs retaining the original pens matched all
+54 comparisons. Editable pen delivery is the next step for these drawings.
 
 ### CMYK fills
 

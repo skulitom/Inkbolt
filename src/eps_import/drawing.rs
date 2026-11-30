@@ -3,7 +3,7 @@ use crate::{
     Document, Error,
     control::Control,
     geometry,
-    model::{Content, FillRule, Geometry, Item, Matrix, PathCommand, Point},
+    model::{Cap, Content, FillRule, Geometry, Item, Join, Matrix, PathCommand, Point, Stroke},
     paint::{Paint, Precise},
 };
 use serde_json::{Value, json};
@@ -42,7 +42,7 @@ impl Color {
             .ok_or_else(|| invalid("EPS requires a vector canvas"))?;
         if !document.items.is_empty() && canvas.process_space != space {
             return Err(unsupported(
-                "Mixed CMYK and display-color EPS fills are unsupported",
+                "Mixed CMYK and display-color EPS artwork is unsupported",
             ));
         }
         canvas.process_space = space;
@@ -69,15 +69,49 @@ impl Color {
 struct State {
     matrix: Matrix,
     color: Color,
+    width: f64,
+    cap: Cap,
+    join: Join,
+    miter: f64,
+}
+
+fn point_subpath(commands: &[PathCommand]) -> bool {
+    let Some((PathCommand::Move { to: start }, segments)) = commands.split_first() else {
+        return false;
+    };
+    segments.iter().all(|segment| match segment {
+        PathCommand::Line { to } => to == start,
+        PathCommand::Cubic {
+            control1,
+            control2,
+            to,
+        } => control1 == start && control2 == start && to == start,
+        PathCommand::Close {} => true,
+        PathCommand::Move { .. } => false,
+    })
+}
+
+struct Saved {
+    state: State,
+    path: Vec<PathCommand>,
+    current: Point,
+    subpath_start: Point,
+}
+
+#[derive(Clone, Copy)]
+struct Operand {
+    value: f64,
+    integer: bool,
 }
 
 pub(super) struct Drawing {
     state: State,
-    saved: Vec<State>,
+    saved: Vec<Saved>,
+    saved_commands: usize,
     path: Vec<PathCommand>,
     current: Point,
     subpath_start: Point,
-    operands: Vec<f64>,
+    operands: Vec<Operand>,
     tokens: usize,
     shown: bool,
     pub mapping: Vec<Value>,
@@ -89,8 +123,13 @@ impl Drawing {
             state: State {
                 matrix,
                 color: Color::Rgb([0.; 3]),
+                width: 1.,
+                cap: Cap::Butt,
+                join: Join::Miter,
+                miter: 10.,
             },
             saved: vec![],
+            saved_commands: 0,
             path: vec![],
             current: [0.; 2],
             subpath_start: [0.; 2],
@@ -111,20 +150,35 @@ impl Drawing {
         }
     }
     fn args<const N: usize>(&mut self) -> Result<[f64; N], Error> {
-        let args = self
+        let args: &[Operand; N] = self
             .operands
             .as_slice()
             .try_into()
             .map_err(|_| invalid("Wrong EPS operator operand count"))?;
+        let args = args.map(|arg| arg.value);
         self.operands.clear();
         Ok(args)
+    }
+    fn line_style_index(&mut self) -> Result<usize, Error> {
+        let index = match self.operands.as_slice() {
+            [arg] if arg.integer && (0. ..=2.).contains(&arg.value) => arg.value as usize,
+            _ => {
+                return Err(invalid(
+                    "EPS line cap and join require an integer from zero to two",
+                ));
+            }
+        };
+        self.operands.clear();
+        Ok(index)
     }
     fn point(&self, x: f64, y: f64) -> Result<Point, Error> {
         let p = geometry::map(self.state.matrix, [x, y]);
         if p.iter()
             .all(|v| v.is_finite() && v.abs() <= crate::model::MAX_COORDINATE)
         {
-            Ok(p)
+            // Transforms may change only between paths. Keep the original
+            // coordinates until painting so a stroke retains its affine pen.
+            Ok([x, y])
         } else {
             Err(limit("EPS point exceeds coordinate bounds"))
         }
@@ -152,7 +206,7 @@ impl Drawing {
         &mut self,
         document: &mut Document,
         line: usize,
-        fill_rule: FillRule,
+        fill: Option<FillRule>,
     ) -> Result<(), Error> {
         if self.path.is_empty() {
             return Ok(());
@@ -161,19 +215,58 @@ impl Drawing {
             return Err(limit("EPS item limit exceeded"));
         }
         let id = format!("eps-{}", document.items.len() + 1);
-        let fill = self.state.color.paint(document)?;
-        let geometry = Geometry::Path {
-            commands: std::mem::take(&mut self.path),
+        let color = self.state.color.paint(document)?;
+        let mut commands = std::mem::take(&mut self.path);
+        let (paint, stroke, transform) = if fill.is_some() {
+            geometry::map_path(&mut commands, self.state.matrix);
+            (Some(color), None, crate::model::identity())
+        } else {
+            use crate::limits::strokes as bounds;
+            if !(bounds::MIN_WIDTH..=f64::from(bounds::MAX_WIDTH)).contains(&self.state.width)
+                || self.state.miter > f64::from(bounds::MAX_MITER_LIMIT)
+            {
+                return Err(unsupported(
+                    "EPS stroke width or miter limit exceeds the editable range, or specifies a device hairline",
+                ));
+            }
+            // A native square cap paints a square on a zero-length centerline.
+            // The EPS stroke leaves that subpath unpainted.
+            if self.state.cap == Cap::Square
+                && commands
+                    .chunk_by(|_, next| !matches!(next, PathCommand::Move { .. }))
+                    .any(point_subpath)
+            {
+                return Err(unsupported(
+                    "Square-capped EPS strokes with a point-only subpath are unsupported",
+                ));
+            }
+            let stroke = Stroke {
+                color,
+                width: self.state.width,
+                cap: self.state.cap,
+                join: self.state.join,
+                miter_limit: self.state.miter,
+                scaling: Default::default(),
+                dash: None,
+                brush: None,
+                width_profile: vec![],
+                start_arrow: None,
+                end_arrow: None,
+                curve_tolerance: crate::strokes::default_tolerance(),
+            };
+            (None, Some(Box::new(stroke)), self.state.matrix)
         };
-        document.items.push(Item::new(
+        let mut item = Item::new(
             id.clone(),
             Content::Vector {
-                geometry,
-                fill_rule,
-                fill: Some(fill),
-                stroke: None,
+                geometry: Geometry::Path { commands },
+                fill_rule: fill.unwrap_or_default(),
+                fill: paint,
+                stroke,
             },
-        ));
+        );
+        item.transform = transform;
+        document.items.push(item);
         self.mapping.push(json!({"item_id":id,"line":line}));
         Ok(())
     }
@@ -202,7 +295,10 @@ impl Drawing {
                 if self.operands.len() >= crate::limits::vector_native::MAX_OPERANDS {
                     return Err(limit("EPS operand limit exceeded"));
                 }
-                self.operands.push(number(token)?);
+                self.operands.push(Operand {
+                    value: number(token)?,
+                    integer: token.parse::<i32>().is_ok(),
+                });
                 continue;
             }
             match token {
@@ -244,19 +340,19 @@ impl Drawing {
                     self.path.push(PathCommand::Close {});
                     self.current = self.subpath_start;
                 }
-                "fill" | "eofill" => {
+                "fill" | "eofill" | "stroke" => {
                     self.args::<0>()?;
                     self.paint(
                         document,
                         line,
-                        if token == "eofill" {
-                            FillRule::EvenOdd
-                        } else {
-                            FillRule::Nonzero
+                        match token {
+                            "eofill" => Some(FillRule::EvenOdd),
+                            "fill" => Some(FillRule::Nonzero),
+                            _ => None,
                         },
                     )?;
                 }
-                "rectfill" if self.path.is_empty() => {
+                "rectfill" | "rectstroke" if self.path.is_empty() => {
                     let [x, y, w, h] = self.args()?;
                     self.path.push(PathCommand::Move {
                         to: self.point(x, y)?,
@@ -267,7 +363,27 @@ impl Drawing {
                         });
                     }
                     self.path.push(PathCommand::Close {});
-                    self.paint(document, line, FillRule::Nonzero)?;
+                    self.paint(
+                        document,
+                        line,
+                        (token == "rectfill").then_some(FillRule::Nonzero),
+                    )?;
+                }
+                "setlinewidth" => self.state.width = self.args::<1>()?[0].abs(),
+                "setlinecap" => {
+                    self.state.cap =
+                        [Cap::Butt, Cap::Round, Cap::Square][self.line_style_index()?];
+                }
+                "setlinejoin" => {
+                    self.state.join =
+                        [Join::Miter, Join::Round, Join::Bevel][self.line_style_index()?];
+                }
+                "setmiterlimit" => {
+                    let [miter] = self.args()?;
+                    if miter < 1. {
+                        return Err(invalid("EPS miter limit must be at least one"));
+                    }
+                    self.state.miter = miter;
                 }
                 "setgray" | "setrgbcolor" => {
                     let rgb = if token == "setgray" {
@@ -285,19 +401,34 @@ impl Drawing {
                 "setcmykcolor" => {
                     self.state.color = Color::Cmyk(self.args()?.map(|v| v.clamp(0., 1.)));
                 }
-                "gsave" if self.path.is_empty() => {
+                "gsave" => {
                     self.args::<0>()?;
                     if self.saved.len() >= crate::limits::vector_native_pdf_read::MAX_DEPTH {
                         return Err(limit("EPS graphics stack limit exceeded"));
                     }
-                    self.saved.push(self.state);
+                    self.saved_commands += self.path.len();
+                    if self.saved_commands > document.resource_profile.commands() {
+                        return Err(limit(
+                            "EPS saved-path copies exceed the geometry command budget",
+                        ));
+                    }
+                    self.saved.push(Saved {
+                        state: self.state,
+                        path: self.path.clone(),
+                        current: self.current,
+                        subpath_start: self.subpath_start,
+                    });
                 }
-                "grestore" if self.path.is_empty() => {
+                "grestore" => {
                     self.args::<0>()?;
-                    self.state = self
+                    let saved = self
                         .saved
                         .pop()
                         .ok_or_else(|| invalid("Unmatched EPS grestore"))?;
+                    self.state = saved.state;
+                    self.path = saved.path;
+                    self.current = saved.current;
+                    self.subpath_start = saved.subpath_start;
                 }
                 "translate" | "scale" | "rotate" if self.path.is_empty() => {
                     let matrix = if token == "rotate" {
