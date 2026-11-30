@@ -41,6 +41,12 @@ at the `gs` operator and respects save, restore and `/SMask /None`. An ordinary
 form inherits the mask for each painted path. A transparency group receives
 one mask on its combined artwork.
 
+Repeated uses of the same PDF mask form share an editable source when the
+resource dictionary, mask mode and inherited graphics state match. Each owner
+keeps its own placement, backdrop and transfer function. An edit to a shared
+path updates every matching placement. Different form objects keep separate
+identities even when their streams contain the same artwork.
+
 Alpha masks retain the path geometry and opacity. An isolated group inside
 an alpha mask can retain Multiply, Screen or Exclusion. Its opacity can
 be edited after import. These three group blends require every reference
@@ -894,10 +900,28 @@ over partially transparent artwork. After changing each group's opacity
 from 50% to 75%, the original and edited PDFs matched all 54 comparisons
 across the three readers and three resolutions.
 
-The standard item budget stopped 31 pages. Retrying those pages with
-`resource_profile: "large_vector"` reached the 32 artwork-mask reference
-limit on all 31. Other refusals include unsupported composition inside
-mask sources, mask-group color spaces and profiled palettes.
+The standard item budget previously stopped 31 pages. Reusing the original
+mask forms lets ten of those pages reach the 32-reference limit in the
+standard profile. The remaining 21 reach that limit when retried with
+`resource_profile: "large_vector"`. All 163 previously delivered PDFs remain
+byte-identical. Other refusals include unsupported composition inside mask
+sources, mask-group color spaces and profiled palettes.
+
+### Linked mask edits
+
+A 48 × 40-point test sheet places one twelve-path luminosity mask 24 times.
+The standard profile opens it as 37 items. The earlier importer needed the
+large-vector profile and produced 336 items. Changing one gray path now
+updates all 24 placements. The exported PDF reopens with the same single
+source and 37 items. MuPDF, Poppler and Ghostscript matched independently
+drawn original and edited pages at 72, 144 and 288 dpi in all 18 comparisons.
+
+PDF delivery can keep one shared form for normal, flat luminosity paths
+used by top-level solid fills on a display-color page. Each fill establishes
+the form in its own coordinate system. This path supports per-owner transfers,
+backdrops and placement. Other mask compositions can export with a separate
+form per placement. A saved Inkbolt document keeps its source links in both
+cases.
 
 ### Opening writer-generated drawing and image pages
 

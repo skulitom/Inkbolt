@@ -304,6 +304,132 @@ class EditablePdfPage(unittest.TestCase):
         self.assertEqual(colored[overlap+3], 191)
         self.assertTrue(all(i['content']['type'] == 'vector' for i in plain['items'] if i.get('artwork_mask')))
 
+    def test_reused_pdf_mask_links_edits_but_keeps_owner_placement_and_transfer(self):
+        states = (b'<< /A << /SMask << /S /Luminosity /G 5 0 R >> >> '
+                  b'/B << /SMask << /S /Luminosity /G 5 0 R '
+                  b'/TR << /FunctionType 2 /Domain [0 1] /C1 [.5] /N 1 >> >> >> '
+                  b'/C << /SMask << /S /Luminosity /G 6 0 R >> >> '
+                  b'/D << /SMask << /S /Alpha /G 5 0 R >> >> >>')
+        stamps = [b'q 1 0 0 1 %d 6 cm /%s gs 1 0 0 rg 0 0 8 8 re f Q' % (x, name)
+                  for x, name in zip([0, 12, 24, 36], [b'A', b'B', b'C', b'D'])]
+        objects = page_objects(b' '.join(stamps), resources=b'<< /ExtGState '+states+b' >>')
+        objects[5] = objects[6] = stream(b'.5 g 0 0 8 8 re f', b'/Subtype /Form /BBox [0 0 8 8] '
+                                          b'/Group << /S /Transparency /CS /DeviceGray /I true >>')
+        doc = self.read(pdf(objects))['document']
+        masks = [item['artwork_mask'] for item in doc['items'] if 'artwork_mask' in item]
+        self.assertEqual(len(masks), 4)
+        self.assertEqual(masks[0]['source'], masks[1]['source'])
+        self.assertEqual(len({m['source'] for m in masks}), 3)
+        self.assertEqual(masks[1]['pdf_form']['scale'], .5)
+        child, = [i for i in doc['items'] if i.get('parent') == masks[0]['source']]
+        edited = self.edit(doc, [dict(op='fill', id=child['id'], paint=dict(rgba=[1,1,1,1]))])
+        for current, expected in [(doc, [128,64,128,255]), (edited, [255,128,128,255])]:
+            preview = self.rgba(current)
+            for x, value in zip([3,15,27,39], expected):
+                self.assertLessEqual(abs(preview[(30*48+x)*4+3]-value), 1)
+            output = Pdf(self.invoke(dict(command='document.export', document=current, format='pdf')))
+            reopened = self.read(output.data)['document']
+            self.assertEqual(self.rgba(reopened), preview)
+            reopened_sources = [i['artwork_mask']['source'] for i in reopened['items'] if 'artwork_mask' in i]
+            self.assertEqual(reopened_sources[0], reopened_sources[1])
+            self.assertEqual(len(set(reopened_sources)), 3)
+
+    def test_shared_mask_respects_inherited_resources_and_fill(self):
+        # Both invoking forms call the same mask. Its /Opacity resolves in the caller.
+        objects = page_objects(b'/A Do /B Do', resources=b'<< /XObject << /A 5 0 R /B 6 0 R >> >>')
+        for obj, x, alpha in [(5, 0, b'.25'), (6, 12, b'.75')]:
+            objects[obj] = stream(b'1 0 0 1 %d 6 cm /M gs 1 0 0 rg 0 0 8 8 re f' % x,
+                                  b'/Subtype /Form /BBox [0 0 48 40] /Resources << /ExtGState << '
+                                  b'/M << /SMask << /S /Luminosity /G 7 0 R >> >> /Opacity << /ca '+alpha+b' >> >> >>')
+        fields = b'/Subtype /Form /BBox [0 0 8 8] /Group << /S /Transparency /CS /DeviceGray /I true >>'
+        objects[7] = stream(b'/Opacity gs 1 g 0 0 8 8 re f', fields)
+        doc = self.read(pdf(objects))['document']
+        self.assertEqual(sum(i['content']['type']=='mask_source' for i in doc['items']), 2)
+        preview = self.rgba(doc)
+        for x, value in [(3,64), (15,191)]:
+            self.assertLessEqual(abs(preview[(30*48+x)*4+3]-value), 1)
+        inherited = masked_page(b'Luminosity', b'')
+        paint = b'/Mask gs 0 0 8 8 re f'
+        inherited[4] = stream(b'q '+paint+b' Q 1 0 0 rg '+paint)
+        self.assertEqual(self.read(pdf(inherited), 1)['code'], 'UNSUPPORTED')
+
+    def test_repeated_mask_stays_in_the_standard_profile(self):
+        fields = b'/Subtype /Form /BBox [0 0 8 8]'
+        group = b' /Group << /S /Transparency /CS /DeviceGray /I true >>'
+        m = b'/M << /SMask << /S /Luminosity /G 5 0 R >> >>'
+        stamps = [b'q 1 0 0 1 %d %d cm /M gs 1 0 0 rg 0 0 8 8 re f Q' % (x*8,y*10)
+                  for y in range(4) for x in range(6)]
+        objects = page_objects(b' '.join(stamps), resources=b'<< /ExtGState << '+m+b' >> >>')
+        stripes = b' '.join(b'.5 g %d %d 2 2 re f' % (x*2,y*2) for y in range(3) for x in range(4))
+        objects[5] = stream(stripes, fields+group)
+        doc = self.read(pdf(objects))['document']
+        self.assertEqual(len(doc['items']), 37)  # One source, twelve paths and 24 owners.
+        source, = {i['artwork_mask']['source'] for i in doc['items'] if 'artwork_mask' in i}
+        first = next(i for i in doc['items'] if i.get('parent')==source)
+        changed = self.edit(doc, [dict(op='fill',id=first['id'],paint=dict(rgba=[1,1,1,1]))])
+        for current, value in [(doc,128), (changed,255)]:
+            buf = self.rgba(current)
+            for row in range(4):
+                for col in range(6):
+                    i = ((39-row*10)*48+col*8)*4
+                    self.assertEqual(buf[i+3], value)
+                    self.assertEqual(buf[i+2*4+3], 128)
+            output = Pdf(self.invoke(dict(command='document.export', document=current, format='pdf')))
+            forms = {o['SMask']['G'] for o in output.objects.values() if isinstance(o,dict)
+                     and isinstance(o.get('SMask'),dict)}
+            self.assertEqual(len(forms), 1)
+            again = self.read(output.data)['document']
+            self.assertEqual(len(again['items']), 37)
+            self.assertEqual(self.rgba(again), buf)
+
+    def test_reused_mask_rechecks_form_cycles_and_depth(self):
+        fields = b'/Subtype /Form /BBox [0 0 8 8]'
+        group = b' /Group << /S /Transparency /CS /DeviceGray /I true >>'
+        m = b'/M << /SMask << /S /Luminosity /G 5 0 R >> >>'
+        # First interpret 5 -> 6 -> 7 successfully. The second invocation
+        # occurs inside form 6, whose /Next now resolves in the page resources.
+        outer = b'<< /ExtGState << '+m+b' >> /XObject << /Visit 6 0 R /Next 8 0 R >> >>'
+        objects = page_objects(b'q /M gs Q /Visit Do', resources=outer)
+        objects[5] = stream(b'/Visit Do', fields+group+b' /Resources << /XObject << /Visit 6 0 R /Next 7 0 R >> >>')
+        objects[6] = stream(b'/Next Do', fields)
+        objects[7] = stream(b'1 g 0 0 2 2 re f', fields)
+        objects[8] = stream(b'/M gs 0 0 8 8 re f', fields)
+        self.assertEqual(self.read(pdf(objects), 1)['code'], 'RESOURCE_LIMIT')
+
+        # A cached two-form mask at the end of a longer, acyclic chain
+        # must satisfy the same parser depth as a first-time invocation.
+        for length, ok in [(30,True),(31,False)]:
+            outer = b'<< /ExtGState << '+m+b' >> /XObject << /Root 7 0 R >> >>'
+            objects = page_objects(b'q /M gs Q /Root Do', resources=outer)
+            objects[5] = stream(b'/Child Do', fields+group+b' /Resources << /XObject << /Child 6 0 R >> >>')
+            objects[6] = stream(b'1 g 0 0 2 2 re f', fields)
+            for n in range(7, 7+length):
+                if n==6+length:
+                    objects[n] = stream(b'/M gs 0 0 8 8 re f', fields+b' /Resources << /ExtGState << '+m+b' >> >>')
+                else:
+                    objects[n] = stream(b'/Root Do', fields+b' /Resources << /XObject << /Root %d 0 R >> >>' % (n+1))
+            if ok:
+                doc = self.read(pdf(objects))['document']
+                self.assertEqual(sum(i['content']['type']=='mask_source' for i in doc['items']), 1)
+            else:
+                self.assertEqual(self.read(pdf(objects), 1)['code'], 'RESOURCE_LIMIT')
+
+    def test_shared_mask_charges_every_logical_invocation(self):
+        from advertised_limits import capabilities
+        pairs = 256
+        per_use = 1 + pairs*2  # One gs at the call site and q/Q pairs in the form.
+        within = capabilities()['pdf']['path_commands'] // per_use
+        for count in (within, within+1):
+            objects = page_objects(b'/M gs '*count, resources=
+                                   b'<< /ExtGState << /M << /SMask << /S /Alpha /G 5 0 R >> >> >> >>')
+            objects[5] = stream(b'q Q '*pairs, b'/Subtype /Form /BBox [0 0 8 8] /Group << /S /Transparency >>')
+            if count == within:
+                self.assertEqual(len(self.read(pdf(objects))['document']['items']), 1)
+            else:
+                error = self.read(pdf(objects), 1)
+                self.assertEqual((error['code'],error['details']['object']), ('RESOURCE_LIMIT',4))
+                self.assertIn('drawing operation limit', error['message'])
+
     def test_nested_gray_mask_fields_and_clipped_color_dodge(self):
         from advertised_limits import capabilities
         limit = capabilities()['artwork_masks']['max_source_depth']

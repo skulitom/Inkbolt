@@ -2,7 +2,7 @@ use super::*;
 use crate::paint::{Paint, Precise};
 use std::rc::Rc;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum FillSpace {
     Gray,
     Rgb,

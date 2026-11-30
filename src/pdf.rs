@@ -1288,7 +1288,9 @@ fn items(
                         .pdf_form
                         .is_some_and(|f| f.survival_opacity == Some(0.))
             });
-        if (resources.scalar_luminosity || reverse_luminosity)
+        if (resources.scalar_luminosity
+            || reverse_luminosity
+            || artwork_state.is_some_and(|s| s.source_to_sheet.is_some()))
             && artwork::uniform_fill(
                 writer,
                 output,

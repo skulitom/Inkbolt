@@ -89,7 +89,12 @@ impl Program {
         let (start, id) = self.starts[self.starts.partition_point(|(p, _)| *p <= at) - 1];
         (id, at - start)
     }
-    pub fn run(self, drawing: &mut Drawing, resources: &Dict, state: State) -> Result<(), Error> {
+    pub fn run<'a>(
+        self,
+        drawing: &mut Drawing<'a>,
+        resources: &'a Dict,
+        state: State,
+    ) -> Result<(), Error> {
         // Suspend the caller while a form runs. Even the full admitted nesting
         // depth consumes only one native interpreter frame on every platform.
         let mut frames = vec![Frame {
@@ -125,10 +130,10 @@ impl Program {
         Ok(())
     }
 
-    fn advance(
+    fn advance<'a>(
         &self,
-        drawing: &mut Drawing,
-        resources: &Dict,
+        drawing: &mut Drawing<'a>,
+        resources: &'a Dict,
         execution: &mut Execution,
     ) -> Result<Option<Invocation>, Error> {
         let mut at = execution.at;

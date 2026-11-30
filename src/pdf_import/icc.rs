@@ -8,6 +8,7 @@ use crate::swatches::{Definition, Process, ProfilePolicy, Swatch};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::rc::Rc;
 
+#[derive(PartialEq, Eq)]
 pub(super) struct ProfileSpace {
     pub space: Space,
     pub digest: String,

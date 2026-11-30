@@ -71,6 +71,19 @@ pub(super) fn prepare(
     let placements = artwork_masks::placements(document)?;
     let mut children = vec![BTreeMap::new(); placements.len()];
     let nested = placements.iter().any(|p| p.parent.is_some());
+    let mut source_uses = BTreeMap::new();
+    let mut flat_forms = BTreeMap::new();
+    if !nested
+        && !writer.native_inks
+        && !unweighted
+        && writer.form_depths.is_none()
+        && writer.default_rgb.is_none()
+    {
+        for p in &placements {
+            let mask = document.items[p.owner].artwork_mask.as_ref().unwrap();
+            *source_uses.entry(&mask.source).or_insert(0usize) += 1;
+        }
+    }
     for n in 0..placements.len() {
         let index = if nested { placements.len() - 1 - n } else { n };
         let placement = placements[index];
@@ -95,6 +108,43 @@ pub(super) fn prepare(
             || matches!(owner.content, Content::WorkPath { .. })
         {
             continue;
+        }
+        if source_uses
+            .get(&mask.source)
+            .is_some_and(|&count| count > 1)
+            && owner.parent.is_none()
+            && owner.blend == BlendMode::Normal
+            && owner.mask.is_none()
+            && mask.mode == Mode::Luminance
+            && mask.pdf_form.is_some()
+            && mask.clip_region
+            && mask.region_geometry().is_some()
+            && mask.region_transform == identity()
+            && matches!(
+                owner.content,
+                Content::Vector {
+                    fill: Some(Paint::Solid(_) | Paint::Precise(_)),
+                    stroke: None,
+                    ..
+                }
+            )
+        {
+            let key = (&mask.source, mask.region.map(f64::to_bits));
+            let form = match flat_forms.entry(key) {
+                std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    *entry.insert(flat_luminosity_form(writer, document, mask)?)
+                }
+            };
+            if let Some(form) = form {
+                let field =
+                    opacity::field_for_form(form, mask.mode, mask.backdrop_gray(), mask.pdf_form)?;
+                let mut state = field.states(writer, owner.opacity * owner.fill_opacity, false)?;
+                state.source_to_sheet = Some(placement.source_to_sheet);
+                states.insert(owner.id.clone(), state);
+                writer.artwork_luminance_masks += 1;
+                continue;
+            }
         }
         let mut stream = Stream {
             scalar_artwork: true,
@@ -220,6 +270,61 @@ pub(super) fn prepare(
     Ok(states)
 }
 
+// Write a shared, flat luminosity definition in its own coordinates. Each
+// owner establishes the mask under its placement transform and paints its
+// path in that frame. A second transparency group would change gray coverage.
+fn flat_luminosity_form(
+    writer: &mut Writer,
+    document: &Document,
+    mask: &artwork_masks::Mask,
+) -> Result<Option<usize>, Error> {
+    let root = &document.items[scene::index(document, &mask.source)?];
+    if !root.visible
+        || root.opacity != 1.
+        || root.fill_opacity != 1.
+        || root.blend != BlendMode::Normal
+        || root.clip.is_some()
+    {
+        return Ok(None);
+    }
+    let children = scene::children(document, Some(&mask.source));
+    if !children.iter().all(|&i| {
+        let item = &document.items[i];
+        item.blend == BlendMode::Normal
+            && item.artwork_mask.is_none()
+            && item.mask.is_none()
+            && matches!(
+                item.content,
+                Content::Vector {
+                    fill: Some(Paint::Precise(_)),
+                    stroke: None,
+                    ..
+                }
+            )
+    }) {
+        return Ok(None);
+    }
+    let mut stream = Stream {
+        scalar_artwork: true,
+        ..Default::default()
+    };
+    for i in children {
+        let item = &document.items[i];
+        if item.visible {
+            writer.control.check()?;
+            uniform_fill(
+                writer,
+                &mut stream,
+                item,
+                scene::world_transform(document, i)?,
+                None,
+                false,
+            )?;
+        }
+    }
+    opacity::artwork_form(writer, &stream, Some((mask.region, identity()))).map(Some)
+}
+
 /// A single PDF fill receives the current mask directly. Applying the mask
 /// on an enclosing transparency group can change luminosity or edge coverage.
 pub(super) fn uniform_fill(
@@ -258,12 +363,19 @@ pub(super) fn uniform_fill(
         alpha * item.opacity * item.fill_opacity
     };
     graphics_state(writer, stream, opacity, item.blend)?;
+    let mut path_matrix = world;
     if let Some(mask) = mask {
+        if let Some(matrix) = mask.source_to_sheet {
+            stream
+                .content
+                .push_str(&format!("{} cm\n", numbers(&matrix)?));
+            path_matrix = geometry::relative_transform(matrix, &[world])?;
+        }
         stream.use_resource("ExtGState", mask.paint, "gs");
         writer.page_requires_backdrop |= !stream.scalar_artwork;
     }
     stream.solid_color([r, g, b])?;
-    stream.path(writer, geometry, world)?;
+    stream.path(writer, geometry, path_matrix)?;
     stream.content.push_str(if *fill_rule == FillRule::EvenOdd {
         "f*\n"
     } else {

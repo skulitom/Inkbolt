@@ -39,7 +39,8 @@ pub(super) struct Drawing<'a> {
     pub used_text_setup: bool,
     pub used_alpha_group_blend: bool,
     active: BTreeSet<Id>,
-    mask_depth: usize,
+    mask_sources: BTreeMap<Id, Vec<soft_mask::Source<'a>>>,
+    mask_scopes: Vec<soft_mask::Scope>,
     pub remaining_bytes: usize,
     pub operations: usize,
 }
@@ -60,7 +61,7 @@ pub(super) struct FormScope {
     id: Id,
     enclosing: Option<Rc<icc::ProfileSpace>>,
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct State {
     pub font: Option<Id>,
     pub font_size: f64,
@@ -90,7 +91,7 @@ pub(super) struct State {
     depth: usize,
     clip_bounds: [f64; 4],
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct StrokeState {
     pub registration: Option<f64>,
     pub width: f64,
@@ -500,7 +501,8 @@ impl<'a> Drawing<'a> {
             used_text_setup: false,
             used_alpha_group_blend: false,
             active: BTreeSet::new(),
-            mask_depth: 0,
+            mask_sources: BTreeMap::new(),
+            mask_scopes: Vec::new(),
             remaining_bytes: vector_native::MAX_DECODED_BYTES,
             operations: 0,
         }
@@ -721,7 +723,7 @@ impl<'a> Drawing<'a> {
     pub fn page(
         &mut self,
         contents: Option<&Value>,
-        resources: &Dict,
+        resources: &'a Dict,
         matrix: Matrix,
         group: Option<&Value>,
     ) -> Result<(), Error> {
@@ -851,6 +853,9 @@ impl<'a> Drawing<'a> {
         }
         if self.active.len() >= bounds::MAX_DEPTH || !self.active.insert(id) {
             return Err(limit("Repeated or deep PDF form invocation"));
+        }
+        if let Some(scope) = self.mask_scopes.last_mut() {
+            scope.visit_form(id, self.active.len());
         }
         if !field(d, b"Subtype")?.named(b"Form") {
             return Err(unsupported("Unsupported PDF XObject subtype"));
@@ -991,9 +996,9 @@ fn rectangle_bounds(geometry: &Geometry) -> Option<[f64; 4]> {
     crate::geometry::axis_aligned_box([a, b, c, d])
 }
 
-pub(super) fn graphics_state(
-    drawing: &mut Drawing,
-    resources: &Dict,
+pub(super) fn graphics_state<'a>(
+    drawing: &mut Drawing<'a>,
+    resources: &'a Dict,
     name: &[u8],
     state: &mut State,
     loc: (Id, usize),

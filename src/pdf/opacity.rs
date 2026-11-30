@@ -12,6 +12,7 @@ use crate::{
 pub(super) struct States {
     pub paint: usize,
     pub shape: usize,
+    pub source_to_sheet: Option<Matrix>,
 }
 
 pub(super) struct Field {
@@ -46,7 +47,16 @@ pub(super) fn artwork_field(
     region: Option<([f64; 4], Matrix)>,
     transfer: Option<crate::artwork_masks::PdfForm>,
 ) -> Result<Field, Error> {
-    let form = if let Some(([x, y, w, h], transform)) = region {
+    let form = artwork_form(writer, &stream, region)?;
+    field_for_form(form, mode, outside, transfer)
+}
+
+pub(super) fn artwork_form(
+    writer: &mut Writer,
+    stream: &Stream,
+    region: Option<([f64; 4], Matrix)>,
+) -> Result<usize, Error> {
+    if let Some(([x, y, w, h], transform)) = region {
         // The caller supplies the contents in this form's coordinate system.
         let dictionary = format!(
             "/Type /XObject /Subtype /Form /BBox [{}] /Matrix [{}] /Group << /S /Transparency /CS /DeviceGray /I true >> /Resources {}",
@@ -54,10 +64,18 @@ pub(super) fn artwork_field(
             numbers(&transform)?,
             stream.dictionary(None)
         );
-        writer.form(&dictionary, &stream)?
+        writer.form(&dictionary, stream)
     } else {
-        gray_form(writer, &stream)?
-    };
+        gray_form(writer, stream)
+    }
+}
+
+pub(super) fn field_for_form(
+    form: usize,
+    mode: crate::artwork_masks::Mode,
+    outside: f64,
+    transfer: Option<crate::artwork_masks::PdfForm>,
+) -> Result<Field, Error> {
     use crate::artwork_masks::Mode;
     let entries = match mode {
         Mode::Alpha => format!("/S /Alpha /G {form} 0 R"),
@@ -114,7 +132,11 @@ impl Field {
         } else {
             paint
         };
-        Ok(States { paint, shape })
+        Ok(States {
+            paint,
+            shape,
+            source_to_sheet: None,
+        })
     }
 }
 

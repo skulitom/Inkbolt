@@ -1,7 +1,46 @@
 use super::*;
 use crate::artwork_masks::{Mask, Mode, PdfForm};
 
-impl Drawing<'_> {
+// A shared form still has to fit at its new invocation site. Retain the
+// transitive object identities and the maximum simultaneous depths reached
+// while interpreting this source, including ordinary forms inside it.
+struct Traversal {
+    forms: BTreeSet<Id>,
+    form_depth: usize,
+    mask_depth: usize,
+}
+
+pub(super) struct Scope {
+    outer_depth: usize,
+    traversal: Traversal,
+}
+
+impl Scope {
+    pub(super) fn visit_form(&mut self, id: Id, depth: usize) {
+        self.traversal.forms.insert(id);
+        self.traversal.form_depth = self.traversal.form_depth.max(depth - self.outer_depth);
+    }
+
+    fn visit_mask(&mut self, child: &Traversal, depth_before_child: usize) {
+        self.traversal.forms.extend(&child.forms);
+        self.traversal.form_depth = self
+            .traversal
+            .form_depth
+            .max(depth_before_child - self.outer_depth + child.form_depth);
+        self.traversal.mask_depth = self.traversal.mask_depth.max(1 + child.mask_depth);
+    }
+}
+
+pub(super) struct Source<'a> {
+    resources: &'a Dict,
+    state: State,
+    blend_profile: Option<Rc<icc::ProfileSpace>>,
+    item: String,
+    traversal: Rc<Traversal>,
+    operations: usize,
+}
+
+impl<'a> Drawing<'a> {
     // Mask artwork is evaluated in its own scalar space. Its blending space
     // must not select a native printing or display space for the page.
     pub(super) fn mask_group(&self, value: &Value, mode: Mode, root: bool) -> Result<Group, Error> {
@@ -129,7 +168,7 @@ impl Drawing<'_> {
     pub(super) fn read_mask(
         &mut self,
         d: &Dict,
-        resources: &Dict,
+        resources: &'a Dict,
         state: &State,
         loc: (Id, usize),
     ) -> Result<Mask, Error> {
@@ -188,12 +227,12 @@ impl Drawing<'_> {
             return Err(unsupported("A PDF soft mask requires a transparency form"));
         }
         self.mask_group(field(form, b"Group")?, mode, true)?;
-        if self.mask_depth >= crate::limits::artwork_masks::MAX_NESTING {
+        if self.mask_scopes.len() >= crate::limits::artwork_masks::MAX_NESTING {
             return Err(limit(
                 "PDF soft-mask nesting exceeds the source depth limit",
             ));
         }
-        if self.active.len() >= bounds::MAX_DEPTH || !self.active.insert(id) {
+        if self.active.len() >= bounds::MAX_DEPTH || self.active.contains(&id) {
             return Err(limit("Repeated or deep PDF soft-mask form invocation"));
         }
         let bbox = rect(pdf, field(form, b"BBox")?)?;
@@ -223,21 +262,7 @@ impl Drawing<'_> {
         inner.alpha = 1.;
         inner.stroke.alpha = 1.;
         inner.blend = BlendMode::Normal;
-        let source = self.add(
-            &inner,
-            Content::MaskSource {},
-            None,
-            (1., BlendMode::Normal),
-            identity(),
-            loc,
-        )?;
-        inner.parent = Some(source.clone());
-        let mut program = program::Program::default();
-        program.append(id, self.decode(id)?);
-        self.mask_depth += 1;
-        program.run(self, local, inner)?;
-        self.mask_depth -= 1;
-        self.active.remove(&id);
+        let source = self.mask_source(id, local, inner, loc)?;
         Ok(Mask {
             pdf_form: Some(transfer),
             source,
@@ -249,6 +274,75 @@ impl Drawing<'_> {
             linked: true,
             enabled: true,
         })
+    }
+
+    fn mask_source(
+        &mut self,
+        id: Id,
+        resources: &'a Dict,
+        state: State,
+        loc: (Id, usize),
+    ) -> Result<String, Error> {
+        let outer_depth = self.active.len();
+        let cached = self.mask_sources.get(&id).and_then(|sources| {
+            sources.iter().find(|s| {
+                std::ptr::eq(s.resources, resources)
+                    && s.state == state
+                    && s.blend_profile == self.blend_profile
+                    && outer_depth + s.traversal.form_depth <= bounds::MAX_DEPTH
+                    && self.mask_scopes.len() + s.traversal.mask_depth
+                        <= crate::limits::artwork_masks::MAX_NESTING
+                    && s.traversal.forms.is_disjoint(&self.active)
+            })
+        });
+        let (item, traversal) = if let Some(source) = cached {
+            // The editable definition is shared, but each logical invocation
+            // still counts toward the page's drawing-operation limit.
+            self.operations += source.operations;
+            if self.operations > crate::limits::pdf::MAX_COMMANDS {
+                return Err(limit("PDF drawing operation limit exceeded"));
+            }
+            (source.item.clone(), source.traversal.clone())
+        } else {
+            let before = self.operations;
+            let item = self.add(
+                &state,
+                Content::MaskSource {},
+                None,
+                (1., BlendMode::Normal),
+                identity(),
+                loc,
+            )?;
+            let mut inner = state.clone();
+            inner.parent = Some(item.clone());
+            self.active.insert(id);
+            self.mask_scopes.push(Scope {
+                outer_depth,
+                traversal: Traversal {
+                    forms: BTreeSet::from([id]),
+                    form_depth: 1,
+                    mask_depth: 1,
+                },
+            });
+            let mut program = program::Program::default();
+            program.append(id, self.decode(id)?);
+            program.run(self, resources, inner)?;
+            self.active.remove(&id);
+            let traversal = Rc::new(self.mask_scopes.pop().expect("active PDF mask").traversal);
+            self.mask_sources.entry(id).or_default().push(Source {
+                resources,
+                state,
+                blend_profile: self.blend_profile.clone(),
+                item: item.clone(),
+                traversal: traversal.clone(),
+                operations: self.operations - before,
+            });
+            (item, traversal)
+        };
+        if let Some(parent) = self.mask_scopes.last_mut() {
+            parent.visit_mask(&traversal, outer_depth);
+        }
+        Ok(item)
     }
 }
 
