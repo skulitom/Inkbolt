@@ -16,6 +16,17 @@ pub(super) fn command_name_required() -> Error {
     error
 }
 
+pub(super) fn unknown_command() -> Error {
+    let mut error = Error::new(
+        "INVALID_REQUEST",
+        "Unknown command. Run details.schema_lookup to list supported commands.",
+    );
+    error.details = Some(Box::new(json!({
+        "reason":"unknown_command","schema_lookup":{"command":"schema.lookup","name":"index"}
+    })));
+    error
+}
+
 struct Message(String);
 impl Write for Message {
     fn write_str(&mut self, text: &str) -> std::fmt::Result {
@@ -112,16 +123,15 @@ pub(super) fn decode(value: Value, command: Option<&str>) -> Result<crate::Reque
 }
 
 fn invalid_arguments(command: Option<&str>, cause: serde_json::Error) -> Error {
-    let command = command.filter(|name| schema::request_variant(name).is_some());
+    let Some(command) = command.filter(|name| schema::request_variant(name).is_some()) else {
+        return unknown_command();
+    };
     let mut fallback = Error::new(
         "INVALID_REQUEST",
         "Arguments must match the command schema; use details.schema_lookup",
     );
     fallback.details = Some(Box::new(json!({"reason":"invalid_arguments",
-        "schema_lookup":{"command":"schema.lookup","name":command.unwrap_or("index")}})));
-    let Some(command) = command else {
-        return fallback;
-    };
+        "schema_lookup":{"command":"schema.lookup","name":command}})));
     let mut message = Message(String::new());
     // Match the pinned decoder's complete enum rejection. Confirm missing-field
     // names against the generated schema before returning them to the caller.

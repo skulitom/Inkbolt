@@ -207,9 +207,9 @@ pub fn execute(
         let request = diagnostics::decode(value, command.as_deref())?;
         return crate::responses::execute(request, context, response_mode, review);
     }
-    let command = command.to_owned();
     let argument_schema =
-        schema::request_variant(&command).ok_or_else(|| invalid("Unknown command"))?;
+        schema::request_variant(command).ok_or_else(diagnostics::unknown_command)?;
+    let command = command.to_owned();
     let mut context = context.in_workspace(workspace);
     if let Some(definition) = argument_schema["properties"].get("control") {
         if let Some(w) = workspace

@@ -33,6 +33,16 @@ class RequestDiagnosticTests(unittest.TestCase):
                 self.assertIn('pdf.import', index['commands'])
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_unknown_command_returns_an_executable_index_in_both_cli_modes(self):
+        for scoped in (False, True):
+            for name in ('help', 'import', 'unknown-private-value' * 2000):
+                error = self.cli(command=name, scoped=scoped, error='INVALID_REQUEST')
+                self.assertNotIn(name, json.dumps(error))
+                self.assertEqual(error['details']['reason'], 'unknown_command')
+                index = self.cli(**error['details']['schema_lookup'], scoped=scoped)
+                self.assertIn('pdf.import', index['commands'])
+        self.assertEqual(list(self.root.iterdir()), [])
+
     def assert_hint(self, request, field, select=None, *, scoped=False):
         error = self.cli(**request, scoped=scoped, error='INVALID_REQUEST')
         self.assertEqual(error['details']['reason'], 'missing_field')
