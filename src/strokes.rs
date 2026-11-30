@@ -216,7 +216,7 @@ pub(crate) fn svg_work(document: &Document) -> Result<u64, Error> {
         if let Some(mask) = item.artwork_mask.as_ref().filter(|m| m.enabled) {
             let instance =
                 crate::artwork_masks::instance(document, mask, mask.world_transform(world))?;
-            crate::model::validate(&instance)?;
+            crate::model::validate_mask_instance(&instance, &Default::default())?;
             let instance_worlds =
                 crate::scene::world_transforms(&instance, &crate::control::Control::default())?;
             for (j, node) in instance.items.iter().enumerate() {
@@ -351,7 +351,7 @@ pub(crate) fn repeated_work(document: &Document) -> Result<(u64, u64), Error> {
             .as_ref()
             .unwrap();
         let view = crate::artwork_masks::instance(document, mask, placement.source_to_sheet)?;
-        crate::model::validate(&view)?;
+        crate::model::validate_mask_instance(&view, &Default::default())?;
         dash += document_work(&view)?;
         generated += generated_work(&view)?;
     }

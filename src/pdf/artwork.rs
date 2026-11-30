@@ -29,7 +29,8 @@ pub(super) fn prepare(
         {
             instance = resolved;
         }
-        validate_controlled(&instance, &writer.control).map_err(|e| e.at_item(&owner.id))?;
+        crate::model::validate_mask_instance(&instance, &writer.control)
+            .map_err(|e| e.at_item(&owner.id))?;
         let layouts = checked_layouts(&instance, fonts).map_err(|e| e.at_item(&owner.id))?;
         if placement.parent.is_none() && !scene::effective_visible(document, i)?
             || matches!(owner.content, Content::WorkPath { .. })
@@ -60,8 +61,29 @@ pub(super) fn prepare(
                 artwork_masks: std::mem::take(&mut children[index]),
                 ..PageResources::default()
             };
-            items(writer, &mut stream, &instance, None, &resources, None, None)
-                .map_err(|e| e.at_item(&owner.id))?;
+            // The mask form already isolates its artwork. A second group around
+            // a native gray plane rounds its samples before the mask transfer.
+            let source = &instance.items[scene::index(&instance, &mask.source)?];
+            let direct_source = source.visible
+                && source.opacity == 1.
+                && source.fill_opacity == 1.
+                && source.blend == BlendMode::Normal
+                && source.clip.is_none()
+                && instance.items.iter().any(|item| {
+                    matches!(
+                        &item.content, Content::Samples { grid } if grid.pdf_gray_decode.is_some()
+                    )
+                });
+            items(
+                writer,
+                &mut stream,
+                &instance,
+                direct_source.then_some(source),
+                &resources,
+                None,
+                None,
+            )
+            .map_err(|e| e.at_item(&owner.id))?;
         }
         let parent = owner
             .parent
@@ -137,4 +159,56 @@ pub(super) fn luminosity_fill(
         "f\nQ\n"
     });
     Ok(true)
+}
+
+pub(super) fn sampled_image(
+    writer: &mut Writer,
+    stream: &mut Stream,
+    item: &Item,
+    world: Matrix,
+    grid: &crate::samples::Grid,
+    decode: crate::samples::PdfGrayDecode,
+    mask: Option<&opacity::States>,
+) -> Result<(), Error> {
+    let (width, height) = (grid.width, grid.height);
+    charge_image(writer, width, height)?;
+    let unit = grid.depth.bytes();
+    let inverted = decode == crate::samples::PdfGrayDecode::Inverted;
+    let mut gray = Vec::with_capacity(width as usize * height as usize * unit);
+    for row in crate::render::unhex(&grid.data_hex).chunks_exact(width as usize * unit * 2) {
+        writer.control.check()?;
+        for pixel in row.chunks_exact(unit * 2) {
+            gray.extend(
+                pixel[..unit]
+                    .iter()
+                    .rev()
+                    .map(|b| if inverted { !b } else { *b }),
+            );
+        }
+    }
+    let decode = if inverted { " /Decode [1 0]" } else { "" };
+    let bits = grid.depth.bits();
+    let id = writer.stream(&format!("/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent {bits} /Interpolate false{decode}"), &gray)?;
+    stream.content.push_str("q\n");
+    item_clip(writer, stream, item, world, false)?;
+    graphics_state(
+        writer,
+        stream,
+        if mask.is_some() {
+            1.
+        } else {
+            item.opacity * item.fill_opacity
+        },
+        item.blend,
+    )?;
+    if let Some(mask) = mask {
+        stream.use_resource("ExtGState", mask.paint, "gs");
+    }
+    let placement = image_matrix(world, [f64::from(width), f64::from(height)]);
+    stream
+        .content
+        .push_str(&format!("{} cm\n", numbers(&placement)?));
+    stream.use_resource("XObject", id, "Do");
+    stream.content.push_str("Q\n");
+    Ok(())
 }

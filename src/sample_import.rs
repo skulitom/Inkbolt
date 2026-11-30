@@ -650,6 +650,7 @@ pub fn import_with_orientation(
             return Err(malformed());
         };
         let grid = Grid {
+            pdf_gray_decode: None,
             profile: None,
             encoding,
             width: decoded.width,

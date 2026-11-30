@@ -9,6 +9,8 @@ use num_traits::ToPrimitive;
 pub(super) struct Images {
     pub assets: BTreeMap<String, assets::ImageAsset>,
     pub sources: BTreeMap<String, serde_json::Value>,
+    pub mask_sources: BTreeMap<String, serde_json::Value>,
+    mask_pixels: usize,
     pixels: u64,
     encoded_size: usize,
 }
@@ -230,6 +232,7 @@ impl<'a> Plane<'a> {
         d: &'a Dict,
         remaining: &mut usize,
         control: &Control,
+        mask_artwork: bool,
     ) -> Result<Self, Error> {
         allowed(
             d,
@@ -277,12 +280,22 @@ impl<'a> Plane<'a> {
             return Err(limit("PDF image exceeds the page image pixel budget"));
         }
         let bits = pdf.resolve(field(d, b"BitsPerComponent")?)?.integer()?;
-        if !matches!(bits, 1 | 2 | 4 | 8) {
+        let space = pdf.resolve(field(d, b"ColorSpace")?)?;
+        if mask_artwork {
+            if !space.named(b"DeviceGray")
+                || !matches!(bits, 8 | 16)
+                || d.contains_key(b"Mask".as_slice())
+                || d.contains_key(b"SMask".as_slice())
+            {
+                return Err(unsupported(
+                    "PDF mask artwork images require an opaque 8- or 16-bit DeviceGray plane",
+                ));
+            }
+        } else if !matches!(bits, 1 | 2 | 4 | 8) {
             return Err(unsupported(
                 "PDF image component depth cannot be represented exactly as RGBA8",
             ));
         }
-        let space = pdf.resolve(field(d, b"ColorSpace")?)?;
         let decode = d.get(b"Decode".as_slice());
         let (components, palette) = if space.named(b"DeviceRGB") {
             (3, None)
@@ -488,6 +501,82 @@ fn unfilter(filter: u8, row: &mut [u8], previous: &[u8], step: usize) -> Result<
 }
 
 impl Images {
+    pub fn mask_placement(
+        &mut self,
+        pdf: &Container,
+        id: Id,
+        remaining: &mut usize,
+        profile: ResourceProfile,
+        control: &Control,
+    ) -> Result<(Content, [u32; 2]), Error> {
+        use crate::samples::{Channels, Depth, Grid, PdfGrayDecode};
+        let plane = Plane::describe(pdf, pdf.stream_dict(id)?, remaining, control, true)?;
+        if !matches!(plane.encoding, Encoding::Samples { predictor: 1 }) {
+            return Err(unsupported(
+                "PDF mask artwork images require raw or Flate samples without prediction",
+            ));
+        }
+        let [width, height] = plane.size;
+        let count = width as usize * height as usize;
+        let unit = plane.bits / 8;
+        let expected = count * unit;
+        self.mask_pixels += count;
+        self.encoded_size += expected * 4; // decoded gray-alpha, two hex digits per byte
+        if self.mask_pixels > crate::model::MAX_STORED_PIXELS || self.encoded_size > profile.bytes()
+        {
+            return Err(limit(
+                "PDF mask images exceed inline sample or snapshot capacity",
+            ));
+        }
+        if expected > *remaining {
+            return Err(limit("PDF decoded stream budget exceeded"));
+        }
+        *remaining -= expected;
+        let payload = plane
+            .filters
+            .payload(pdf.stream_bytes(id)?, expected, remaining, control)?;
+        let bytes = plane.filters.samples(payload, expected, control)?;
+        if bytes.len() != expected {
+            return Err(invalid(
+                "PDF mask image length disagrees with its dimensions",
+            ));
+        }
+        let inverted = plane.invert[0];
+        let mut native = Vec::with_capacity(expected * 2);
+        let xor = if inverted { 255 } else { 0 };
+        for row in bytes.chunks_exact(width as usize * unit) {
+            control.check()?;
+            for gray in row.chunks_exact(unit) {
+                native.extend(gray.iter().rev().map(|b| b ^ xor));
+                native.extend_from_slice(&[255; 2][..unit]);
+            }
+        }
+        let decode = if inverted {
+            PdfGrayDecode::Inverted
+        } else {
+            PdfGrayDecode::Identity
+        };
+        self.mask_sources.insert(format!("image-{}-{}",id.0,id.1), json!({
+            "object":id.0,"generation":id.1,"width":width,"height":height,
+            "bits_per_component":plane.bits,"decode":decode,"sample_sha256":assets::sha256(&bytes)
+        }));
+        Ok((
+            Content::Samples {
+                grid: Box::new(Grid {
+                    pdf_gray_decode: Some(decode),
+                    profile: None,
+                    encoding: Default::default(),
+                    width,
+                    height,
+                    depth: if unit == 1 { Depth::U8 } else { Depth::U16 },
+                    channels: Channels::GrayAlpha,
+                    data_hex: crate::render::hex(&native),
+                    sampling: assets::Sampling::Nearest,
+                }),
+            },
+            plane.size,
+        ))
+    }
     pub fn placement(
         &mut self,
         pdf: &Container,
@@ -503,7 +592,7 @@ impl Images {
                 return Err(limit("PDF image asset count exceeded"));
             }
             let d = pdf.stream_dict(id)?;
-            let plane = Plane::describe(pdf, d, remaining, control)?;
+            let plane = Plane::describe(pdf, d, remaining, control, false)?;
             let [width, height] = plane.size;
             let count = u64::from(width) * u64::from(height);
             if self.pixels + count > assets::MAX_ASSET_PIXELS {
@@ -523,7 +612,7 @@ impl Images {
                 let mask_id = reference(v)?;
                 let mut decode_mask = || {
                     let d = pdf.stream_dict(mask_id)?;
-                    let mask = Plane::describe(pdf, d, remaining, control)?;
+                    let mask = Plane::describe(pdf, d, remaining, control, false)?;
                     if mask.components != 1
                         || mask.palette.is_some()
                         || d.contains_key(b"Mask".as_slice())

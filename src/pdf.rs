@@ -773,6 +773,16 @@ fn image_matrix(world: Matrix, [width, height]: Point) -> Matrix {
     geometry::multiply(world, [width, 0., 0., -height, 0., height])
 }
 
+fn charge_image(writer: &mut Writer, width: u32, height: u32) -> Result<(), Error> {
+    writer.pixels += u64::from(width) * u64::from(height);
+    if writer.pixels + writer.grid_mask_samples > MAX_IMAGE_PIXELS {
+        return Err(limit(&format!(
+            "PDF image copies and opacity grids exceed {MAX_IMAGE_PIXELS} samples"
+        )));
+    }
+    Ok(())
+}
+
 fn image(
     writer: &mut Writer,
     stream: &mut Stream,
@@ -782,12 +792,7 @@ fn image(
     world: Matrix,
 ) -> Result<(), Error> {
     let [width, height] = dimensions;
-    writer.pixels += width as u64 * height as u64;
-    if writer.pixels + writer.grid_mask_samples > MAX_IMAGE_PIXELS {
-        return Err(limit(&format!(
-            "PDF image copies and opacity grids exceed {MAX_IMAGE_PIXELS} samples"
-        )));
-    }
+    charge_image(writer, width, height)?;
     let mut rgb = Vec::with_capacity(rgba.len() / 4 * 3);
     let mut gray = Vec::with_capacity(rgba.len() / 4);
     for pixel in rgba.as_chunks::<4>().0 {
@@ -866,6 +871,10 @@ fn preflight(document: &Document, display_blends: bool, native_cmyk: bool) -> Re
             pixels += u64::from(w) * u64::from(h);
         }
         match &item.content {
+            Content::Samples { grid } if grid.pdf_gray_decode.is_some()
+                && crate::artwork_masks::source_owner(document, i)?.is_some() => {
+                pixels += u64::from(grid.width) * u64::from(grid.height);
+            }
             Content::Object { .. } => return Err(unsupported("PDF does not retain editable object sources; deliver an explicit image or snapshot").at_item(&item.id)),
             Content::Raw { .. } | Content::Samples { .. } | Content::StoredSamples { .. } => return Err(unsupported("PDF delivery does not yet preserve retained sample-grid depths; use TIFF or a snapshot").at_item(&item.id)),
             Content::Raster { sampling, .. } | Content::Image { sampling, .. } => {
@@ -1217,6 +1226,21 @@ fn items(
         writer.control.check()?;
         let item = &document.items[i];
         let world = scene::world_transform(document, i)?;
+        if output.scalar_artwork
+            && let Content::Samples { grid } = &item.content
+            && let Some(decode) = grid.pdf_gray_decode
+        {
+            artwork::sampled_image(
+                writer,
+                output,
+                item,
+                world,
+                grid,
+                decode,
+                resources.artwork_masks.get(&item.id),
+            )?;
+            continue;
+        }
         if resources.scalar_luminosity
             && artwork::luminosity_fill(
                 writer,

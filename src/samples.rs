@@ -43,6 +43,15 @@ pub enum Channels {
     Rgba,
     GrayAlpha,
 }
+
+/// PDF sample coding of an opaque DeviceGray image in mask artwork.
+/// The editable grid stores decoded gray and alpha in native sample order.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PdfGrayDecode {
+    Identity,
+    Inverted,
+}
 impl Channels {
     pub fn count(self) -> usize {
         match self {
@@ -55,6 +64,8 @@ impl Channels {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Grid {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_gray_decode: Option<PdfGrayDecode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<crate::profiles::Profile>,
     #[serde(default, skip_serializing_if = "crate::hdr::Encoding::is_default")]
@@ -104,6 +115,23 @@ impl Grid {
             self.channels,
             self.encoding,
         )?;
+        if self.pdf_gray_decode.is_some() {
+            let half = self.depth.bytes() * 2;
+            if self.channels != Channels::GrayAlpha
+                || !matches!(self.depth, Depth::U8 | Depth::U16)
+                || self.encoding != crate::hdr::Encoding::EncodedSrgb
+                || self.sampling != Sampling::Nearest
+                || !self
+                    .data_hex
+                    .as_bytes()
+                    .chunks_exact(half * 2)
+                    .all(|pixel| pixel[half..].iter().all(|b| b.eq_ignore_ascii_case(&b'f')))
+            {
+                return Err(invalid(
+                    "PDF mask images require opaque, nearest-sampled 8- or 16-bit gray-alpha samples",
+                ));
+            }
+        }
         Ok(count)
     }
     pub(crate) fn decode(&self, linear: bool) -> Result<Decoded, Error> {
@@ -412,7 +440,9 @@ pub(crate) fn inspect(content: &Content) -> Option<Value> {
     let Content::Samples { grid } = content else {
         return None;
     };
-    Some(
-        json!({"width":grid.width,"height":grid.height,"depth":grid.depth,"channels":grid.channels,"sampling":grid.sampling,"sample_encoding":grid.encoding,"source_profile":grid.profile.as_ref().map(crate::sample_profiles::identity).transpose().ok().flatten(),"data_bytes":grid.data_hex.len()/2,"data_sha256":crate::assets::sha256(&crate::render::unhex(&grid.data_hex)),"encoding":"little_endian_straight_channel_bytes"}),
-    )
+    let mut summary = json!({"width":grid.width,"height":grid.height,"depth":grid.depth,"channels":grid.channels,"sampling":grid.sampling,"sample_encoding":grid.encoding,"source_profile":grid.profile.as_ref().map(crate::sample_profiles::identity).transpose().ok().flatten(),"data_bytes":grid.data_hex.len()/2,"data_sha256":crate::assets::sha256(&crate::render::unhex(&grid.data_hex)),"encoding":"little_endian_straight_channel_bytes"});
+    if let Some(decode) = grid.pdf_gray_decode {
+        summary["pdf_gray_decode"] = json!(decode);
+    }
+    Some(summary)
 }

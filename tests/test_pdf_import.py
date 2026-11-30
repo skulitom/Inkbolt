@@ -9,6 +9,9 @@ import unittest
 import zlib
 
 from native_vector_fixture import pdf
+from pdf_reader import Pdf
+from cmyk_fixtures import cmyk_profile
+from test_profiles_cli import embedded
 import test_boards_cli as boards
 from test_mcp import Client
 
@@ -68,6 +71,93 @@ class EditablePdfPage(unittest.TestCase):
 
     def rgba(self, doc, scale=1):
         return bytes.fromhex(self.invoke(dict(command='document.render', document=doc, scale=scale))['data'])
+
+    def test_sampled_gray_mask_retains_native_codes_and_one_code_edits(self):
+        for bits, inverted, mode in [(8, False, 'Luminosity'), (16, False, 'Luminosity'),
+                                     (16, True, 'Luminosity'), (16, True, 'Alpha')]:
+            with self.subTest(bits=bits, inverted=inverted, mode=mode):
+                unit = bits // 8
+                maximum = (1 << bits) - 1
+                codes = [1, maximum // 2, maximum - 1, 3, maximum // 3, maximum // 4]
+                raw = b''.join(code.to_bytes(unit, 'big') for code in codes)
+                objects = page_objects(b'/A gs 1 0 0 rg 0 0 48 40 re f', resources=(
+                    b'<< /ExtGState << /A << /SMask << /S /' + mode.encode() + b' /G 5 0 R >> >> >> >>'))
+                objects[5] = stream(b'.25 g 0 0 48 40 re f q 30 0 0 24 4 8 cm /I Do Q',
+                                    b'/Subtype /Form /BBox [0 0 48 40] /Group << /S /Transparency /CS /DeviceGray /I true >> '
+                                    b'/Resources << /XObject << /I 6 0 R >> >>')
+                fields = (b'/Subtype /Image /Width 3 /Height 2 /ColorSpace /DeviceGray /Interpolate false '
+                          b'/BitsPerComponent ' + str(bits).encode() + (b' /Decode [1 0]' if inverted else b''))
+                if mode == 'Alpha':
+                    objects[6] = stream(base64.a85encode(zlib.compress(raw)) + b'~>',
+                                        fields + b' /Filter [/ASCII85Decode /FlateDecode]')
+                else:
+                    objects[6] = stream(raw, fields, compress=inverted)
+                result = self.read(pdf(objects), as_placement=True)
+                doc = result['document']
+                self.assertEqual(result['mask_image_sources']['image-6-0']['sample_sha256'],
+                                 hashlib.sha256(raw).hexdigest())
+                item, = [i for i in doc['items'] if i['content']['type'] == 'samples']
+                grid = item['content']['grid']
+                values = [maximum - code if inverted else code for code in codes]
+                opaque = maximum.to_bytes(unit, 'little')
+                self.assertEqual(bytes.fromhex(grid['data_hex']), b''.join(
+                    value.to_bytes(unit, 'little') + opaque for value in values))
+                self.assertEqual(grid['pdf_gray_decode'], 'inverted' if inverted else 'identity')
+                pixels = self.rgba(doc)
+                for k, value in enumerate(values):
+                    x, y = 9 + 10 * (k % 3), 13 + 12 * (k // 3)
+                    self.assertEqual(pixels[(48*y+x)*4+3], 255 if mode == 'Alpha' else round(value*255/maximum))
+                edit = dict(op='sample_replace', id=item['id'], region=dict(x=1, y=0, width=1, height=1),
+                            data_hex=((values[1]+1).to_bytes(unit, 'little')+opaque).hex())
+                edited = self.edit(doc, [edit])
+                changed = codes.copy()
+                changed[1] += -1 if inverted else 1
+                for snapshot, expected in [(doc, codes), (edited, changed)]:
+                    output = Pdf(self.invoke(dict(command='document.export', format='pdf', document=snapshot)))
+                    n, = [n for n, obj in output.objects.items() if isinstance(obj, dict) and obj.get('Subtype') == 'Image']
+                    self.assertEqual(output.objects[n]['BitsPerComponent'], bits)
+                    self.assertEqual(output.objects[n]['ColorSpace'], 'DeviceGray')
+                    self.assertEqual(output.objects[n].get('Decode', [0,1]), [1,0] if inverted else [0,1])
+                    self.assertEqual(output.streams[n], b''.join(code.to_bytes(unit, 'big') for code in expected))
+                    mask, = [obj['SMask'] for obj in output.objects.values()
+                             if isinstance(obj, dict) and isinstance(obj.get('SMask'), dict)]
+                    form = output.get(mask['G'])
+                    self.assertIn(n, form['Resources']['XObject'].values())
+                bad = self.edit(doc, [dict(edit, data_hex='00' * (unit * 2))], 1)
+                self.assertIn('opaque', bad['message'])
+                error = self.invoke(dict(command='document.export', format='svg', document=doc), 1)
+                self.assertEqual(error['code'], 'UNSUPPORTED')
+                if bits == 16 and not inverted:
+                    objects[4] = stream(b'/A gs 0 1 0 0 k 0 0 48 40 re f')
+                    printed = self.read(pdf(objects))['document']
+                    points = [[9 + 10 * (k % 3), 13 + 12 * (k // 3)] for k in range(6)]
+                    result = self.invoke(dict(command='document.prepress', document=printed, options=dict(
+                        profile=embedded(cmyk_profile()), antialias='none', samples=points)))
+                    for sample, value in zip(result['samples'], values, strict=True):
+                        cyan, magenta, yellow, black = sample['ink_fractions']
+                        self.assertEqual((cyan, yellow, black), (0, 0, 0))
+                        self.assertAlmostEqual(magenta, value / maximum, delta=2e-15)
+
+    def test_sampled_mask_refuses_unsupported_planes_before_publication(self):
+        form = b'/Subtype /Form /BBox [0 0 48 40] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /XObject << /I 6 0 R >> >>'
+        objects = page_objects(b'/M gs 0 g 0 0 48 40 re f',
+                               resources=b'<< /ExtGState << /M << /SMask << /S /Luminosity /G 5 0 R >> >> >> >>')
+        objects[5] = stream(b'/I Do', form)
+        base = b'/Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 16'
+        for fields, payload, expected in [
+                (base, b'\x01', 'length'),
+                (base+b' /Interpolate true', b'\0\1', 'interpolated'),
+                (base+b' /Mask [0 0]', b'\0\1', 'opaque'),
+                (base+b' /Decode [0 .5]', b'\0\1', 'Decode'),
+                (base+b' /Filter /FlateDecode /DecodeParms << /Predictor 2 /BitsPerComponent 16 >>',
+                 zlib.compress(b'\0\1'), 'prediction'),
+                (base.replace(b'/DeviceGray', b'/DeviceRGB'), b'\0'*6, 'DeviceGray'),
+                (base.replace(b'/Width 1 /Height 1', b'/Width 257 /Height 256'), b'', 'capacity')]:
+            with self.subTest(fields=fields):
+                objects[6] = stream(payload, fields)
+                error = self.read(pdf(objects), 1)
+                self.assertIn(expected, error['message'])
+                self.assertIn(6, [error.get('details', {}).get('object'), error.get('details', {}).get('image_object')])
 
     def test_vector_soft_mask_scope_transfer_and_group_opacity(self):
         for mode, color, tr, alpha in (

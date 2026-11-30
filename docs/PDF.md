@@ -562,8 +562,7 @@ The other selects a DeviceN space containing only the special colorant
 support described above, Windows and Linux now reopen and export 34 of the
 same 35 proofs. All 34 snapshot and PDF pairs match across hosts.
 MuPDF and Poppler matched all 630 RGB and separation comparisons.
-Ghostscript matched all 624 RGB and plate comparisons at 72, 144 and 288 dpi. The 16-bit sampled mask remains
-open.
+Ghostscript matched all 624 RGB and plate comparisons at 72, 144 and 288 dpi.
 
 Six smaller display-PDF controls distinguish ordinary forms from transparency
 groups. With two overlapping paths under a proportional mask, MuPDF rendered
@@ -589,6 +588,41 @@ Each rejected call omitted a repeated `field:` prefix during schema lookup.
 Both clients recovered. One earlier Sol launch failed the sandbox recorder's
 write probe before the model ran. These are two completed trials of one edit.
 
+
+#### Edit a sampled grayscale mask
+
+A soft-mask form can contain an opaque, nearest-sampled DeviceGray image at
+8 or 16 bits per component. Import accepts raw or Flate-compressed rows and
+identity or inverted decode ranges. The sample stream may also have an
+outer ASCII85 encoding. `mask_image_sources` gives each source
+image's object number, bit depth and SHA-256 of its unpacked PDF sample bytes.
+Stencil images, interpolated images, additional image masks and predictor
+filters on these planes return a located error. The existing inline sample
+budget covers every imported occurrence.
+
+Follow the painted item's `artwork_mask.source` to its source tree and find
+the `samples` item. Its grid stores decoded gray followed by fully opaque
+alpha, in little-endian channel order. For example, on a 16-bit grid,
+`sample_replace` with a one-pixel region and `data_hex:"0180ffff"` sets gray
+to 32769. Retain the grid's `pdf_gray_decode` when editing. PDF delivery
+restores the authored byte order, component depth and decode direction.
+PNG previews and printing plates use decoded coverage. In an alpha mask the
+opaque image covers the entire painted rectangle regardless of its gray values.
+
+Windows and Linux each reopened and exported all 35 archived print proofs.
+All 35 editable snapshots and all 35 exported PDFs were byte-identical
+across hosts. Against the original pages at 72, 144 and 288 dpi, 654 RGB and
+separation comparisons matched in MuPDF and Poppler, and 645 RGB and plate
+comparisons matched in Ghostscript.
+
+Five additional controls cover 8-bit samples, 16-bit samples that differ
+by one code value, inverted decoding and compression. All five retained
+the exact PDF sample bytes, bit depth and decode direction. All 195 RGB
+and plate comparisons matched the independently authored controls. These
+checks caught an extra transparency group that rounded the mask before
+its transfer function on one reader. The PDF writer now paints the samples
+directly into the mask form when the source is visible, unclipped and has
+normal blending and unit opacity.
 
 ### Editing one fill inside four nested masks
 

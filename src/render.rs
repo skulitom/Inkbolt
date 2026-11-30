@@ -1625,6 +1625,34 @@ pub(crate) fn plan_artwork_masks(
             "Artwork mask coverage exceeds the aggregate sample bound",
         ));
     }
+    // A shared image's hex grid is cloned per placed source. Decoding also
+    // needs raw bytes, gray-alpha doubles and the working RGBA doubles.
+    let mut source_samples = BTreeMap::<&str, u64>::new();
+    for (index, item) in document.items.iter().enumerate() {
+        if let Content::Samples { grid } = &item.content
+            && grid.pdf_gray_decode.is_some()
+            && let Some(root) = crate::artwork_masks::source_owner(document, index)?
+        {
+            *source_samples.entry(&document.items[root].id).or_default() +=
+                u64::from(grid.width) * u64::from(grid.height);
+        }
+    }
+    let image_samples: u64 = placements
+        .iter()
+        .map(|p| {
+            let mask = document.items[p.owner].artwork_mask.as_ref().unwrap();
+            source_samples
+                .get(mask.source.as_str())
+                .copied()
+                .unwrap_or(0)
+        })
+        .sum();
+    let image_values = image_samples * 8;
+    if retained_values + image_values > MAX_BUFFER_PIXELS * 4 {
+        return Err(limit(
+            "Artwork mask image placements exceed the render memory bound",
+        ));
+    }
     for placement in placements {
         let i = placement.owner;
         let item = &document.items[i];
@@ -1632,7 +1660,8 @@ pub(crate) fn plan_artwork_masks(
         let instance = crate::artwork_masks::instance(document, mask, placement.source_to_sheet)?;
         let instance =
             crate::swatches::evaluate_mask(&instance, mask.mode, false)?.unwrap_or(instance);
-        validate(&instance).map_err(|e| e.at_item(&item.id))?;
+        crate::model::validate_mask_instance(&instance, &Default::default())
+            .map_err(|e| e.at_item(&item.id))?;
         dash_work += crate::strokes::document_work(&instance)?;
         crate::strokes::check_work(dash_work, crate::strokes::MAX_INSTANCE_WORK)?;
         outline_work += crate::strokes::generated_work(&instance)?;
@@ -1702,6 +1731,7 @@ pub(crate) fn plan_artwork_masks(
         });
     }
     let buffer_values = retained_values
+        + image_values
         + if prepared.is_empty() {
             0
         } else {
@@ -1716,7 +1746,8 @@ pub(crate) fn plan_artwork_masks(
         prepared,
         size,
         antialias,
-        work: count * ((passes - initial_work[0]) + (paint_work - initial_work[1]))
+        work: image_samples
+            + count * ((passes - initial_work[0]) + (paint_work - initial_work[1]))
             + (outline_work - initial_work[2]) * height as u64,
         buffer_values,
         retained_values,

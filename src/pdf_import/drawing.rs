@@ -793,11 +793,6 @@ impl<'a> Drawing<'a> {
         let id = reference(v)?;
         let d = pdf.stream_dict(id)?;
         if field(d, b"Subtype")?.named(b"Image") {
-            if state.mask_source.is_some() {
-                return Err(unsupported(
-                    "Images inside PDF graphics-state mask sources are unsupported",
-                ));
-            }
             if let Some(profile) = &state.default_rgb
                 && color::rgb_samples(pdf, field(d, b"ColorSpace")?)?
                 && !profile.is_working_rgb()?
@@ -816,9 +811,16 @@ impl<'a> Drawing<'a> {
             if state.fill_overprint {
                 return Err(unsupported("PDF image overprint is unsupported"));
             }
-            let (content, dimensions) = self
-                .images
-                .placement(
+            let (content, dimensions) = if state.mask_source.is_some() {
+                self.images.mask_placement(
+                    pdf,
+                    id,
+                    &mut self.remaining_bytes,
+                    self.profile,
+                    self.control,
+                )
+            } else {
+                self.images.placement(
                     pdf,
                     id,
                     &mut self.remaining_bytes,
@@ -826,7 +828,8 @@ impl<'a> Drawing<'a> {
                     self.control,
                     self.page_index,
                 )
-                .map_err(|e| located(e, self.page_index, id, None))?;
+            }
+            .map_err(|e| located(e, self.page_index, id, None))?;
             let [w, h] = dimensions.map(f64::from);
             let transform = multiply(state.matrix, [1. / w, 0., 0., -1. / h, 0., 1.]);
             self.add(

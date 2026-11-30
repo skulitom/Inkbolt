@@ -559,6 +559,22 @@ pub fn validate_controlled(
     document: &Document,
     control: &crate::control::Control,
 ) -> Result<(), Error> {
+    validate_document(document, control, false)
+}
+
+/// The nonprinting source root has become an ordinary placed group in this view.
+pub(crate) fn validate_mask_instance(
+    document: &Document,
+    control: &crate::control::Control,
+) -> Result<(), Error> {
+    validate_document(document, control, true)
+}
+
+fn validate_document(
+    document: &Document,
+    control: &crate::control::Control,
+    mask_instance: bool,
+) -> Result<(), Error> {
     control.check()?;
     let budget = document.resource_profile;
     if (budget == ResourceProfile::LargeVector && document.kind != DocumentKind::Vector)
@@ -1047,7 +1063,12 @@ pub fn validate_controlled(
                 validate_world_geometry(&grid.geometry(), world)?;
             }
             Content::Samples { grid } => {
-                if document.kind != DocumentKind::Raster {
+                if grid.pdf_gray_decode.is_some() {
+                    if !mask_instance && crate::artwork_masks::source_owner(document, i)?.is_none()
+                    {
+                        return Err(invalid("PDF mask image samples require a mask source"));
+                    }
+                } else if document.kind != DocumentKind::Raster {
                     return Err(invalid("Sample grids require a raster document"));
                 }
                 pixels += grid.validate()?;

@@ -347,6 +347,7 @@ fn develop_corrected(
         Output::LinearSrgb32 => (Depth::F32, hdr::Encoding::LinearSrgb),
     };
     let grid = Grid {
+        pdf_gray_decode: None,
         profile: None,
         encoding,
         width: capture.width,

@@ -56,6 +56,7 @@ pub(crate) fn apply(
             sampling,
         } => (
             Grid {
+                pdf_gray_decode: None,
                 profile: None,
                 encoding: Default::default(),
                 width: *width,

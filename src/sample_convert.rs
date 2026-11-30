@@ -98,6 +98,7 @@ pub(crate) fn apply(d: &mut Document, id: &str, conversion: &Conversion) -> Resu
             sampling,
         } => (
             Grid {
+                pdf_gray_decode: None,
                 profile: None,
                 encoding: Default::default(),
                 width: *width,

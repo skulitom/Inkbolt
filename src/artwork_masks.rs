@@ -169,6 +169,7 @@ pub(crate) fn placements(document: &Document) -> Result<Vec<Placement>, Error> {
 
 fn gray_fill(item: &Item) -> bool {
     match &item.content {
+        Content::Samples { grid } => grid.pdf_gray_decode.is_some(),
         Content::MaskSource {} | Content::Group { .. } => true,
         Content::Vector {
             fill, stroke: None, ..
@@ -212,6 +213,7 @@ pub(crate) fn validate(document: &Document) -> Result<(), Error> {
                 && item.opacity == 1.
                 && item.fill_opacity == 1.;
             let supported_content = clip_group
+                || matches!(&item.content, Content::Samples { grid } if grid.pdf_gray_decode.is_some())
                 || matches!(
                     item.content,
                     Content::MaskSource {}
@@ -332,7 +334,7 @@ pub(crate) fn validate(document: &Document) -> Result<(), Error> {
         {
             return Err(Error::new(
                 "UNSUPPORTED",
-                "Color Dodge mask artwork requires grayscale vector fills",
+                "Color Dodge mask artwork requires grayscale fills or grayscale samples",
             )
             .at_item(&document.items[source].id));
         }
