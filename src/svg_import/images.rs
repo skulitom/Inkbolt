@@ -341,6 +341,7 @@ impl Importer<'_> {
             return Ok(());
         }
         let clip = (props.get("overflow") != Some(&"visible")).then(|| Clip {
+            pdf_form_box: false,
             geometry: Geometry::Rect {
                 x,
                 y,

@@ -45,8 +45,61 @@ fn compact_catalog_budget_and_every_command_reachable() {
 }
 
 #[test]
+fn essentials_catalog_budget_routes_and_deferred_schemas() {
+    let full = mcp::catalog();
+    for workspace in [false, true] {
+        let tools = mcp::catalog_in_workspace(mcp::CatalogMode::Essentials, workspace);
+        assert_eq!(tools.len(), 10);
+        assert!(tools.len() <= mcp::ESSENTIALS_TOOLS);
+        let bytes = serde_json::to_vec(&tools.values().map(|(_, t)| t).collect::<Vec<_>>())
+            .unwrap()
+            .len();
+        assert!(
+            bytes <= mcp::ESSENTIALS_CATALOG_BYTES,
+            "essentials is {bytes} bytes"
+        );
+        let routed = tools["inkbolt_run"].1["inputSchema"]["properties"]["command"]["enum"]
+            .as_array()
+            .unwrap();
+        for (command, _) in full.values() {
+            assert!(routed.contains(&json!(command)));
+        }
+        for (command, tool) in tools.values() {
+            let schema = &tool["inputSchema"];
+            check_refs(schema, schema);
+            if command == "run" {
+                continue;
+            }
+            // Every new deferred tree has a working command-relative selector,
+            // including generated definition names, and is actually an object.
+            for property in schema["properties"].as_object().unwrap().values() {
+                let route = &property["x-inkbolt-schema"];
+                if let Some(select) = route["select"].as_str() {
+                    assert_eq!(route["name"], *command);
+                    let exact = schema::lookup(command, Some(select), true).unwrap();
+                    assert!(
+                        exact["schema"]["type"] == "object"
+                            || exact["schema"]["oneOf"]
+                                .as_array()
+                                .is_some_and(|variants| variants
+                                    .iter()
+                                    .all(|variant| variant["type"] == "object"))
+                    );
+                    check_refs(&exact["schema"], &exact["schema"]);
+                }
+            }
+            assert_eq!(
+                tool["annotations"],
+                full[tool["name"].as_str().unwrap()].1["annotations"]
+            );
+        }
+    }
+}
+
+#[test]
 fn focused_schemas_are_complete_and_outlines_are_explicit() {
     let index = schema::lookup("index", None, false).unwrap();
+    let fields = schema::lookup("command.fields", None, false).unwrap();
     for name in index["types"]
         .as_array()
         .unwrap()
@@ -56,6 +109,21 @@ fn focused_schemas_are_complete_and_outlines_are_explicit() {
         let result = schema::lookup(name.as_str().unwrap(), None, true).unwrap();
         assert_eq!(result["detail"], "full");
         check_refs(&result["schema"], &result["schema"]);
+        if index["commands"].as_array().unwrap().contains(name) {
+            let entry = &fields["commands"][name.as_str().unwrap()];
+            let required = result["schema"]["required"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let (expected_required, expected_optional): (Vec<_>, Vec<_>) =
+                result["schema"]["properties"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .partition(|key| required.iter().any(|v| v == key.as_str()));
+            assert_eq!(entry["required"], json!(expected_required), "{name}");
+            assert_eq!(entry["optional"], json!(expected_optional), "{name}");
+        }
     }
     let outline = schema::lookup("operation", None, false).unwrap();
     assert_eq!(outline["detail"], "outline");
@@ -84,6 +152,63 @@ fn focused_schemas_are_complete_and_outlines_are_explicit() {
         ("index", None, true),
     ] {
         assert!(schema::lookup(name, select, full).is_err());
+    }
+}
+
+#[test]
+fn discovery_field_paths_follow_public_names_and_preserve_constraints() {
+    let exact = |name, select| schema::lookup(name, Some(select), true).unwrap()["schema"].clone();
+    let output = exact("document.publish", "field:output");
+    check_refs(&output, &output);
+    let render = exact("document.publish", "field:output/field:render_options");
+    assert!(
+        render["anyOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["type"] == "null")
+    );
+    let mode = exact(
+        "document.publish",
+        "field:output/field:render_options/field:antialias",
+    );
+    check_refs(&mode, &mode);
+    let definition = mode["$ref"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("#/$defs/")
+        .unwrap();
+    assert!(
+        mode["$defs"][definition]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("coverage"))
+    );
+    assert_eq!(
+        exact("session.apply", "field:action/edit"),
+        exact("session.apply", "Action/edit")
+    );
+    let action = schema::lookup("session.apply", Some("field:action"), false).unwrap();
+    assert!(
+        action["variants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["select"] == "field:action/edit")
+    );
+    let document = schema::lookup("document.publish", Some("field:document"), false).unwrap();
+    assert_eq!(document["anyOf"].as_array().unwrap().len(), 3);
+    for route in [
+        "field:document/field:revision",
+        "field:output/field:missing",
+        "field:",
+    ] {
+        assert_eq!(
+            schema::lookup("document.publish", Some(route), true)
+                .unwrap_err()
+                .code,
+            "SCHEMA_NOT_FOUND"
+        );
     }
 }
 
@@ -196,7 +321,7 @@ fn discovery_failures_offer_working_queries_without_echoing_unknown_text() {
     }
     for (name, select, wanted) in [
         ("session.create", "document", "Document"),
-        ("session.apply", "edit", "Action/edit"),
+        ("session.apply", "EDIT", "Action/edit"),
         ("operation", "TRANSFORM", "transform"),
     ] {
         let error = schema::lookup(name, Some(select), false).unwrap_err();
@@ -206,6 +331,10 @@ fn discovery_failures_offer_working_queries_without_echoing_unknown_text() {
         let request: Request = serde_json::from_value(suggestion.clone()).unwrap();
         execute(request).unwrap();
     }
+    let direct = schema::lookup("session.apply", Some("edit"), false).unwrap();
+    let explicit = schema::lookup("session.apply", Some("field:action/edit"), false).unwrap();
+    assert_eq!(direct["fields"], explicit["fields"]);
+    assert_eq!(direct["select"], "edit");
     // Both Boundary and Geometry have a rect variant; a hint must not pick one.
     let ambiguous = schema::lookup("operation", Some("rect"), false).unwrap_err();
     assert!(ambiguous.details.unwrap().get("suggested_lookup").is_none());

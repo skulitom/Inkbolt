@@ -2,7 +2,9 @@
 import base64
 import binascii
 import json
+import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -34,25 +36,29 @@ def png_pixels(data):
     for y in range(height):
         mode = raw[y*(stride+1)]
         row = bytearray(raw[y*(stride+1)+1:(y+1)*(stride+1)])
-        for i in range(stride):
-            left = row[i-4] if i >= 4 else 0
-            up = previous[i]
-            corner = previous[i-4] if i >= 4 else 0
-            if mode == 0:
-                predictor = 0
-            elif mode == 1:
-                predictor = left
-            elif mode == 2:
-                predictor = up
-            elif mode == 3:
-                predictor = (left+up)//2
-            elif mode == 4:
-                p = left+up-corner
-                candidates = [(abs(p-left), left), (abs(p-up), up), (abs(p-corner), corner)]
-                predictor = min(enumerate(candidates), key=lambda x: (x[1][0], x[0]))[1][1]
+        if mode == 1:
+            for i in range(4, stride):
+                row[i] = (row[i] + row[i-4]) & 255
+        elif mode == 2:
+            # An Up row containing only zero differences repeats every channel.
+            if row.count(0) == stride:
+                row = previous
             else:
-                raise AssertionError("Unknown PNG filter")
-            row[i] = (row[i]+predictor) & 255
+                row = bytes((delta + up) & 255 for delta, up in zip(row, previous))
+        elif mode in (3, 4):
+            for i in range(stride):
+                left = row[i-4] if i >= 4 else 0
+                up = previous[i]
+                if mode == 3:
+                    predictor = (left + up) // 2
+                else:
+                    corner = previous[i-4] if i >= 4 else 0
+                    p = left + up - corner
+                    distances = (abs(p-left), abs(p-up), abs(p-corner))
+                    predictor = (left, up, corner)[distances.index(min(distances))]
+                row[i] = (row[i] + predictor) & 255
+        elif mode != 0:
+            raise AssertionError("Unknown PNG filter")
         pixels.extend(row)
         previous = row
     return width, height, bytes(pixels), chunks
@@ -172,16 +178,26 @@ class EditingCliTests(unittest.TestCase):
     def test_example_client_exports_and_rejects_existing_destination(self):
         import sys
         with tempfile.TemporaryDirectory() as directory:
-            output=Path(directory)/"created"
-            command=[sys.executable,str(ROOT/"examples/render_example.py"),"--output-dir",str(output)]
-            first=subprocess.run(command,capture_output=True,timeout=30)
-            self.assertEqual(first.returncode,0,first.stderr.decode())
-            original={p.name:p.read_bytes() for p in output.iterdir()}
-            self.assertEqual(png_pixels(original["vector.png"])[:2],(480,240))
-            self.assertEqual(png_pixels(original["raster.png"])[:2],(32,32))
-            second=subprocess.run(command,capture_output=True,timeout=30)
-            self.assertNotEqual(second.returncode,0)
-            self.assertEqual({p.name:p.read_bytes() for p in output.iterdir()},original)
+            root = Path(directory)
+            examples = root / 'examples'
+            examples.mkdir()
+            for name in ('inkbolt_binary.py', 'render_example.py', 'edit-vector.json', 'edit-raster.json'):
+                shutil.copyfile(ROOT / 'examples' / name, examples / name)
+            by_path = dict(os.environ)
+            by_path.pop('INKBOLT_EXE', None)
+            by_path['PATH'] = str(EXE.parent) + os.pathsep + by_path.get('PATH', '')
+            for mode, env in [('selected', dict(os.environ, INKBOLT_EXE=str(EXE))), ('path', by_path)]:
+                with self.subTest(mode=mode):
+                    output = root / mode
+                    command = [sys.executable, str(examples / 'render_example.py'), '--output-dir', str(output)]
+                    first = subprocess.run(command, env=env, cwd=root, capture_output=True, timeout=30)
+                    self.assertEqual(first.returncode, 0, first.stderr.decode())
+                    original = {p.name: p.read_bytes() for p in output.iterdir()}
+                    self.assertEqual(png_pixels(original['vector.png'])[:2], (480, 240))
+                    self.assertEqual(png_pixels(original['raster.png'])[:2], (32, 32))
+                    retry = subprocess.run(command, env=env, cwd=root, capture_output=True, timeout=30)
+                    self.assertNotEqual(retry.returncode, 0)
+                    self.assertEqual({p.name: p.read_bytes() for p in output.iterdir()}, original)
 
 
 if __name__ == "__main__":

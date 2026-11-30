@@ -1,29 +1,15 @@
-Inkbolt is a local vector and raster editing engine for agents, with a JSON CLI and MCP over stdio. It requires no network listener or account at runtime. Editing and interchange retain the documented bounds.
+Inkbolt 0.86.0 lets an agent place a selected PDF page or a supported EPS drawing in an existing layout, then move it with one item ID. The crop travels with the artwork. Paths stay editable and the source file stays intact. [Place a drawing](https://github.com/skulitom/Inkbolt/blob/v0.86.0/docs/PAGE_PLACEMENT.md)
 
-This release expands editable SVG import with embedded styles, reusable symbols,
-nested viewports, placed PNG/JPEG images and positioned text spans. Optional
-omission reports identify unsupported content; strict import remains the default.
-Agents also receive focused guidance for missing request fields.
+PDF import now reopens supported labels as editable text with an explicitly bound, licensed font. It also recovers opaque process and spot fills, palette images and standard RGB blends. The import receipt identifies the selected page, source objects and conversion losses. [PDF import and its limits](https://github.com/skulitom/Inkbolt/blob/v0.86.0/docs/PDF.md#reopen-a-page-for-editing)
 
-Native image imports now default to immutable block storage, allowing edits to
-reuse unchanged image data while preserving saved revisions. Shared store limits
-bound growth across concurrent publishers. PNG/TIFF imports prepare source bytes
-and pixels in private temporary storage, reducing retained memory while preserving
-exact samples. Existing image-size limits remain unchanged. The README provides a shorter
-product overview and direct links to downloads and supported workflows.
+Agents can search for an edit by part of its name and see its required and optional inputs. Five paired foreground-mask trials completed on both builds. Median tokens fell 19.2% and median response bytes fell 21.6% with the new lookup. PNG export also accepts explicit 8-bit RGBA and straight-alpha settings. [Discovery results](https://github.com/skulitom/Inkbolt/blob/v0.86.0/docs/BENCHMARK_RESULTS.md#finding-the-edits-for-a-foreground-mask)
 
-Large-image scale targets and broader interchange support remain in development.
-Background export jobs are Windows-only; Linux and macOS support the core engine,
-CLI/MCP and durable receipts. See the [documented limits](https://github.com/skulitom/Inkbolt/blob/main/docs/LIMITS.md).
+## Downloads
 
-The Windows x64 ZIP, Linux x64 tar.gz and macOS arm64 tar.gz contain the native binary, README, MIT license and dependency notices. Extract the archive for your system and select an existing workspace. `inkbolt-windows-x64.mcpb` contains the Windows x64 binary and compact MCP catalog for Claude Desktop: double-click it, or use Settings > Extensions > Advanced settings > Install Extension.
-
-Check native archives and the bundle against `SHA256SUMS`. The bundle also has `inkbolt-windows-x64.mcpb.sha256`. On PowerShell, compare `(Get-FileHash inkbolt-windows-x64.mcpb -Algorithm SHA256).Hash` with that file. On systems with sha256sum, use `sha256sum --check SHA256SUMS` after downloading all listed assets.
-
-Verify build provenance (substitute an archive filename to verify another asset):
+Choose the native archive for Windows x64, Linux x64, Apple silicon or Intel Macs. A desktop MCP extension is also available for Windows. Extract the archive and render the included postcard from that folder.
 
 ```sh
-gh attestation verify inkbolt-windows-x64.mcpb --repo skulitom/Inkbolt --signer-workflow skulitom/Inkbolt/.github/workflows/release.yml
+./inkbolt --workspace "$PWD" examples/first-png.json
 ```
 
-The bundle is available immediately with the release. MCP Registry publication is a separate manual step after testing; see [Publishing](https://github.com/skulitom/Inkbolt/blob/main/mcpb/PUBLISHING.md).
+The downloads include checksums and dependency inventories. [Installation and client setup](https://github.com/skulitom/Inkbolt/blob/v0.86.0/docs/INSTALLATION.md)

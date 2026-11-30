@@ -6,34 +6,52 @@ name: Verify
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      macos_intel_only:
+        description: Run the complete suite on Intel macOS for a platform milestone
+        type: boolean
+        default: false
+      source_revision:
+        description: Full Git commit SHA to verify (defaults to the triggering commit)
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Repeated PR updates share a group. Each main push keeps its own pending checks.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
     name: Verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 120 || 90 }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
+        os: ${{ fromJSON(inputs.macos_intel_only && '["macos-15-intel"]' || '["ubuntu-24.04","windows-2025","macos-15"]') }}
     defaults:
       run:
         shell: bash
     env:
       CARGO_TERM_COLOR: never
       RUST_BACKTRACE: '1'
+      SOURCE_REVISION: ${{ inputs.source_revision || github.sha }}
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ env.SOURCE_REVISION }}
+      - name: Record the checked-out commit
+        run: |
+          [[ "$SOURCE_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(git rev-parse HEAD)" == "$SOURCE_REVISION" ]]
+          mkdir -p "$RUNNER_TEMP/inkbolt-verification"
+          git rev-parse HEAD > "$RUNNER_TEMP/inkbolt-verification/source-commit.txt"
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:

@@ -18,7 +18,7 @@ The plugin runs the `inkbolt` binary from PATH. If no `inkbolt` tools are availa
 failed (often "CONNECTION_CLOSED"), the binary is missing. Say so, and with the user's agreement install it:
 
 1. Download the archive for the system from https://github.com/skulitom/Inkbolt/releases/latest (Windows x64 `.zip`,
-   Linux x64 or macOS Apple silicon `.tar.gz`) and check it against the release's `SHA256SUMS`.
+   Linux x64, macOS Intel or Apple silicon `.tar.gz`) and check it against the release's `SHA256SUMS`.
 2. Extract it and put the folder that holds `inkbolt` (`inkbolt.exe` on Windows) on PATH. On macOS, run
    `xattr -d com.apple.quarantine inkbolt` once, because the binary isn't notarized.
 3. Check it with `inkbolt --help`, then restart Claude Code so the plugin's server starts.
@@ -28,7 +28,8 @@ second `inkbolt` server with `claude mcp add` while this plugin is enabled.
 
 ## Tools
 
-The core catalog has 22 tools; `tools/list` sends them in three pages. `inkbolt_run` reaches every other command as
+The plugin uses the same core catalog as the Windows extension, with direct document and session tools.
+In v0.86.0 it has 22 tools; `tools/list` sends them in three pages. `inkbolt_run` reaches every other command as
 `{command, arguments}` with the same validation, and also runs the commands behind the direct tools (for example
 `document.preview`, `font.import`, `session.create`) if a client shows only the first page.
 
@@ -56,8 +57,8 @@ The core catalog has 22 tools; `tools/list` sends them in three pages. `inkbolt_
    `{"type": "image", "asset_id": ..., "width": ..., "height": ...}`. A placed image can't take pixel edits: to
    retouch or paint on a photo, bring it in as pixels with `sample.import` through `inkbolt_run` (`id`,
    `source_path`, and `storage: {}` so the pixels go to the workspace's store; without it, all but small images fail
-   with `RESOURCE_LIMIT`). In v0.82.0 `sample.import` reads PNG and TIFF only, and native JPEG import needs a build
-   from `main`: convert a JPEG to PNG first, for example by placing it as an image and publishing a PNG.
+   with `RESOURCE_LIMIT`). The v0.86.0 release accepts PNG, TIFF and JPEG. For JPEG, specify
+   `orientation: "apply"` to honor the image orientation or `"ignore"` to preserve the stored pixels.
 3. **Edit.** Send `inkbolt_document_edit` the latest snapshot with `expected_revision` set to its `revision`. The
    quickest way to draw shapes is an `add_svg` operation with an SVG fragment; look up `name: "operation"` for the
    others (transforms, groups, canvas size, clips, masks, adjustments, retouching). Each edit returns the next

@@ -1,0 +1,484 @@
+"""Read calibrated fills, edit their components and verify the delivered ICC stream."""
+
+import base64
+import copy
+import unittest
+
+from cmyk_fixtures import cmyk_profile
+from native_vector_fixture import pdf
+from pdf_reader import Pdf
+from test_device_color_cli import gray_profile
+from test_ink_delivery_cli import painted
+import test_pdf_import as pages
+from test_profiles_cli import linear_profile
+
+
+def objects(raw, n, program, fields=b'', page=b''):
+    table = pages.page_objects(
+        program,
+        resources=(
+            b'<< /ColorSpace << /Cal [/ICCBased 5 0 R] /Alias [/ICCBased 5 0 R] >> '
+            b'/ExtGState << /Abs << /RI /AbsoluteColorimetric /UseBlackPtComp /OFF >> '
+            b'/Reader << /UseBlackPtComp /Default >> >> >>'
+        ),
+        fields=page,
+    )
+    table[5] = pages.stream(raw, b'/N %d ' % n + fields, compress=True)
+    return table
+
+
+def spot_objects(raw, values, program, group=b''):
+    count = len(values)
+    paper = [0] * count if count == 4 else [1] * count
+    numbers = lambda v: b' '.join(str(c).encode() for c in v)
+    table = objects(raw, count, program, page=group)
+    entry = b'[/Separation /Panel#20Blue [/ICCBased 5 0 R] 6 0 R]'
+    table[2] = table[2].replace(b'/Cal [/ICCBased 5 0 R]', b'/Ink ' + entry + b' /Same ' + entry)
+    table[6] = (
+        b'<< /FunctionType 2 /Domain [0 1] /C0 ['
+        + numbers(paper)
+        + b'] /C1 ['
+        + numbers(values)
+        + b'] /Range ['
+        + b'0 1 ' * count
+        + b'] /N 1 >>'
+    )
+    return table
+
+
+class ProfiledPdf(unittest.TestCase):
+    setUp = pages.EditablePdfPage.setUp
+    invoke = pages.EditablePdfPage.invoke
+    read = pages.EditablePdfPage.read
+    edit = pages.EditablePdfPage.edit
+
+    def export(self, doc, options):
+        return self.invoke(dict(command='document.export', format='pdf', document=doc, pdf_options=options))
+
+    def test_rgb_page_blending_and_scoped_defaults_survive_placement_and_tint_edits(self):
+        blend = linear_profile(gamma=1)
+        source_rgb = linear_profile(gamma=2)
+        group = b'/Group << /S /Transparency /CS /Blend /I true >>'
+        program = (b'1 0 0 rg 0 0 8 8 re f q /Fade gs /Stamp cs .25 scn 4 0 8 8 re f Q '
+                   b'/Mark Do /DeviceRGB cs 0 0 1 sc 16 0 4 4 re f')
+        resources = (b'<< /ColorSpace << /DefaultRGB [/ICCBased 5 0 R] /Blend [/ICCBased 6 0 R] '
+                     b'/Stamp [/Separation /Lake /DeviceRGB << /FunctionType 2 /Domain [0 1] /N 1 '
+                     b'/C0 [1 1 1] /C1 [.25 .5 .75] >>] >> /ExtGState << /Fade << /ca .5 >> >> '
+                     b'/XObject << /Mark 7 0 R >> >>')
+        table = pages.page_objects(program, fields=group, resources=resources)
+        table[5] = pages.stream(source_rgb, b'/N 3', compress=True)
+        table[6] = pages.stream(blend, b'/N 3', compress=True)
+        table[7] = pages.stream(b'0 1 0 rg 12 0 4 4 re f', b'/Type /XObject /Subtype /Form /BBox [0 0 48 40] '
+                                b'/Resources << /ColorSpace << /DefaultRGB [/ICCBased 6 0 R] >> >> '
+                                b'/Group << /S /Transparency /CS /DeviceRGB /I true >>')
+        for placed in (False, True):
+            with self.subTest(placed=placed):
+                opened = self.read(pdf(table), as_placement=placed)
+                doc = opened['document']
+                self.assertEqual(base64.b64decode(doc['output_profile']['data']), blend)
+                self.assertEqual(doc['vector_canvas']['process_space'], 'rgb')
+                self.assertEqual(opened['page']['pdf_options'], {'color':'native_inks'})
+                shapes = [i for i in doc['items'] if i['content']['type'] == 'vector']
+                fills = [i['content']['fill'] for i in shapes]
+                swatches = [doc['swatches'][f['swatch']] for f in fills]
+                colors = [s['definition'].get('color') or s['definition']['alternate'] for s in swatches]
+                self.assertEqual([base64.b64decode(c['encoding']['profile']['data']) for c in colors],
+                                 [source_rgb, source_rgb, blend, source_rgb])
+                self.assertEqual([c['components'] for c in colors], [[1,0,0], [.25,.5,.75], [0,1,0], [0,0,1]])
+                self.assertEqual(colors[0]['pdf_black_point'], 'reader_default')
+                self.assertEqual((swatches[1]['pdf_colorant'], fills[1]['tint'], fills[1]['opacity']),
+                                 ('Lake', .25, .5))
+                revised = self.edit(doc, [dict(op='fill', id=shapes[1]['id'], paint=dict(fills[1], tint=.75))])
+                delivery = self.export(revised, opened['page']['pdf_options'])
+                reader = Pdf(delivery)
+                self.assertEqual(reader.streams[reader.pages[0]['Group']['CS'][1]], blend)
+                reopened = self.read(base64.b64decode(delivery['data']))['document']
+                self.assertEqual(reopened['output_profile'], doc['output_profile'])
+                self.assertEqual(reopened['swatches'], doc['swatches'])
+                self.assertEqual([i['content']['fill']['tint'] for i in reopened['items']
+                                  if i['content']['type'] == 'vector'], [1,.75,1,1])
+
+        for replacement, cause in ((b'/CS [/ICCBased 5 0 R] /I false', 'nonisolated'),
+                                   (b'/CS /DeviceCMYK /I true', 'color space')):
+            broken = dict(table)
+            broken[7] = table[7].replace(b'/CS /DeviceRGB /I true', replacement)
+            error = self.read(pdf(broken), 1)
+            self.assertIn(cause, error['message'])
+        broken = dict(table)
+        broken[6] = pages.stream(gray_profile(), b'/N 1', compress=True)
+        self.assertIn('three channels', self.read(pdf(broken), 1)['message'])
+
+    def test_placed_rgb_profile_survives_transfer_to_a_different_sheet(self):
+        source_profile = linear_profile(gamma=1)
+        host_profile = linear_profile(gamma=2)
+        group = b'/Group << /S /Transparency /CS /Cal /I true >>'
+        source = objects(source_profile, 3, b'/Cal cs 1 0 0 sc 1 1 20 20 re f', page=group)
+        placed = self.read(pdf(source), as_placement=True)
+        frame = placed['placement']['item_id']
+        host = objects(host_profile, 3, b'/Cal cs 0 .5 0 sc 0 0 36 36 re f', page=group)
+        opened = self.read(pdf(host))
+        revised = self.edit(opened['document'], [
+            dict(op='transfer', transfer=dict(source=placed['document'], ids=[frame], prefix='figure')),
+            dict(op='transform', id='figure-' + frame, matrix=[1, 0, 0, 1, 3, 2]),
+        ])
+        self.assertEqual(revised['output_profile'], opened['document']['output_profile'])
+        moved = next(i for i in revised['items'] if i['id'] == 'figure-' + frame)
+        self.assertEqual(moved['pdf_blending_profile'], placed['document']['output_profile'])
+        result = self.export(revised, opened['page']['pdf_options'])
+        reader = Pdf(result)
+        self.assertEqual(reader.streams[reader.pages[0]['Group']['CS'][1]], host_profile)
+        group_profiles = [
+            reader.streams[obj['Group']['CS'][1]] for obj in reader.objects.values()
+            if isinstance(obj, dict) and obj.get('Subtype') == 'Form'
+            and isinstance(obj.get('Group', {}).get('CS'), list)
+        ]
+        self.assertIn(source_profile, group_profiles)
+        reopened = self.read(base64.b64decode(result['data']))['document']
+        self.assertEqual(reopened['output_profile'], revised['output_profile'])
+        self.assertIn(moved['pdf_blending_profile'], [i.get('pdf_blending_profile') for i in reopened['items']])
+
+    def test_rgb_default_applies_to_indexed_fills_and_refuses_unrepresentable_image_samples(self):
+        source = linear_profile(gamma=1)
+        table = pages.page_objects(
+            b'/Palette cs 1 sc 0 0 4 4 re f',
+            resources=(b'<< /ColorSpace << /DefaultRGB [/ICCBased 5 0 R] '
+                       b'/Palette [/Indexed /DeviceRGB 1 <0000004080ff>] >> /XObject << /Pic 6 0 R >> >>'),
+        )
+        table[5] = pages.stream(source, b'/N 3')
+        opened = self.read(pdf(table))
+        (ink,) = opened['document']['swatches'].values()
+        color = ink['definition']['color']
+        self.assertEqual(base64.b64decode(color['encoding']['profile']['data']), source)
+        self.assertEqual(color['components'], [64 / 255, 128 / 255, 1])
+        table[4] = pages.stream(b'/Pic Do')
+        table[6] = pages.stream(bytes([64, 128, 255]), b'/Type /XObject /Subtype /Image '
+                                b'/Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8')
+        self.assertIn('remapped profile', self.read(pdf(table), 1)['message'])
+
+    def test_spot_tints_and_profile_are_editable_on_grouped_and_ungrouped_pages(self):
+        group = b'/Group << /S /Transparency /CS /DeviceCMYK >>'
+        for raw, values in (
+            (gray_profile(), [0.5]),
+            (linear_profile(gamma=2), [0.25, 0.5, 0.75]),
+            (cmyk_profile(), [0.125, 0.25, 0.5, 0.75]),
+        ):
+            for page, mode in ((b'', 'native_inks_ungrouped'), (group, 'native_inks')):
+                with self.subTest(channels=len(values), mode=mode):
+                    table = spot_objects(
+                        raw, values, b'/Ink cs 1 2 4 4 re f /Same cs .375 scn 8 2 4 4 re f', page
+                    )
+                    opened = self.read(pdf(table))
+                    doc = opened['document']
+                    self.assertEqual(opened['page']['pdf_options'], {'color': mode})
+                    self.assertEqual(
+                        opened['color_policy'], 'retained_ICC_components_spot_alternates_and_rendering_intent'
+                    )
+                    (key,) = doc['swatches']
+                    spot = doc['swatches'][key]
+                    self.assertEqual(spot['pdf_colorant'], 'Panel Blue')
+                    alt = spot['definition']['alternate']
+                    self.assertEqual(alt['components'], values)
+                    self.assertEqual(base64.b64decode(alt['encoding']['profile']['data']), raw)
+                    first, second = doc['items']
+                    self.assertEqual(first['content']['fill']['tint'], 1)
+                    fill = second['content']['fill']
+                    self.assertEqual((fill['swatch'], fill['tint']), (key, 0.375))
+                    revised = self.edit(doc, [dict(op='fill', id=second['id'], paint=dict(fill, tint=0.75))])
+                    delivery = self.export(revised, opened['page']['pdf_options'])
+                    reader = Pdf(delivery)
+                    a, b = painted(reader)
+                    self.assertEqual(a['space'], b['space'])
+                    self.assertEqual(a['space'][0], 'Separation')
+                    self.assertEqual(reader.streams[a['space'][2][1]], raw)
+                    self.assertEqual(reader.get(a['space'][3])['C1'], values)
+                    self.assertEqual([a['values'], b['values']], [[1], [0.75]])
+                    saved = self.read(base64.b64decode(delivery['data']))['document']
+                    self.assertEqual(saved['swatches'], doc['swatches'])
+
+    def test_placing_a_page_twice_can_reuse_its_exact_spot_plate(self):
+        table = spot_objects(linear_profile(), [0.25, 0.5, 0.75], b'/Ink cs .375 scn 2 2 3 3 re f')
+        opened = self.read(pdf(table), as_placement=True)
+        frame = opened['placement']['item_id']
+        source = opened['document']
+        (ink,) = source['swatches']
+        path = next(i['id'] for i in source['items'] if i['content']['type'] == 'vector')
+        source['swatches']['half'] = dict(name='Half', definition=dict(type='tint', base=ink, tint=0.5))
+        body = next(i for i in source['items'] if i['id'] == path)
+        body['content']['fill']['swatch'] = 'half'
+        sheet = self.invoke(dict(command='document.create', id='sheet', kind='vector', width=96, height=40))
+
+        def transfer(prefix, **options):
+            return dict(op='transfer', transfer=dict(source=source, ids=[frame], prefix=prefix, **options))
+
+        first = self.edit(sheet, [transfer('first')])
+        first_ink = 'first-' + ink
+        first['swatches'][first_ink]['name'] = 'Press label'
+        failure = self.invoke(dict(command='document.edit', document=first, expected_revision=first['revision'], operations=[transfer('second')]), 1)
+        self.assertEqual(failure['code'], 'INVALID_SWATCH')
+        moved = self.invoke(dict(command='document.edit', document=first, expected_revision=first['revision'], operations=[
+            transfer('second', reuse_spot_plates=True),
+            dict(op='transform', id='second-' + frame, matrix=[1, 0, 0, 1, 48, 0]),
+        ]))
+        doc = moved['document']
+        self.assertEqual(moved['changes'][0]['details']['swatch_ids'], {ink: first_ink, 'half': 'second-half'})
+        self.assertEqual(doc['swatches'][first_ink], first['swatches'][first_ink])
+        self.assertEqual(set(doc['swatches']), {first_ink, 'first-half', 'second-half'})
+        self.assertEqual(doc['swatches']['second-half']['definition']['base'], first_ink)
+        fill = dict(body['content']['fill'], swatch='second-half', tint=0.75)
+        edited = self.edit(doc, [dict(op='fill', id='second-' + path, paint=fill)])
+        delivery = self.export(edited, opened['page']['pdf_options'])
+        records = painted(Pdf(delivery))
+        self.assertEqual([r['values'] for r in records], [[0.1875], [0.375]])
+        self.assertEqual(records[0]['space'], records[1]['space'])
+        self.assertEqual(len(delivery['swatches']['pages'][0]['spots']), 1)
+        source['swatches'][ink]['definition']['alternate']['components'][0] = 0.125
+        failure = self.invoke(dict(command='document.edit', document=first, expected_revision=first['revision'], operations=[
+            transfer('second', reuse_spot_plates=True)
+        ]), 1)
+        self.assertEqual(failure['code'], 'INVALID_SWATCH')
+        self.assertIn('alternate', failure['message'])
+
+    def test_one_spot_keeps_paint_specific_intents_and_black_point_settings(self):
+        program = (
+            b'/Ink cs /Perceptual ri .5 scn 0 2 2 2 re f '
+            b'q /Abs gs /Same cs .75 scn 4 2 2 2 re f Q 8 2 2 2 re f'
+        )
+        data = pdf(spot_objects(linear_profile(), [0.2, 0.5, 0.75], program)).replace(
+            b'%PDF-1.7', b'%PDF-2.0'
+        )
+        opened = self.read(data)
+        doc = opened['document']
+        (key,) = doc['swatches']
+        alt = doc['swatches'][key]['definition']['alternate']
+        self.assertEqual((alt['intent'], alt['pdf_black_point']), ('perceptual', 'inherited'))
+        fills = [i['content']['fill'] for i in doc['items']]
+        self.assertEqual(
+            [f.get('profile_policy') for f in fills],
+            [None, {'intent': 'absolute_colorimetric', 'pdf_black_point': 'off'}, None],
+        )
+        delivery = self.export(doc, opened['page']['pdf_options'])
+        spots = delivery['swatches']['pages'][0]['spots']
+        self.assertEqual([s['alternate'] for s in spots], [alt])
+        records = painted(Pdf(delivery))
+        self.assertEqual(
+            [r['state']['RI'] for r in records], ['Perceptual', 'AbsoluteColorimetric', 'Perceptual']
+        )
+        self.assertEqual([r['state'].get('UseBlackPtComp') for r in records], [None, 'OFF', None])
+        self.assertTrue(all(r['space'] == records[0]['space'] for r in records))
+        reopened = self.read(base64.b64decode(delivery['data']))['document']
+        self.assertEqual(reopened['swatches'], doc['swatches'])
+        self.assertEqual(
+            [i['content']['fill'] for i in reopened['items'] if i['content']['type'] == 'vector'], fills
+        )
+
+    def test_spot_alternate_conflicts_and_invalid_tint_ranges_are_located(self):
+        program = b'/Ink cs .5 scn 0 2 2 2 re f /Same cs .5 scn 4 2 2 2 re f'
+        table = spot_objects(linear_profile(), [0.25, 0.5, 0.75], program)
+        for a, b in (
+            (b'/C0 [1 1 1]', b'/C0 [0 0 0]'),
+            (b'/C1 [0.25 0.5 0.75]', b'/C1 [1]'),
+            (b'/Range [0 1 0 1 0 1 ]', b'/Range [0 1]'),
+            (b'/N 1', b'/N 2'),
+        ):
+            changed = dict(table)
+            self.assertIn(a, changed[6])
+            changed[6] = changed[6].replace(a, b)
+            error = self.read(pdf(changed), 1)
+            self.assertEqual(error['details']['object'], 4)
+        changed = dict(table)
+        changed[2] = changed[2].replace(
+            b'/Same [/Separation /Panel#20Blue [/ICCBased 5 0 R] 6 0 R]',
+            b'/Same [/Separation /Panel#20Blue [/ICCBased 5 0 R] 7 0 R]',
+        )
+        changed[7] = changed[6].replace(b'/C1 [0.25', b'/C1 [0.125')
+        error = self.read(pdf(changed), 1)
+        self.assertIn('Conflicting alternate', error['message'])
+        self.assertEqual(error['details']['object'], 4)
+
+    def test_profiled_spot_overprint_and_frame_compositing(self):
+        source = spot_objects(
+            linear_profile(),
+            [0.25, 0.5, 0.75],
+            b'0 1 0 0 k 0 0 18 8 re f /Ink cs /OP gs .375 scn 4 2 4 4 re f',
+        )
+        source[2] = source[2].replace(b'/ExtGState <<', b'/ExtGState << /OP << /op true /OPM 1 >> ')
+        for group in (b'', b'/Group << /S /Transparency /CS /DeviceCMYK >>'):
+            table = dict(source)
+            table[3] = table[3].replace(b'/Contents', group + b' /Contents')
+            opened = self.read(pdf(table))
+            paints = [i['content']['fill'] for i in opened['document']['items']]
+            self.assertEqual(paints[-1]['overprint'], 'preserve_nonzero')
+            delivery = self.export(opened['document'], opened['page']['pdf_options'])
+            record = painted(Pdf(delivery))[-1]
+            self.assertTrue(record['state']['op'])
+            self.assertEqual(record['state']['OPM'], 1)
+            saved = self.read(base64.b64decode(delivery['data']))['document']
+            self.assertEqual(
+                [i['content']['fill'] for i in saved['items'] if i['content']['type'] == 'vector'], paints
+            )
+        # An opaque clipped frame needs no intermediate transparency buffer.
+        table = spot_objects(gray_profile(), [0.5], b'/Ink cs .5 scn 4 2 4 4 re f')
+        opened = self.read(pdf(table), as_placement=True)
+        frame = opened['placement']['item_id']
+        opts = opened['page']['pdf_options']
+
+        def form_groups(doc):
+            return [
+                o['Group']
+                for o in Pdf(self.export(doc, opts)).objects.values()
+                if isinstance(o, dict) and o.get('Subtype') == 'Form' and 'Group' in o
+            ]
+
+        self.assertEqual(form_groups(opened['document']), [])
+        faded = self.edit(opened['document'], [dict(op='properties', id=frame, opacity=0.5)])
+        self.assertTrue(any(g.get('I') for g in form_groups(faded)))
+
+    def test_per_paint_policy_rejects_an_unmanaged_replacement(self):
+        table = spot_objects(
+            gray_profile(), [0.5], b'/Ink cs .375 scn 0 2 2 2 re f /Perceptual ri 4 2 2 2 re f'
+        )
+        doc = self.read(pdf(table))['document']
+        (key,) = doc['swatches']
+        replacement = copy.deepcopy(doc['swatches'][key])
+        replacement['definition']['alternate'] = dict(space='srgb', components=[0.5, 0.5, 0.5])
+        refusal = self.invoke(
+            dict(
+                command='document.edit',
+                document=doc,
+                expected_revision=doc['revision'],
+                operations=[dict(op='swatch', id=key, swatch=replacement)],
+            ),
+            1,
+        )
+        self.assertEqual(refusal['code'], 'INVALID_SWATCH')
+
+    def test_three_spaces_preserve_profile_operands_group_and_edited_components(self):
+        for space, device, raw, values in (
+            ('gray', 'DeviceGray', gray_profile(), [0.5]),
+            ('rgb', 'DeviceRGB', linear_profile(gamma=2), [0.25, 0.5, 0.75]),
+            ('cmyk', 'DeviceCMYK', cmyk_profile(), [0.125, 0.25, 0.5, 0.75]),
+        ):
+            n = len(values)
+            numbers = b' '.join(str(v).encode() for v in values)
+            bounds = b'/Range [' + b'0 1 ' * n + b'] /Alternate /' + device.encode()
+            ungrouped = objects(raw, n, b'/Cal cs ' + numbers + b' scn 4 4 20 20 re f', bounds)
+            original = self.read(pdf(ungrouped))
+            for grouped in (False, True):
+                with self.subTest(space=space, grouped=grouped):
+                    if grouped:
+                        # Read a page emitted by the public native-ink writer.
+                        data = base64.b64decode(
+                            self.export(original['document'], dict(color='native_inks'))['data']
+                        )
+                        opened = self.read(data)
+                    else:
+                        opened = original
+                    doc = opened['document']
+                    mode = 'native_inks' if grouped else 'native_inks_ungrouped'
+                    self.assertEqual(opened['page']['pdf_options'], dict(color=mode))
+                    self.assertEqual(
+                        opened['color_policy'], 'retained_ICC_process_components_and_rendering_intent'
+                    )
+                    (swatch,) = doc['swatches']
+                    entry = doc['swatches'][swatch]
+                    c = entry['definition']['color']
+                    self.assertEqual(c['encoding']['space'], space)
+                    self.assertEqual(base64.b64decode(c['encoding']['profile']['data']), raw)
+                    self.assertEqual(c['components'], values)
+                    self.assertEqual(c['pdf_black_point'], 'inherited')
+                    replacement = copy.deepcopy(entry)
+                    changed = [1 - v for v in values]
+                    replacement['definition']['color']['components'] = changed
+                    revised = self.edit(doc, [dict(op='swatch', id=swatch, swatch=replacement)])
+                    reader = Pdf(self.export(revised, opened['page']['pdf_options']))
+                    self.assertEqual('Group' in reader.pages[0], grouped)
+                    (record,) = painted(reader)
+                    self.assertEqual(record['space'][0], 'ICCBased')
+                    self.assertEqual(reader.streams[record['space'][1]], raw)
+                    self.assertEqual(record['state']['RI'], 'RelativeColorimetric')
+                    self.assertNotIn('UseBlackPtComp', record['state'])
+                    self.assertEqual(record['values'], changed)
+                    self.assertEqual(doc['swatches'][swatch]['definition']['color']['components'], values)
+
+    def test_aliases_intent_default_components_and_graphics_state(self):
+        raw = linear_profile(gamma=2)
+        program = (
+            b'/Cal cs 0 0 2 2 re f q /Abs gs /Alias cs .25 .5 .75 sc 3 0 2 2 re f '
+            b'Q /Alias cs 6 0 2 2 re f /Reader gs /Perceptual ri .25 .5 .75 scn 9 0 2 2 re f'
+        )
+        data = pdf(objects(raw, 3, program)).replace(b'%PDF-1.7', b'%PDF-2.0')
+        opened = self.read(data)
+        doc = opened['document']
+        self.assertEqual(len(doc['swatches']), 3)
+        keys = [item['content']['fill']['swatch'] for item in doc['items']]
+        self.assertEqual(keys[0], keys[2])
+        colors = [doc['swatches'][key]['definition']['color'] for key in keys]
+        self.assertEqual(colors[0]['components'], [0, 0, 0])
+        self.assertEqual(
+            [c['intent'] for c in colors],
+            ['relative_colorimetric', 'absolute_colorimetric', 'relative_colorimetric', 'perceptual'],
+        )
+        self.assertEqual(
+            [c.get('pdf_black_point', 'off') for c in colors],
+            ['inherited', 'off', 'inherited', 'reader_default'],
+        )
+        reader = Pdf(self.export(doc, opened['page']['pdf_options']))
+        self.assertEqual(sum(v == raw for v in reader.streams.values()), 1)
+        self.assertEqual(
+            [r['state'].get('UseBlackPtComp') for r in painted(reader)], [None, 'OFF', None, 'Default']
+        )
+
+    def test_clipped_placement_and_mixed_rgb_reopen_with_the_original_profile(self):
+        raw = linear_profile(gamma=2)
+        program = b'1 0 0 rg 0 0 6 6 re f /Cal cs .25 .5 .75 scn 3 2 20 20 re f'
+        placed = self.read(pdf(objects(raw, 3, program)), as_placement=True)
+        doc = placed['document']
+        frame = placed['placement']['item_id']
+        edited = self.edit(doc, [dict(op='transform', id=frame, matrix=[1, 0, 0, 1, 3, 2])])
+        delivered = self.export(edited, placed['page']['pdf_options'])
+        reader = Pdf(delivered)
+        self.assertNotIn('Group', reader.pages[0])
+        self.assertFalse(any('Group' in obj for obj in reader.objects.values() if isinstance(obj, dict)))
+        reopened = self.read(base64.b64decode(delivered['data']))
+        self.assertEqual(reopened['document']['swatches'], doc['swatches'])
+        self.assertEqual(reopened['page']['pdf_options'], placed['page']['pdf_options'])
+        self.assertEqual(
+            pages.EditablePdfPage.rgba(self, reopened['document']), pages.EditablePdfPage.rgba(self, edited)
+        )
+
+    def test_distinct_colors_share_the_profile_decode_and_obey_snapshot_budget(self):
+        raw = linear_profile(large=True)
+        fill = b' scn 0 0 2 2 re f '
+        repeated = self.read(pdf(objects(raw, 3, b'/Cal cs ' + (b'.1 .2 .3' + fill) * 12)))
+        self.assertEqual(len(repeated['document']['swatches']), 1)
+        colors = b''.join(b'0 .2 .%02d' % i + fill for i in range(12))
+        refusal = self.read(pdf(objects(raw, 3, b'/Cal cs ' + colors)), 1)
+        self.assertEqual(refusal['code'], 'RESOURCE_LIMIT')
+        self.assertIn('snapshot budget', refusal['message'])
+
+    def test_rejects_malformed_and_unsupported_profile_semantics_at_the_source(self):
+        rgb = linear_profile()
+        regular = b'/Cal cs .25 .5 .75 scn 0 0 3 3 re f'
+        for table in (
+            objects(rgb, 4, regular),
+            objects(rgb, 2, regular),
+            objects(rgb, 3, regular, b'/Range [0 1]'),
+            objects(rgb, 3, regular, b'/Range [0 .5 0 1 0 1]'),
+            objects(rgb, 3, regular, b'/Alternate /DeviceGray'),
+            objects(rgb[:-1], 3, regular),
+            objects(rgb, 3, b'/Cal cs 0 0 scn 0 0 2 2 re f'),
+            objects(rgb, 3, b'/Abs gs ' + regular),
+            objects(rgb, 3, b'/UnknownIntent ri ' + regular),
+        ):
+            error = self.read(pdf(table), 1)
+            self.assertEqual(error['details']['object'], 4)
+            self.assertIsInstance(error['details']['decoded_byte_offset'], int)
+        for fields in (b'/op true', b'/UseBlackPtComp /ON', b'/ca .5'):
+            table = objects(rgb, 3, b'/Abs gs ' + regular)
+            table[2] = table[2].replace(b'/RI /AbsoluteColorimetric /UseBlackPtComp /OFF', fields)
+            result = self.read(pdf(table).replace(b'%PDF-1.7', b'%PDF-2.0'), 1)
+            self.assertEqual(result['code'], 'UNSUPPORTED')
+            self.assertEqual(result['details']['object'], 4)
+        for group in (b'', b'/CS /DeviceRGB'):
+            page = b'/Group << /S /Transparency ' + group + b' >>'
+            self.assertEqual(self.read(pdf(objects(rgb, 3, regular, page=page)), 1)['code'], 'UNSUPPORTED')

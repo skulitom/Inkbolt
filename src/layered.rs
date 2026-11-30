@@ -1,11 +1,14 @@
 //! Original local layered RGB interchange; no embedded engine snapshot.
 mod binary;
 mod descriptor;
+mod input;
 mod mask;
 mod metadata;
+mod native;
 mod object_write;
 mod objects;
 mod read;
+mod rows;
 mod text_data;
 mod text_font_records;
 mod text_fonts;
@@ -34,6 +37,40 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 pub use text_fonts::{TextFontBinding, TextFonts, TextImportReconstruction, TextImportRendering};
+
+pub(crate) const BLENDS: [(BlendMode, &[u8; 4]); 15] = [
+    (BlendMode::Normal, b"norm"),
+    (BlendMode::Multiply, b"mul "),
+    (BlendMode::Screen, b"scrn"),
+    (BlendMode::Darken, b"dark"),
+    (BlendMode::Lighten, b"lite"),
+    (BlendMode::Overlay, b"over"),
+    (BlendMode::HardLight, b"hLit"),
+    (BlendMode::SoftLight, b"sLit"),
+    (BlendMode::Exclusion, b"smud"),
+    (BlendMode::PinLight, b"pLit"),
+    (BlendMode::Subtract, b"fsub"),
+    (BlendMode::Hue, b"hue "),
+    (BlendMode::Saturation, b"sat "),
+    (BlendMode::Color, b"colr"),
+    (BlendMode::Luminosity, b"lum "),
+];
+
+fn read_blend(key: &[u8]) -> Result<BlendMode, Error> {
+    BLENDS
+        .iter()
+        .find(|(_, bytes)| key == *bytes)
+        .map(|&(mode, _)| mode)
+        .ok_or_else(|| unsupported("Unknown or unsupported layered blend mode"))
+}
+
+fn write_blend(mode: BlendMode) -> Result<&'static [u8; 4], Error> {
+    BLENDS
+        .iter()
+        .find(|&&(value, _)| value == mode)
+        .map(|&(_, key)| key)
+        .ok_or_else(|| unsupported("This blend mode has no verified layered delivery mapping"))
+}
 
 /// Explicit conversion of native embedded placements to retained engine objects.
 /// Reconstruction and source sharing can differ from the originating consumer.
@@ -77,8 +114,21 @@ pub struct ExportOptions {
 #[derive(Default)]
 struct DecodeBudget {
     pixels: usize,
+    retained_pixels: usize,
     items: usize,
     snapshot_bytes: usize,
+    native: Option<native::Import>,
+}
+
+/// Explicit native storage and canvas admission. Legacy import functions retain inline limits.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportOptions {
+    pub embedded_objects: Option<EmbeddedObjects>,
+    pub text_fonts: Option<TextFonts>,
+    pub storage: Option<crate::sample_import::NativeStore>,
+    #[serde(default)]
+    pub resource_profile: ResourceProfile,
 }
 
 #[derive(Default)]
@@ -95,6 +145,7 @@ struct Encoding<'a> {
     depth: usize,
     scope: String,
     font_root: Option<&'a Path>,
+    asset_root: Option<&'a Path>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -197,30 +248,79 @@ pub fn import_with_text_fonts(
     text_fonts: Option<&TextFonts>,
     control: &Control,
 ) -> Result<Value, Error> {
+    import_with_options(
+        source,
+        expected_sha256,
+        id,
+        color_policy,
+        &ImportOptions {
+            embedded_objects,
+            text_fonts: text_fonts.cloned(),
+            ..Default::default()
+        },
+        control,
+    )
+}
+pub fn import_with_options(
+    source: &Path,
+    expected_sha256: Option<&str>,
+    id: String,
+    color_policy: assets::ColorPolicy,
+    options: &ImportOptions,
+    control: &Control,
+) -> Result<Value, Error> {
     control.check()?;
+    let text_fonts = options.text_fonts.as_ref();
+    let mut budget = DecodeBudget {
+        native: native::Import::new(options, control)?,
+        ..Default::default()
+    };
     if let Some(fonts) = text_fonts {
         fonts.validate()?;
     }
     assets::absolute(source)?;
-    let bytes = assets::read_bounded(source, MAX_FILE_BYTES as u64)?;
-    let hash = assets::sha256(&bytes);
+    let captured = if options.storage.is_some() {
+        Some(crate::sample_import::source::Source::open(
+            source, true, control,
+        )?)
+    } else {
+        None
+    };
+    let bytes = if captured.is_none() {
+        Some(assets::read_bounded(source, MAX_FILE_BYTES as u64)?)
+    } else {
+        None
+    };
+    let (hash, source_bytes) = if let Some(source) = &captured {
+        (source.sha256.clone(), source.bytes)
+    } else {
+        let bytes = bytes.as_ref().unwrap();
+        (assets::sha256(bytes), bytes.len())
+    };
     if expected_sha256.is_some_and(|v| v != hash) {
         return Err(Error::new(
             "SOURCE_MISMATCH",
             "Layered source bytes do not match the declared SHA-256",
         ));
     }
-    let mut result = read::document(
-        &bytes,
+    let parts = if let Some(source) = captured {
+        input::Parts::captured(source, control)?
+    } else {
+        input::Parts::memory(bytes.as_ref().unwrap())?
+    };
+    let mut result = read::document_parts(
+        parts,
         id,
         color_policy,
         read::Options {
-            embedded_objects,
+            embedded_objects: options.embedded_objects,
             text_fonts,
+            native: options.storage.is_some(),
+            resource_profile: options.resource_profile,
         },
         control,
         0,
-        &mut DecodeBudget::default(),
+        &mut budget,
     )
     .map_err(|mut error| {
         if let Some(fonts) = text_fonts
@@ -235,8 +335,11 @@ pub fn import_with_text_fonts(
         error
     })?;
     result["source_sha256"] = json!(hash);
-    result["source_bytes"] = json!(bytes.len());
+    result["source_bytes"] = json!(source_bytes);
     result["source_changed"] = json!(false);
+    if let Some(native) = budget.native {
+        result["storage"] = native.publish(options.storage.as_ref().unwrap(), control)?;
+    }
     Ok(result)
 }
 pub fn decode(
@@ -268,6 +371,8 @@ pub fn decode_with_objects(
         read::Options {
             embedded_objects,
             text_fonts: None,
+            native: false,
+            resource_profile: ResourceProfile::Standard,
         },
         control,
         0,
@@ -314,6 +419,26 @@ pub fn export_with_fonts(
     font_root: Option<&Path>,
     control: &Control,
 ) -> Result<Value, Error> {
+    export_with_roots(
+        document,
+        compression,
+        version,
+        options,
+        None,
+        font_root,
+        control,
+    )
+}
+
+pub fn export_with_roots(
+    document: &Document,
+    compression: Compression,
+    version: Version,
+    options: &ExportOptions,
+    asset_root: Option<&Path>,
+    font_root: Option<&Path>,
+    control: &Control,
+) -> Result<Value, Error> {
     write::document(
         document,
         compression,
@@ -325,6 +450,7 @@ pub fn export_with_fonts(
             depth: 0,
             scope: "root".into(),
             font_root,
+            asset_root,
         },
     )
 }

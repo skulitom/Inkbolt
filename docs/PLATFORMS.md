@@ -6,26 +6,235 @@ runs on Ubuntu 22.04 under WSL2, x86-64, with Rust 1.98.1 and Python 3.11.
 Windows retains its durable background-job implementation. Linux job commands
 return `UNSUPPORTED_PLATFORM` before writing a queue or output;
 `capabilities.jobs.supported_here` and `job_process.supported_here` are false.
-The shared Unix core/receipt tier also passed hosted macOS 15 ARM64 acceptance.
-The latest retained successful [hosted Windows/Linux/macOS matrix](https://github.com/skulitom/Inkbolt/actions/runs/39119850643)
-is `2793896`, through native repair, masks, selections, shared patch
-preparation and the corrected idle-exit contention/retry fixture. All stages ran fresh, all three
-minimum-compiler checks passed and source inputs remained unchanged:
+
+A Windows mixed-composition session was backed up at revision 1, recovered on
+native Linux under WSL2, and returned to Windows. Explicit resource rebinding
+created revisions 2 and 3. Each recovery retained the backup's logical history
+hash, and both hosts rendered the same 32 × 24 image after reimporting the
+original PNG. Windows also recovered a child history created on Linux and
+retained its parent link. [Cross-platform recovery](SESSION_BACKUPS.md#resources-and-portability)
+
+The release workflow on `main` builds separate native macOS archives for
+Apple silicon and Intel. Each runner verifies its Rust host target and tests
+the extracted executable. Maintainers can select `macos_intel_only` in the
+Verify workflow to run the full source suite on Intel without repeating the
+three regular CI jobs. Set `source_revision` to the full release commit SHA
+when `main` has advanced. The verification artifact includes the checked-out
+commit. The Intel source job allows two hours for the full suite.
+
+## v0.86.0 platform checks
+
+Windows, Linux and both Mac architectures passed all 299 source stages at
+`1c9f92f`. Each extracted archive passed eight installation checks and all
+294 Python test modules. Windows and Ubuntu under WSL2 also passed fresh
+local suites at the same revision. The counts below distinguish executed
+tests from platform-specific skips. [Release workflow](https://github.com/skulitom/Inkbolt/actions/runs/46223904041)
+
+| Platform | Source Rust tests | Source Python executed / skipped | Installed Python executed / skipped |
+| --- | ---: | ---: | ---: |
+| Windows x64 | [332](https://github.com/skulitom/Inkbolt/actions/runs/46210858035/job/141184015699) | 3,081 / 66 | [3,081 / 66](https://github.com/skulitom/Inkbolt/actions/runs/46223904041/job/141224522979) |
+| Linux x64 | [298](https://github.com/skulitom/Inkbolt/actions/runs/46210858035/job/141184015746) | 3,052 / 95 | [3,052 / 95](https://github.com/skulitom/Inkbolt/actions/runs/46223904041/job/141224522638) |
+| macOS, Apple silicon | [298](https://github.com/skulitom/Inkbolt/actions/runs/46210858035/job/141184015423) | 3,037 / 110 | [3,037 / 110](https://github.com/skulitom/Inkbolt/actions/runs/46223904041/job/141224522934) |
+| macOS, Intel | [298](https://github.com/skulitom/Inkbolt/actions/runs/46217953183/job/141206192656) | 3,037 / 110 | [3,037 / 110](https://github.com/skulitom/Inkbolt/actions/runs/46223904041/job/141224522983) |
+
+The first Intel source job reached its 90-minute runner limit after 276
+passing stages. The linked Intel rerun checked out the same full commit SHA
+with a two-hour runner limit. Both runs used the same individual test
+deadlines. [First Intel source job](https://github.com/skulitom/Inkbolt/actions/runs/46210866174/job/141184042045)
+
+The Windows and Linux downloads each placed a selected PDF page and a bounded
+EPS drawing. At three render scales, all 215,040 native pixels on each host
+matched the expected colors and coverage. Locked installations from the
+tagged Git revision produced the same images. A session containing both
+frames travelled from Windows to Linux and back. Linux moved the EPS frame
+without either input file. Windows undid that edit and recovered the original
+render. [Page placement](PAGE_PLACEMENT.md)
+
+The documented SVG edit also passed on both hosts with the release downloads
+and the Git installations. All 1,536 pixels in each delivered SVG and PNG
+matched the expected edit. The published Windows extension created a vector
+document through MCP. All eleven downloads matched their published hashes,
+and the four archives, four dependency inventories and extension passed
+tag-bound provenance checks. [Release downloads](https://github.com/skulitom/Inkbolt/releases/tag/v0.86.0)
+
+## v0.85.1 platform checks
+
+All four platforms passed 297 source verification stages at the tagged commit
+`a546eef`, including the regression for simultaneous publication requests.
+Each extracted archive passed eight installation checks and all 292 Python
+test modules. Windows and Linux under WSL2 also passed the full source suite
+locally. The counts below separate executed tests from platform skips.
+[Release workflow](https://github.com/skulitom/Inkbolt/actions/runs/45138196715)
+
+| Platform | Source Rust tests | Source Python executed / skipped | Installed Python executed / skipped |
+| --- | ---: | ---: | ---: |
+| Windows x64 | [331](https://github.com/skulitom/Inkbolt/actions/runs/45119138551/job/137508648778) | 3,028 / 66 | [3,028 / 66](https://github.com/skulitom/Inkbolt/actions/runs/45138196715/job/137569439688) |
+| Linux x64 | [297](https://github.com/skulitom/Inkbolt/actions/runs/45119138551/job/137508648851) | 2,999 / 95 | [2,999 / 95](https://github.com/skulitom/Inkbolt/actions/runs/45138196715/job/137569439832) |
+| macOS, Apple silicon | [297](https://github.com/skulitom/Inkbolt/actions/runs/45119138551/job/137508648422) | 2,984 / 110 | [2,984 / 110](https://github.com/skulitom/Inkbolt/actions/runs/45138196715/job/137569439463) |
+| macOS, Intel | [297](https://github.com/skulitom/Inkbolt/actions/runs/45119146217/job/137538677613) | 2,984 / 110 | [2,984 / 110](https://github.com/skulitom/Inkbolt/actions/runs/45138196715/job/137569439892) |
+
+The first Intel source run passed the receipt regression but exceeded the
+20-second deadline for refusing a dense Boolean operation. The table links
+the full rerun on identical source with the original deadline.
+[First Intel run](https://github.com/skulitom/Inkbolt/actions/runs/45119146217/attempts/1)
+
+On each of Windows and Linux, 320 concurrent CLI callers exercised session
+exports, backups, restores and migrations in groups of four. Exactly one
+caller per request received the original success. Each retry identified
+the saved result. Both v0.85.0 and v0.85.1 read the other version's completed
+receipts after the source session was removed. The ledger, PNG and backup
+retained their original bytes. [Publication receipts](PUBLICATION_RECEIPTS.md)
+
+The released Windows and Linux binaries produced the same postcard as their
+locked Cargo installations. Both also ran the README’s SVG editing example.
+An independent SVG renderer matched all 1,536 expected pixels in each export,
+including the red shape that stayed in place. [SVG example](SVG_IMPORT.md#move-one-object-and-export-the-result)
+
+A mixed-artwork session travelled from Windows to
+Linux and back. Explicit resource rebinding preserved the rendered pixels and
+Windows recovered the child history created on Linux. All eleven downloads
+matched their published digests. The four archives, four dependency inventories
+and Windows extension passed tag-bound provenance checks.
+[Release downloads and checksums](https://github.com/skulitom/Inkbolt/releases/tag/v0.85.1)
+
+## v0.85.0 platform checks
+
+Each extracted release archive passed eight installation checks and all 292
+Python modules. Windows and Ubuntu under WSL2 also passed all 297 verification
+stages locally with the private repository guard. [Release workflow](https://github.com/skulitom/Inkbolt/actions/runs/45112670917)
+
+The four archives, their four CycloneDX inventories and the Windows extension
+passed provenance verification bound to the release tag, commit and workflow.
+All eleven downloads matched their GitHub digests. [Downloads and checksums](https://github.com/skulitom/Inkbolt/releases/tag/v0.85.0)
+
+At the tagged commit, hosted Windows, Linux and Apple silicon also passed the
+source suite. A separate Intel Mac source run exposed a receipt race. Four
+concurrent callers successfully issued the same history request, but all four
+received `replayed: true`. The stored output survived. A regression test in
+the shared publication path forces a retry to finish while the original caller
+is waiting for the receipt lock. [Three-platform CI](https://github.com/skulitom/Inkbolt/actions/runs/45110403146) · [Intel source run](https://github.com/skulitom/Inkbolt/actions/runs/45111403579)
+
+The released Windows and Linux binaries each rendered the 240 × 144 postcard,
+replayed an edit saved with v0.84 on the other platform, and completed undo
+and redo. Both also reopened PDF image samples at the original physical scale.
+The Windows extension opened an MCP session and created a vector document.
+
+## v0.84.0 platform checks
+
+All four native downloads passed eight installation checks and the full suite
+of 273 Python modules against their extracted executables. Each source run
+below also passed all 278 verification stages and the minimum-compiler check.
+The Intel source run used the linked precursor with the same Rust engine
+sources. Every installed-suite result used the tagged release commit
+`63a78d2`. Counts after the slash are explicit platform or environment skips.
+[Release workflow](https://github.com/skulitom/Inkbolt/actions/runs/44856581222)
+
+| Native runner | Source commit and log | Rust tests | Source Python run / skipped | Installed Python run / skipped |
+| --- | --- | ---: | ---: | ---: |
+| Windows x64 | [63a78d2](https://github.com/skulitom/Inkbolt/actions/runs/44848081671/job/136672628375) | 321 | 2,864 / 20 | [2,864 / 20](https://github.com/skulitom/Inkbolt/actions/runs/44856581222/job/136700104299) |
+| Linux x64 | [63a78d2](https://github.com/skulitom/Inkbolt/actions/runs/44848081671/job/136672627953) | 287 | 2,833 / 51 | [2,833 / 51](https://github.com/skulitom/Inkbolt/actions/runs/44856581222/job/136700103954) |
+| macOS, Apple silicon | [63a78d2](https://github.com/skulitom/Inkbolt/actions/runs/44848081671/job/136672628412) | 287 | 2,822 / 62 | [2,822 / 62](https://github.com/skulitom/Inkbolt/actions/runs/44856581222/job/136700104225) |
+| macOS, Intel | [7b844c9](https://github.com/skulitom/Inkbolt/actions/runs/44847372116/job/136670304149) | 287 | 2,822 / 62 | [2,822 / 62](https://github.com/skulitom/Inkbolt/actions/runs/44856581222/job/136700104235) |
+
+The four archives include the postcard example and an executable-bound
+CycloneDX inventory. All eleven public downloads matched their GitHub digests.
+The four archives, four standalone inventories and Windows extension also
+passed attestation checks bound to the tag, commit and release workflow.
+[Downloads and checksums](https://github.com/skulitom/Inkbolt/releases/tag/v0.84.0)
+
+The public Windows and Linux binaries each produced the same 240 × 144 postcard
+from an empty workspace, replayed a v0.83 edit, and completed undo and redo.
+Both also reopened eight previously saved Boolean request or proposal databases.
+The Windows extension opened an MCP session and created an editable vector
+document. Locked Cargo installations from the exact commit passed eight
+installation checks on Windows and Ubuntu 22.04 under WSL2.
+
+From an extracted archive, the one-command README example wrote the postcard
+in 0.83 seconds in Windows PowerShell, 0.84 seconds in PowerShell 7 and 0.02 seconds in Bash under WSL2.
+These local timings include shell startup and exclude download and extraction.
+Repeating the command preserved the original PNG in each shell.
+
+Local Windows and WSL2 source verification at `7b844c9` passed 278 stages
+per platform with the private repository guard. The public hosted runs used
+the public structural guard. Background job support remains Windows-only.
+The retained release and downloaded-artifact audit has SHA-256
+`6147e8110d721971a340a1331db7a48994e1521cfc4930293710f948ff4f168b`.
+
+## v0.83.0 platform checks
+
+The [hosted Windows, Linux and macOS run](https://github.com/skulitom/Inkbolt/actions/runs/44780380192)
+tested the exact v0.83.0 commit, `01adf72`, on 20 November 2026. All 277 stages
+ran fresh on each platform. Each runner also built the locked project with the
+minimum supported Rust compiler.
 
 | Hosted runner | Stages | Rust tests | Python executed | Explicit skips | Seconds |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Windows 2025 | 265 | 306 | 2,772 | 9 | 4534.814 |
-| Ubuntu 24.04 | 265 | 272 | 2,730 | 51 | 880.952 |
-| macOS 15 ARM64 | 265 | 272 | 2,730 | 51 | 2541.953 |
+| Windows 2025 | 277 | 318 | 2,852 | 20 | 3594.692 |
+| Ubuntu 24.04 | 277 | 284 | 2,821 | 51 | 1135.096 |
+| macOS 15 ARM64 | 277 | 284 | 2,810 | 62 | 2504.862 |
 
-Reports, all 795 stage logs, run metadata and the 958-file source archive are
-retained in `idle-retry-ci-2793896`. The archive matches every report's
-source fingerprint. Audit SHA-256:
-`b47cc6ce52ddb4c8a6c4cca7d9c817d2879e88021ee84e42bc3c64c9560ee06e`;
-shared hosted source fingerprint:
-`4e66e54d2cc86f90347b1d2a197a2cfcdb23d28331d69d9cbeee4b16209ec0c7`.
-Hosted checks evaluate the public structural guard; local private-policy checks
-remain separate. Unix background jobs remain unsupported.
+The retained reports and 831 logs match the 1,006-file source archive. Its
+fingerprint is `b467ba310eb8fdd870c6ceb66a7728eda8f70a3f350daeb1c03d6f53d7c311b4`.
+The audit in `release-0.83.0/hosted-01adf72` has SHA-256
+`d111864b20aa8c79b0c100178a2c80b7b57a726336b8aef69979d88667df4919`.
+Hosted runs use the public structural guard. Local runs use the private policy.
+
+The [release workflow](https://github.com/skulitom/Inkbolt/actions/runs/44794508519)
+built and started the CLI on each native host. All six [v0.83.0 downloads](https://github.com/skulitom/Inkbolt/releases/tag/v0.83.0)
+matched their published SHA-256 digests. The three native archives and the Windows
+extension passed build-attestation checks bound to the release tag and commit.
+The Windows archive and extension contain the same executable. The downloaded
+extension opened an MCP session and created a vector document.
+
+The downloaded Windows and Linux binaries each passed 83 tests across 11 CLI
+and MCP modules, including JPEG import, layered input and editable curves. Both
+replayed an edit saved by v0.82.0 with its original receipt and completed undo
+and redo. Both rendered identical pixels from the [postcard example](../examples/first-png.json).
+The Linux regression run used Python 3.11 under WSL2. A first attempt with
+Python 3.10 encountered three fixture errors because its standard library lacks
+`hashlib.file_digest`. macOS coverage consists of the hosted suite, native
+release startup and archive verification. The retained download acceptance
+record has SHA-256 `ad15fe5791c45a96cbcf5b1004c977659941f1a980d5ff7d41c03fc93abe549f`.
+
+The [editable-curve acceptance](DEVELOPMENT_STATUS.md#opt-in-curve-output-acceptance)
+also passed 277 fresh stages on Windows and Ubuntu 22.04 under WSL2. Independent
+geometry checks cover curve crossings, areas and filled regions. The preceding
+[spatial-evaluation acceptance](DEVELOPMENT_STATUS.md#spatial-evaluation-acceptance)
+records repeated capacity and geometry checks on both platforms.
+
+## Earlier platform measurements
+
+The earlier [`d18ac62` hosted matrix](https://github.com/skulitom/Inkbolt/actions/runs/40381375286)
+is retained under `boolean-edit-01/ci-parent-d18ac62`. The `81e8830` matrix is under
+`cli-examples-evaluation-01/ci-essentials-81e8830`, and `f06d546` under
+`essentials-evaluation-01/ci-parent-f06d546`. The local milestones below retain
+their original target-size and memory scopes; a hosted suite pass does not extend
+those claims.
+
+The [larger native edit windows](LARGE_EDIT_WINDOWS.md) passed all
+268 full stages fresh on Windows and Linux, with matching unchanged source
+inputs and independent 50 MP brush/clone/history/TIFF checks. This does not add
+macOS target-image or Unix process-memory acceptance.
+
+The subsequent [Linux synchronous-memory increment](WORKLOAD_MEASUREMENT.md#linux-rss-acceptance)
+passed all 269 full stages fresh on Windows and Linux. A separate 50 MP
+brush/clone/history/TIFF workflow recorded 52.168 MiB peak Linux resident memory,
+with every sample checked and the prior TIFF output hash preserved. Linux RSS
+and Windows commit remain separate metrics.
+
+[Persistent reference MCP memory](WORKLOAD_MEASUREMENT.md#linux-persistent-mcp-acceptance)
+also passed all 269 full stages fresh on matching Windows/Linux inputs. Retained
+Linux reference runs have complete server-lifetime RSS for graphics creation,
+large layout, photo editing and retry recovery. The photo task still fails its
+unchanged commit-budget requirement; RSS does not satisfy that check. Actual
+model memory, Linux performance gates and macOS memory remain open. Historical
+measurements below retain their original scope and unavailable-memory status.
+
+The fixed [scale-v2 suite](SCALE_WORKLOADS.md#target-size-acceptance) subsequently
+passed all 270 stages fresh on matching Windows/Linux inputs, plus all four
+target-size workflows. Windows process commit and Linux RSS remain separate;
+five-repeat gates and Unix commit-budget acceptance are still open. This adds no
+macOS target-size or memory claim.
 
 The [larger-image admission](SCALE_ADMISSION.md) also has fresh full local
 Windows/Linux acceptance and complete target-image checks. Its Unix process

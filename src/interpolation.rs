@@ -404,6 +404,8 @@ fn group() -> Content {
 }
 fn child(id: String, parent: String, s: Sample, rule: FillRule) -> Item {
     Item {
+        pdf_blending_profile: None,
+        pdf_device_blending_space: None,
         hdr_grade: None,
         pixel_warp: None,
         metadata: None,
@@ -413,6 +415,7 @@ fn child(id: String, parent: String, s: Sample, rule: FillRule) -> Item {
         locked: false,
         opacity: s.opacity,
         fill_opacity: 1.0,
+        knockout_target: Default::default(),
         coverage: Default::default(),
         effects: vec![],
         blend: BlendMode::Normal,

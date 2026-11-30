@@ -50,6 +50,9 @@ pub struct Guide {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Frame {
+    /// A placed PDF page without a transparency group paints onto its host sheet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pdf_pass_through: bool,
     /// Subtree owns artwork; scene selects a view of the shared vector layer tree.
     #[serde(default, skip_serializing_if = "Scope::is_subtree")]
     pub scope: Scope,
@@ -81,6 +84,7 @@ impl Frame {
     }
     pub fn clip(&self) -> Clip {
         Clip {
+            pdf_form_box: false,
             geometry: self.geometry(),
             fill_rule: FillRule::Nonzero,
             transform: identity(),
@@ -89,6 +93,9 @@ impl Frame {
     }
 }
 pub fn validate(frame: &Frame) -> Result<(), Error> {
+    if frame.pdf_pass_through && frame.role != Role::Frame {
+        return Err(invalid("PDF pass-through requires a placement frame"));
+    }
     if frame.scope == Scope::Scene && (frame.role != Role::Artboard || frame.background.is_some()) {
         return Err(invalid(
             "Scene scope requires an artboard without a background",

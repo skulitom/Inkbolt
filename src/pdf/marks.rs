@@ -173,10 +173,7 @@ impl Layout {
         let Some(m) = self.marks else { return Ok(None) };
         // The special Separation name All targets every available colorant,
         // including native process and spot plates. It is never a DeviceN name.
-        let tint = writer.add(
-            "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 1 1 1] /N 1 >>".to_string(),
-        )?;
-        let space = writer.add(format!("[/Separation /All /DeviceCMYK {tint} 0 R]"))?;
+        let space = registration_space(writer)?;
         content.push_str(&format!(
             "q\n/Marks CS\n1 SCN\n{} w\n0 J\n0 j\n",
             number(m.line_width_pt / self.user_unit)?
@@ -237,4 +234,15 @@ impl Layout {
         content.push_str("S\nQ\n");
         Ok(Some(space))
     }
+}
+
+pub(super) fn registration_space(writer: &mut Writer) -> Result<usize, Error> {
+    if let Some(id) = writer.registration_space {
+        return Ok(id);
+    }
+    let tint =
+        writer.add("<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 1 1 1] /N 1 >>")?;
+    let id = writer.add(format!("[/Separation /All /DeviceCMYK {tint} 0 R]"))?;
+    writer.registration_space = Some(id);
+    Ok(id)
 }

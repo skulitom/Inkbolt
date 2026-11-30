@@ -33,7 +33,10 @@ an explicit value.
 reachable types require that name, the query stays at the command. It does not
 guess which array element or variant was wrong. `expected` is optional and only
 contains unambiguous compact schema fields; the returned lookup is authoritative
-for the complete definition. Other decoding failures use `invalid_arguments`
+for the complete definition. Supplying `cmyk` as the working `color_space`
+returns `invalid_working_space` and a lookup for the accepted working spaces.
+On a CMYK vector sheet, set `vector_canvas.process_space` to `cmyk` and
+keep the document working space at `srgb`. Other decoding failures use `invalid_arguments`
 with a working lookup and no invented missing-field diagnosis.
 
 Hints are generated only after typed rejection. They neither accept invalid

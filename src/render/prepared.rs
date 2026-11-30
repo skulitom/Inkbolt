@@ -99,7 +99,38 @@ impl Prepared {
         }
         let fonts = crate::fonts::resolve(document, font_root)?;
         let texts = crate::text::prepare(document, &fonts)?;
-        let spatial = if tiled && document.items.len() >= crate::limits::render_spatial::MIN_ITEMS {
+        let paint_work: u64 = document
+            .items
+            .iter()
+            .map(|item| match &item.content {
+                Content::Adjustment { adjustment } => adjustment.work(),
+                Content::Vector { fill, stroke, .. } => fill
+                    .iter()
+                    .chain(stroke.iter().map(|s| &s.color))
+                    .map(crate::paint::work)
+                    .sum(),
+                Content::Fill { paint, .. } => crate::paint::work(paint),
+                Content::Text { .. } | Content::StoryFrame { .. } => texts[&item.id]
+                    .paths
+                    .iter()
+                    .map(|p| crate::paint::work(&p.fill))
+                    .sum(),
+                _ => 1,
+            })
+            .sum();
+        let mask_work = document
+            .items
+            .iter()
+            .filter(|i| i.mask.as_ref().is_some_and(|m| m.enabled))
+            .count() as u64
+            * crate::limits::render::MASK_SAMPLE_WORK;
+        // A few separated shapes on a large canvas can exceed the conservative
+        // whole-canvas estimate. Charge their actual tile memberships through
+        // the same bounded spatial plan used for large item counts.
+        let spatial = if tiled
+            && (document.items.len() >= crate::limits::render_spatial::MIN_ITEMS
+                || count * (paint_work + mask_work) > crate::paint::MAX_PAINT_WORK)
+        {
             Some(super::spatial::Plan::new(
                 document,
                 &texts,
@@ -187,31 +218,6 @@ impl Prepared {
                 }
             }
         }
-        let paint_work: u64 = document
-            .items
-            .iter()
-            .map(|item| match &item.content {
-                Content::Adjustment { adjustment } => adjustment.work(),
-                Content::Vector { fill, stroke, .. } => fill
-                    .iter()
-                    .chain(stroke.iter().map(|s| &s.color))
-                    .map(crate::paint::work)
-                    .sum(),
-                Content::Fill { paint, .. } => crate::paint::work(paint),
-                Content::Text { .. } | Content::StoryFrame { .. } => texts[&item.id]
-                    .paths
-                    .iter()
-                    .map(|p| crate::paint::work(&p.fill))
-                    .sum(),
-                _ => 1,
-            })
-            .sum();
-        let mask_work = document
-            .items
-            .iter()
-            .filter(|i| i.mask.as_ref().is_some_and(|m| m.enabled))
-            .count() as u64
-            * crate::limits::render::MASK_SAMPLE_WORK;
         if sparse.is_none()
             && spatial.is_none()
             && count * (paint_work + mask_work) > crate::paint::MAX_PAINT_WORK
@@ -284,7 +290,12 @@ impl Prepared {
                 .into_iter()
                 .max()
                 .unwrap_or(0);
-            3 * (depth + 1) + 3
+            let extra = if document.items.iter().any(|i| !i.knockout_target.is_none()) {
+                depth + 1
+            } else {
+                0
+            };
+            3 * (depth + 1) + 3 + extra
         } else {
             0
         };
@@ -425,6 +436,7 @@ impl Prepared {
             antialias: plan.options.antialias,
             light: document.global_light,
             track_shape: crate::knockout::active(document),
+            member_knockout: document.items.iter().any(|i| !i.knockout_target.is_none()),
             masks: crate::masks::prepare_document(document, asset_root, control)?,
             assets: assets::resolve(document, asset_root)?,
             inline_samples: if tiled {
@@ -471,6 +483,8 @@ impl Prepared {
                                     grid,
                                     asset_root,
                                     crate::hdr::linear(document),
+                                    crate::backgrounds::fixed_pixels(document)
+                                        .filter(|id| *id == item.id),
                                     control,
                                 )
                                 .map(|reader| Some((item.id.clone(), reader)))
@@ -531,7 +545,15 @@ impl Prepared {
         if let Some(sparse) = &self.sparse {
             sparse.render(&self.document, size, &self.resources, &mut accum)?;
         } else {
-            draw_items(&self.document, None, &mut accum, None, size, &resources)?;
+            draw_items(
+                &self.document,
+                None,
+                &mut accum,
+                None,
+                size,
+                &resources,
+                None,
+            )?;
         }
         self.resources.control.check()?;
         if accum.iter().any(|v| !v.is_finite()) {
@@ -639,6 +661,94 @@ impl Prepared {
             completed: 0,
         })
     }
+    /// Render complete original-grid tiles that intersect a focus, retaining the
+    /// full scene, real viewport and filter neighborhoods. Admission and replay
+    /// charges remain those of the complete render; resource checks are unchanged.
+    pub(crate) fn visit_region(
+        &self,
+        bounds: [u32; 4],
+        mut consume: impl FnMut([u32; 2], [u32; 2], &[f64]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let bands = self.bands(u32::MAX)?;
+        let intersects = |(origin, size): &([u32; 2], [u32; 2])| {
+            origin[0] < bounds[2]
+                && origin[1] < bounds[3]
+                && origin[0] + size[0] > bounds[0]
+                && origin[1] + size[1] > bounds[1]
+        };
+        let total = bands.traversal.tiles().filter(intersects).count() as u64;
+        self.resources
+            .control
+            .progress("render_tiles", 0, Some(total));
+        for (i, (origin, size)) in bands.traversal.tiles().filter(intersects).enumerate() {
+            let samples = self.tile_samples(origin, size)?;
+            consume(origin, size, &samples)?;
+            self.resources
+                .control
+                .progress("render_tiles", i as u64 + 1, Some(total));
+        }
+        self.resources.control.check()
+    }
+    fn tile_samples(&self, [x, y]: [u32; 2], output_size: [u32; 2]) -> Result<Vec<f64>, Error> {
+        let factor = self.sampling.options.antialias.factor();
+        let empty_masks = BTreeMap::new();
+        self.resources.control.check()?;
+        let mut size = [
+            output_size[0] * factor,
+            output_size[1] * factor,
+            self.sampling.internal_scale,
+        ];
+        let mut origin = [
+            self.sampling.offset + x * factor,
+            self.sampling.offset + y * factor,
+        ];
+        if let Some(neighborhood) = &self.neighborhood {
+            let (start, extent) = neighborhood.region(
+                origin,
+                [size[0], size[1]],
+                self.sampling
+                    .evaluation
+                    .map(|v| v * self.sampling.internal_scale),
+                &self.resources.control,
+            )?;
+            origin = start;
+            [size[0], size[1]] = extent;
+        }
+        let tile = self
+            .resources
+            .spatial
+            .as_ref()
+            .map(|p| p.tile(origin, [size[0], size[1]]));
+        let resources = ResourcesView {
+            tile: tile.as_ref(),
+            base: &self.resources,
+            artwork_masks: &empty_masks,
+            control: &self.resources.control,
+            origin,
+        };
+        let mut accum = vec![0.0; size[0] as usize * size[1] as usize * 4];
+        draw_items(
+            &self.document,
+            None,
+            &mut accum,
+            None,
+            size,
+            &resources,
+            None,
+        )?;
+        if accum.iter().any(|v| !v.is_finite()) {
+            return Err(Error::new(
+                "NONFINITE_RENDER",
+                "Compositing exceeded finite working precision",
+            ));
+        }
+        let mut samples = Vec::with_capacity(output_size[0] as usize * output_size[1] as usize * 4);
+        self.sampling
+            .visit_region(&accum, size[0], origin, [x, y], output_size, |p| {
+                samples.extend_from_slice(&p)
+            });
+        Ok(samples)
+    }
     pub fn samples(&self) -> Result<SampleRaster, Error> {
         let values = self.render()?;
         let result = self
@@ -697,60 +807,9 @@ impl Bands<'_> {
             .traversal
             .rows
             .min(prepared.sampling.output[1] - band_y);
-        let factor = prepared.sampling.options.antialias.factor();
-        let empty_masks = BTreeMap::new();
-        for ([x, y], output_size) in self.traversal.band_tiles(band_y) {
-            prepared.resources.control.check()?;
-            let mut size = [
-                output_size[0] * factor,
-                output_size[1] * factor,
-                prepared.sampling.internal_scale,
-            ];
-            let mut origin = [
-                prepared.sampling.offset + x * factor,
-                prepared.sampling.offset + y * factor,
-            ];
-            if let Some(neighborhood) = &prepared.neighborhood {
-                let (start, extent) = neighborhood.region(
-                    origin,
-                    [size[0], size[1]],
-                    prepared
-                        .sampling
-                        .evaluation
-                        .map(|v| v * prepared.sampling.internal_scale),
-                    &prepared.resources.control,
-                )?;
-                origin = start;
-                [size[0], size[1]] = extent;
-            }
-            let tile = prepared
-                .resources
-                .spatial
-                .as_ref()
-                .map(|p| p.tile(origin, [size[0], size[1]]));
-            let resources = ResourcesView {
-                tile: tile.as_ref(),
-                base: &prepared.resources,
-                artwork_masks: &empty_masks,
-                control: &prepared.resources.control,
-                origin,
-            };
-            let mut accum = vec![0.0; size[0] as usize * size[1] as usize * 4];
-            draw_items(&prepared.document, None, &mut accum, None, size, &resources)?;
-            if accum.iter().any(|v| !v.is_finite()) {
-                return Err(Error::new(
-                    "NONFINITE_RENDER",
-                    "Compositing exceeded finite working precision",
-                ));
-            }
-            let mut samples =
-                Vec::with_capacity(output_size[0] as usize * output_size[1] as usize * 4);
-            prepared
-                .sampling
-                .visit_region(&accum, size[0], origin, [x, y], output_size, |p| {
-                    samples.extend_from_slice(&p)
-                });
-            consume([x, y], output_size, &samples)?;
+        for (origin, output_size) in self.traversal.band_tiles(band_y) {
+            let samples = prepared.tile_samples(origin, output_size)?;
+            consume(origin, output_size, &samples)?;
             self.completed += 1;
             prepared.resources.control.progress(
                 "render_tiles",
@@ -767,6 +826,98 @@ impl Bands<'_> {
 #[cfg(test)]
 mod replay_tests {
     use super::*;
+    #[test]
+    fn focused_target_visits_only_original_grid_tiles_and_keeps_admission() {
+        let document = serde_json::from_value(serde_json::json!({"schema_version":2,
+            "id":"focused-target","kind":"raster","width":8192,"height":6144,"color_space":"srgb"}))
+        .unwrap();
+        let options = serde_json::from_value(serde_json::json!({"evaluation":"tiled"})).unwrap();
+        let prepared = Prepared::new(
+            &document,
+            1,
+            None,
+            None,
+            Some(&options),
+            false,
+            &Control::default(),
+        )
+        .unwrap();
+        let bounds = [5114, 3835, 5134, 3851];
+        let mut visits = 0;
+        let mut pixels = 0;
+        prepared
+            .visit_region(bounds, |origin, size, values| {
+                visits += 1;
+                pixels += size[0] * size[1];
+                assert!(origin[0] < bounds[2] && origin[1] < bounds[3]);
+                assert!(origin[0] + size[0] > bounds[0] && origin[1] + size[1] > bounds[1]);
+                assert_eq!(origin[0] % prepared.tile_edge(), 0);
+                assert_eq!(origin[1] % prepared.tile_edge(), 0);
+                assert!(values.iter().all(|&v| v == 0.));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(visits, 4);
+        assert_eq!(pixels, 256 * 256);
+        assert_eq!(prepared.band_work.get()[0], prepared.work);
+        assert_eq!(
+            Prepared::new(&document, 1, None, None, None, false, &Control::default())
+                .err()
+                .unwrap()
+                .code,
+            "RESOURCE_LIMIT"
+        );
+    }
+    #[test]
+    fn few_large_shapes_use_visited_tiles_without_raising_paint_or_replay_budgets() {
+        let items: Vec<_> = (0..3)
+            .map(|i| {
+                serde_json::json!({"id":format!("quadrant-{i}"),"content":{
+                "type":"vector","geometry":{"shape":"rect","x":(i%2)*4096,
+                "y":(i/2)*4096,"width":4096,"height":4096},"fill":[23,81,147,128]}})
+            })
+            .collect();
+        let mut document: Document = serde_json::from_value(serde_json::json!({"schema_version":2,
+            "id":"few-large-shapes","kind":"vector","width":8192,"height":8192,
+            "color_space":"srgb","items":items}))
+        .unwrap();
+        let options = serde_json::from_value(serde_json::json!({"evaluation":"tiled"})).unwrap();
+        let prepare = |d: &Document| {
+            Prepared::new(d, 1, None, None, Some(&options), false, &Control::default())
+        };
+        let prepared = prepare(&document).unwrap();
+        let spatial = prepared.resources.spatial.as_ref().unwrap();
+        assert!(spatial.paint_work < crate::paint::MAX_PAINT_WORK);
+        assert!(spatial.pixels.iter().sum::<u64>() < 8192 * 8192);
+        assert_eq!(prepared.tile_edge(), crate::limits::render_spatial::EDGE);
+        prepared.bands(128).unwrap();
+        // Repeated visits still consume the unchanged cumulative budgets.
+        let mut rejected = false;
+        for _ in 0..3 {
+            if let Err(error) = prepared.bands(128) {
+                assert_eq!(error.code, "RESOURCE_LIMIT");
+                rejected = true;
+                break;
+            }
+        }
+        assert!(rejected);
+        // Real overlap remains over budget; indexing cannot waive its work.
+        for item in &mut document.items {
+            if let Content::Vector { geometry, .. } = &mut item.content {
+                *geometry = Geometry::Rect {
+                    x: 0.,
+                    y: 0.,
+                    width: 8192.,
+                    height: 8192.,
+                };
+            }
+        }
+        assert_eq!(prepare(&document).err().unwrap().code, "RESOURCE_LIMIT");
+        // Existing small-scene selection remains unchanged.
+        document.width = 256;
+        document.height = 256;
+        assert!(prepare(&document).unwrap().resources.spatial.is_none());
+    }
     #[test]
     fn target_canvas_preparation_and_replay_keep_whole_render_limits_separate() {
         let document = serde_json::from_value(serde_json::json!({"schema_version":2,

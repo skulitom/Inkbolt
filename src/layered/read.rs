@@ -6,6 +6,8 @@ use std::collections::BTreeSet;
 pub(super) struct Options<'a> {
     pub embedded_objects: Option<EmbeddedObjects>,
     pub text_fonts: Option<&'a TextFonts>,
+    pub native: bool,
+    pub resource_profile: ResourceProfile,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -19,16 +21,26 @@ struct Layer {
     channels: Vec<(i16, usize)>,
     name: String,
     opacity: u8,
+    clipped: bool,
+    blend: BlendMode,
     fill: u8,
+    knockout_target: KnockoutTarget,
     visible: bool,
     id: Option<u32>,
     locked: bool,
+    background_protection: bool,
     kind: Kind,
     mask: Option<super::mask::Record>,
     placement: Option<super::objects::Placement>,
     text: Option<super::text_import::Prepared>,
 }
 impl Layer {
+    fn rgb_pixels_without_alpha(&self) -> bool {
+        self.kind == Kind::Pixel
+            && self.placement.is_none()
+            && self.text.is_none()
+            && !self.channels.iter().any(|&(channel, _)| channel == -1)
+    }
     fn identity(&self, index: usize) -> String {
         self.id.map_or_else(
             || format!("record-{}", index + 1),
@@ -71,7 +83,19 @@ fn record(
         ));
     }
     let channels = (0..count)
-        .map(|_| Ok((input.short()? as i16, input.length(version)?)))
+        .map(|_| {
+            Ok((
+                input.short()? as i16,
+                input.length_bounded(
+                    version,
+                    if options.native {
+                        bounds::MAX_NATIVE_FILE_BYTES
+                    } else {
+                        MAX_FILE_BYTES
+                    },
+                )?,
+            ))
+        })
         .collect::<Result<Vec<_>, Error>>()?;
     let keys: BTreeSet<_> = channels.iter().map(|c| c.0).collect();
     if keys.len() != count as usize || keys.iter().any(|k| ![-2, -1, 0, 1, 2].contains(k)) {
@@ -81,17 +105,17 @@ fn record(
         return Err(malformed());
     }
     let blend = input.take(4)?;
-    if blend != b"norm" && blend != b"pass" {
-        return Err(unsupported(
-            "Layered import currently preserves normal pixel-layer compositing",
-        ));
-    }
+    let record_blend = if blend == b"pass" {
+        BlendMode::Normal
+    } else {
+        read_blend(blend)?
+    };
     let opacity = input.byte()?;
-    if input.byte()? != 0 {
-        return Err(unsupported(
-            "Clipping stacks require extended layered interchange",
-        ));
-    }
+    let clipped = match input.byte()? {
+        0 => false,
+        1 => true,
+        _ => return Err(unsupported("Unknown layered clipping flag")),
+    };
     let flags = input.byte()?;
     if flags & !31 != 0 {
         return Err(unsupported(
@@ -120,10 +144,14 @@ fn record(
         channels,
         name: String::new(),
         opacity,
+        clipped,
+        blend: record_blend,
         fill: 255,
+        knockout_target: KnockoutTarget::None,
         visible: flags & 2 == 0,
         id: None,
         locked: false,
+        background_protection: false,
         kind: Kind::Pixel,
         mask,
         placement: None,
@@ -132,6 +160,7 @@ fn record(
     let mut unicode_name = None;
     let mut keys = BTreeSet::new();
     let mut legacy = None;
+    let mut minimum_reader = None;
     while extra.left() > 0 {
         if extra.left() < 12 {
             extra.zero_padding(3)?;
@@ -196,12 +225,8 @@ fn record(
                 data.end()?;
             }
             b"lyvr" => {
-                let minimum = data.word()?;
+                minimum_reader = Some(data.word()?);
                 data.end()?;
-                if ![70, 80, 110].contains(&minimum) {
-                    return Err(unsupported("Unknown minimum layer-reader version"));
-                }
-                ignored.insert(format!("lyvr:minimum_reader_{minimum}"));
             }
             b"lsct" => {
                 if ![4, 12, 16].contains(&count) {
@@ -223,17 +248,22 @@ fn record(
                 }
                 data.end()?;
                 layer.kind = match kind {
-                    0 if mode == b"norm" => Kind::Pixel,
-                    1 | 2 if mode == b"norm" || mode == b"pass" => {
-                        if blend == b"pass" && mode != b"pass" {
+                    0 if mode == blend && blend != b"pass" => Kind::Pixel,
+                    1 | 2 => {
+                        if blend != b"norm" && mode != blend {
                             return Err(malformed());
                         }
+                        layer.blend = if mode == b"pass" {
+                            BlendMode::Normal
+                        } else {
+                            read_blend(mode)?
+                        };
                         ignored.insert("lsct:folder_open_state".into());
                         Kind::Group {
-                            isolated: mode == b"norm",
+                            isolated: mode != b"pass",
                         }
                     }
-                    3 if mode == b"norm" => Kind::Boundary,
+                    3 if mode == b"norm" && blend == b"norm" => Kind::Boundary,
                     _ => return Err(unsupported("Unknown folder type or group blend mode")),
                 };
             }
@@ -247,7 +277,7 @@ fn record(
                 if value > 1 || layer.mask.is_none() {
                     return Err(unsupported("Unknown mask/effect ordering or missing mask"));
                 }
-                // Effects and non-normal blends fail separately; both orders agree here.
+                // Without effects, their ordering relative to the mask is inactive.
                 ignored.insert(format!(
                     "lmgm:effect_order_{value}_inactive_without_effects"
                 ));
@@ -255,14 +285,24 @@ fn record(
             b"lspf" => {
                 let locks = data.word()?;
                 data.end()?;
-                if ![0, 7].contains(&locks) {
+                if ![0, 7, 13].contains(&locks) {
                     return Err(unsupported(
                         "Partial layer locks have no whole-item lock equivalent",
                     ));
                 }
                 layer.locked = locks == 7;
+                layer.background_protection = locks == 13;
             }
-            b"clbl" | b"infx" | b"knko" | b"tsly" => {
+            b"knko" => {
+                layer.knockout_target = match data.byte()? {
+                    0 => KnockoutTarget::None,
+                    1 => KnockoutTarget::Shallow,
+                    2 => KnockoutTarget::Deep,
+                    _ => return Err(unsupported("Unknown layer knockout target")),
+                };
+                data.zero_padding(3)?;
+            }
+            b"clbl" | b"infx" | b"tsly" => {
                 let value = data.byte()?;
                 data.zero_padding(3)?;
                 let expected = match &key {
@@ -311,15 +351,33 @@ fn record(
             return Err(malformed());
         }
     }
+    if let Some(minimum) = minimum_reader {
+        match minimum {
+            70 | 80 | 110 => {}
+            130 if matches!(layer.kind, Kind::Group { .. }) => {}
+            _ => {
+                return Err(unsupported(
+                    "Unknown minimum layer-reader version for this layer type",
+                ));
+            }
+        }
+        ignored.insert(format!("lyvr:minimum_reader_{minimum}"));
+    }
     if layer.placement.is_some() && layer.kind != Kind::Pixel {
         return Err(malformed());
     }
     if layer.text.is_some() && (layer.kind != Kind::Pixel || layer.placement.is_some()) {
         return Err(malformed());
     }
-    if flags & 1 != 0 && !layer.locked {
+    layer.background_protection |= flags & 1 != 0 && !layer.locked;
+    if !layer.knockout_target.is_none()
+        && (layer.kind != Kind::Pixel
+            || layer.clipped
+            || layer.text.is_some()
+            || layer.placement.is_some())
+    {
         return Err(unsupported(
-            "Transparency-only locking has no whole-item lock equivalent",
+            "Layer knockout targets require an unclipped pixel layer",
         ));
     }
     let count = count - u16::from(layer.mask.is_some());
@@ -338,13 +396,28 @@ fn record(
                 "Pixel records require RGB with optional transparency",
             ));
         }
-        if blend != b"norm" || flags & 16 != 0 {
+        if blend == b"pass" || flags & 16 != 0 {
             return Err(unsupported(
-                "Pixel records require ordinary normal compositing",
+                "Pixel records require visible pixel semantics and a pixel blend mode",
             ));
         }
-        size(width as u32, height as u32, MAX_STORED_PIXELS, version)?;
+        if layer.blend != BlendMode::Normal && (layer.placement.is_some() || layer.text.is_some()) {
+            return Err(unsupported(
+                "Editable text and placed objects require normal layered blending",
+            ));
+        }
+        let maximum = if options.native && layer.placement.is_none() && layer.text.is_none() {
+            bounds::MAX_NATIVE_PIXELS
+        } else {
+            MAX_STORED_PIXELS
+        };
+        size(width as u32, height as u32, maximum, version)?;
     } else {
+        if layer.clipped {
+            return Err(unsupported(
+                "A folder or folder boundary cannot preserve membership as a clipped layer",
+            ));
+        }
         if count != 0
             && (!(3..=4).contains(&count)
                 || ![0, 1, 2]
@@ -360,17 +433,21 @@ fn record(
                 "Folder records with cached pixel extents require an explicit cache mapping",
             ));
         }
-        if layer.fill != 255 {
-            return Err(unsupported(
-                "Folder fill opacity requires independent native compositing verification",
-            ));
+        if layer.fill != 255 && matches!(layer.kind, Kind::Boundary) {
+            return Err(unsupported("A folder boundary cannot own fill opacity"));
         }
     }
     Ok(layer)
 }
 
-fn hierarchy(records: &[Layer]) -> Result<Vec<Option<String>>, Error> {
-    let mut parents = vec![None; records.len()];
+#[derive(Clone, Copy, Default)]
+struct Relations {
+    parent: Option<usize>,
+    clip_base: Option<usize>,
+}
+
+fn hierarchy(records: &[Layer]) -> Result<Vec<Relations>, Error> {
+    let mut links = vec![Relations::default(); records.len()];
     let mut stack: Vec<usize> = Vec::new();
     for (index, record) in records.iter().enumerate().rev() {
         if record.kind == Kind::Boundary {
@@ -383,7 +460,7 @@ fn hierarchy(records: &[Layer]) -> Result<Vec<Option<String>>, Error> {
                 crate::scene::MAX_DEPTH
             )));
         }
-        parents[index] = stack.last().map(|&parent| records[parent].identity(parent));
+        links[index].parent = stack.last().copied();
         if matches!(record.kind, Kind::Group { .. }) {
             stack.push(index);
         }
@@ -391,11 +468,49 @@ fn hierarchy(records: &[Layer]) -> Result<Vec<Option<String>>, Error> {
     if !stack.is_empty() {
         return Err(malformed());
     }
-    Ok(parents)
+    // Native membership is implicit in bottom-to-top order within each folder.
+    let mut bases = std::collections::BTreeMap::new();
+    for (index, record) in records.iter().enumerate() {
+        if record.kind == Kind::Boundary {
+            continue;
+        }
+        let parent = links[index].parent;
+        if record.clipped {
+            let base = bases.get(&parent).copied().ok_or_else(|| {
+                unsupported("A clipped layer needs a preceding pixel layer or isolated folder as its sibling base")
+            })?;
+            links[index].clip_base = Some(base);
+        } else if matches!(record.kind, Kind::Group { isolated: false }) {
+            bases.remove(&parent);
+        } else {
+            bases.insert(parent, index);
+        }
+    }
+    Ok(links)
 }
 
 pub(super) fn document(
     bytes: &[u8],
+    id: String,
+    policy: assets::ColorPolicy,
+    options: Options<'_>,
+    control: &Control,
+    depth: usize,
+    budget: &mut DecodeBudget,
+) -> Result<Value, Error> {
+    document_parts(
+        super::input::Parts::memory(bytes)?,
+        id,
+        policy,
+        options,
+        control,
+        depth,
+        budget,
+    )
+}
+
+pub(super) fn document_parts(
+    mut parts: super::input::Parts<'_>,
     id: String,
     policy: assets::ColorPolicy,
     options: Options<'_>,
@@ -411,7 +526,7 @@ pub(super) fn document(
         )));
     }
     control.check()?;
-    let mut input = Reader::new(bytes);
+    let mut input = Reader::new(&parts.prefix);
     if input.take(4)? != b"8BPS" {
         return Err(malformed());
     }
@@ -422,7 +537,16 @@ pub(super) fn document(
     let channels = input.short()?;
     let height = input.word()?;
     let width = input.word()?;
-    let canvas = size(width, height, MAX_CANVAS_PIXELS, version)?;
+    let canvas = size(
+        width,
+        height,
+        if options.resource_profile == ResourceProfile::LargeRaster {
+            bounds::MAX_NATIVE_PIXELS
+        } else {
+            MAX_CANVAS_PIXELS
+        },
+        version,
+    )?;
     if input.short()? != 8 || input.short()? != 3 || !(3..=4).contains(&channels) {
         return Err(unsupported(
             "Layered import requires 8-bit RGB with optional merged transparency",
@@ -437,6 +561,7 @@ pub(super) fn document(
     let mut resource_ids = BTreeSet::new();
     let mut ignored = BTreeSet::new();
     let mut profile = None;
+    let mut untagged_rgb = None;
     let mut resolution = 96.0;
     let mut density_declared = false;
     while resources.left() > 0 {
@@ -459,6 +584,14 @@ pub(super) fn document(
             1039 => {
                 crate::profiles::parse(data.data)?;
                 profile = Some(data.data.to_vec());
+            }
+            1041 => {
+                untagged_rgb = Some(match data.byte()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(malformed()),
+                });
+                data.end()?;
             }
             1005 => {
                 let x = data.word()? as f64 / 65536.0;
@@ -545,6 +678,11 @@ pub(super) fn document(
             resources.take(1)?;
         }
     }
+    if untagged_rgb == Some(true) && profile.is_some() {
+        return Err(unsupported(
+            "Layered input declares intentionally untagged RGB and also supplies an embedded profile",
+        ));
+    }
     let working = crate::profiles::resolve(&crate::profiles::Profile::Builtin {
         name: crate::profiles::Builtin::Srgb,
     })?
@@ -566,12 +704,10 @@ pub(super) fn document(
             ));
         }
     };
-    let mut section = input.framed_section(version)?;
-    if section.left() == 0 {
-        return Err(unsupported("Flattened input has no editable layer records"));
-    }
-    let mut layers = section.framed_section(version)?;
-    if !layers.data.len().is_multiple_of(2) {
+    input.end()?;
+    let mut section = Reader::new(&parts.tail);
+    let mut layers = Reader::new(&parts.layers);
+    if !parts.layer_bytes.is_multiple_of(2) {
         return Err(malformed());
     }
     let count = layers.short()? as i16;
@@ -591,6 +727,12 @@ pub(super) fn document(
     }
     let mut records = Vec::new();
     let mut total = 0;
+    let mut mask_pixels = 0;
+    let retained_maximum = if options.native {
+        bounds::MAX_NATIVE_PIXELS
+    } else {
+        MAX_STORED_PIXELS
+    };
     let mut ids = BTreeSet::new();
     let mut placement_ids = BTreeSet::new();
     for _ in 0..count.unsigned_abs() {
@@ -615,21 +757,107 @@ pub(super) fn document(
         }
         total += (r.bounds[3] - r.bounds[1]) as usize * (r.bounds[2] - r.bounds[0]) as usize;
         total += r.mask.as_ref().map_or(0, super::mask::Record::pixels);
-        if total > MAX_STORED_PIXELS {
+        mask_pixels += r.mask.as_ref().map_or(0, super::mask::Record::pixels);
+        if mask_pixels > MAX_STORED_PIXELS {
+            return Err(limit(
+                "Retained inline mask samples exceed their unchanged pixel budget",
+            ));
+        }
+        if total > retained_maximum {
             return Err(limit(&format!(
-                "Retained layer and mask pixels exceed {MAX_STORED_PIXELS}"
+                "Retained layer and mask pixels exceed {retained_maximum}"
             )));
         }
         records.push(r);
     }
+    let links = hierarchy(&records)?;
+    let bottom = &records[0];
+    let physical = bottom.rgb_pixels_without_alpha()
+        && links[0].parent.is_none()
+        && bottom.mask.is_none()
+        && !bottom.clipped
+        && bottom.opacity == 255
+        && bottom.blend == BlendMode::Normal;
+    let background = if physical {
+        let [top, left, bottom_edge, right] = bottom.bounds;
+        if left < 0
+            || top < 0
+            || right > width as i32
+            || bottom_edge > height as i32
+            || !bottom.knockout_target.is_none()
+        {
+            return Err(unsupported(
+                "The RGB-only bottom layer has off-canvas pixels or a knockout on the background itself. Its native background appearance cannot be preserved.",
+            ));
+        }
+        Some(crate::backgrounds::Background {
+            item_id: bottom.identity(0),
+            matte: [255; 3],
+            fixed_pixel_bounds: Some([left, top, right - left, bottom_edge - top]),
+            inactive_fill_byte: (bottom.fill != 255).then_some(bottom.fill),
+        })
+    } else {
+        None
+    };
+    if records
+        .iter()
+        .enumerate()
+        .any(|(i, record)| record.background_protection && !(i == 0 && physical))
+    {
+        return Err(unsupported(
+            "Partial layer locks outside an opaque native background have no supported editable mapping",
+        ));
+    }
+    let mut pixel_bounds = Vec::with_capacity(records.len());
+    let mut white_extensions = Vec::new();
+    for (index, record) in records.iter().enumerate() {
+        let [top, left, bottom, right] = record.bounds;
+        let mut output = record.bounds;
+        // RGB has no transparent exterior. A fixed background supplies white
+        // through its canvas matte. Ordinary pixel layers need those samples.
+        if record.rgb_pixels_without_alpha() && !(index == 0 && physical) {
+            output = [
+                top.min(0),
+                left.min(0),
+                bottom.max(height as i32),
+                right.max(width as i32),
+            ];
+            if output != record.bounds {
+                let expanded = size(
+                    (output[3] - output[1]) as u32,
+                    (output[2] - output[0]) as u32,
+                    retained_maximum,
+                    version,
+                )?;
+                total += expanded - (right - left) as usize * (bottom - top) as usize;
+                white_extensions.push(json!({"item_id":record.identity(index),"source_bounds":record.bounds,"pixel_bounds":output}));
+            }
+        }
+        pixel_bounds.push(output);
+    }
+    if total > retained_maximum {
+        return Err(limit(
+            "Opaque RGB layer extensions exceed the retained pixel budget",
+        ));
+    }
     budget.pixels += total + canvas;
-    if budget.pixels > MAX_DECODED_BYTES / 4 {
+    budget.retained_pixels += total;
+    if options.native && budget.retained_pixels > retained_maximum {
+        return Err(limit(
+            "Nested retained layer and mask pixels exceed the native import budget",
+        ));
+    }
+    let decoded_maximum = if options.native {
+        bounds::MAX_NATIVE_DECODED_BYTES
+    } else {
+        MAX_DECODED_BYTES
+    };
+    if budget.pixels > decoded_maximum / 4 {
         return Err(limit(&format!(
             "Nested layered source, mask and merged cache samples exceed {} MiB",
-            MAX_DECODED_BYTES / (1024 * 1024)
+            decoded_maximum / (1024 * 1024)
         )));
     }
-    let parents = hierarchy(&records)?;
     let editable = records.iter().filter(|r| r.kind != Kind::Boundary).count();
     budget.items += editable;
     if budget.items > bounds::MAX_DECODED_ITEMS {
@@ -651,27 +879,52 @@ pub(super) fn document(
         control.check()?;
         let w = (r.bounds[3] - r.bounds[1]) as usize;
         let h = (r.bounds[2] - r.bounds[0]) as usize;
-        let mut rgba = vec![255; w * h * 4];
+        let [top, left, bottom, right] = pixel_bounds[index];
+        let layout = super::native::PixelLayout {
+            source: [w, h],
+            output: [(right - left) as usize, (bottom - top) as usize],
+            offset: [(r.bounds[1] - left) as usize, (r.bounds[0] - top) as usize],
+        };
+        let native_pixel =
+            options.native && r.kind == Kind::Pixel && r.placement.is_none() && r.text.is_none();
+        let mut rgba = if native_pixel {
+            Vec::new()
+        } else {
+            vec![255; layout.output[0] * layout.output[1] * 4]
+        };
+        let mut native_channels = Vec::new();
         let mut mask = None;
         for &(channel, count) in &r.channels {
+            let encoded = super::input::channel(&mut parts.channels, &mut layers, count)?;
             if channel == -2 {
                 let record = r.mask.as_ref().ok_or_else(malformed)?;
-                let values = binary::decode(
-                    layers.take(count)?,
-                    record.width,
-                    record.height,
-                    version,
-                    control,
-                )
-                .map_err(|e| context(e, "Mask samples"))?;
-                mask = Some(record.document_mask(&values, [r.bounds[1], r.bounds[0]]));
+                let values = super::rows::Rows::new(encoded, record.width, record.height, version)
+                    .and_then(|rows| rows.collect(control))
+                    .map_err(|e| context(e, "Mask samples"))?;
+                mask = Some(record.document_mask(&values, [left, top]));
                 continue;
             }
-            let values = binary::decode(layers.take(count)?, w, h, version, control)
+            if native_pixel {
+                native_channels.push((channel, encoded));
+                continue;
+            }
+            let values = super::rows::Rows::new(encoded, w, h, version)
+                .and_then(|rows| rows.collect(control))
                 .map_err(|e| context(e, "Layer samples"))?;
             let c = if channel == -1 { 3 } else { channel as usize };
-            for (p, v) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(values) {
-                p[c] = v;
+            if w != 0 {
+                for (row, values) in values.chunks_exact(w).enumerate() {
+                    let start =
+                        ((row + layout.offset[1]) * layout.output[0] + layout.offset[0]) * 4;
+                    for (p, v) in rgba[start..start + w * 4]
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(values)
+                    {
+                        p[c] = *v;
+                    }
+                }
             }
         }
         if r.kind == Kind::Boundary {
@@ -680,7 +933,7 @@ pub(super) fn document(
         if r.placement.is_some() || r.text.is_some() {
             cache_hashes.insert(r.identity(index), assets::sha256(&rgba));
         }
-        if convert && r.kind == Kind::Pixel && r.text.is_none() {
+        if convert && r.kind == Kind::Pixel && r.text.is_none() && !native_pixel {
             let mut values = rgba.iter().map(|v| *v as f64 / 255.0).collect::<Vec<_>>();
             crate::profiles::convert_f64(
                 &mut values,
@@ -699,13 +952,34 @@ pub(super) fn document(
             }
         }
         let content = match r.kind {
+            Kind::Pixel if native_pixel => serde_json::to_value(
+                budget
+                    .native
+                    .as_mut()
+                    .ok_or_else(malformed)?
+                    .layer(
+                        layout,
+                        native_channels,
+                        version,
+                        profile.as_deref().filter(|_| convert),
+                        control,
+                    )
+                    .map_err(|e| context(e, "Native layer samples"))?,
+            )
+            .map_err(|_| malformed())?,
             Kind::Pixel => {
-                json!({"type":"raster","width":w,"height":h,"rgba_hex":crate::render::hex(&rgba)})
+                json!({"type":"raster","width":layout.output[0],"height":layout.output[1],"rgba_hex":crate::render::hex(&rgba)})
             }
             Kind::Group { isolated } => json!({"type":"group","isolated":isolated}),
             Kind::Boundary => unreachable!(),
         };
-        let mut item:Item=serde_json::from_value(json!({"id":r.identity(index),"parent":parents[index],"name":r.name,"visible":r.visible,"locked":r.locked,"opacity":r.opacity as f64/255.0,"fill_opacity":r.fill as f64/255.0,"transform":[1,0,0,1,r.bounds[1],r.bounds[0]],"mask":mask,"content":content})).map_err(|_|malformed())?;
+        let identity = |i: usize| records[i].identity(i);
+        let mut item:Item=serde_json::from_value(json!({"id":r.identity(index),"parent":links[index].parent.map(identity),"clip_to":links[index].clip_base.map(identity),"name":r.name,"visible":r.visible,"locked":r.locked,"opacity":r.opacity as f64/255.0,"fill_opacity":r.fill as f64/255.0,"transform":[1,0,0,1,left,top],"mask":mask,"content":content})).map_err(|_|malformed())?;
+        item.blend = r.blend;
+        if index == 0 && physical {
+            item.fill_opacity = 1.0;
+        }
+        item.knockout_target = r.knockout_target;
         if let Some(text) = &r.text {
             if let Some(mask) = &mut item.mask
                 && mask.linked
@@ -730,6 +1004,13 @@ pub(super) fn document(
     layers
         .zero_padding(3)
         .map_err(|e| context(e, "Layer section padding"))?;
+    if parts
+        .channels
+        .as_ref()
+        .is_some_and(|channels| !channels.is_empty())
+    {
+        return Err(malformed());
+    }
     let mut overlay = section.section()?;
     if overlay.left() != 0 {
         overlay.take(10)?;
@@ -750,19 +1031,15 @@ pub(super) fn document(
         version,
         reconstructed_text,
     )?;
-    let (merged, padding) = binary::decode_padded(
-        input.take(input.left())?,
+    let (merged_hash, padding) = super::rows::Rows::new(
+        parts.merged,
         width as usize,
         height as usize * channels as usize,
         version,
-        control,
-        depth > 0,
     )
+    .and_then(|rows| rows.digest(depth > 0, control))
     .map_err(|e| context(e, "Merged samples"))?;
-    if merged.len() != canvas * channels as usize {
-        return Err(malformed());
-    }
-    if padding != 0 && !bytes.len().is_multiple_of(1024 * 1024) {
+    if padding != 0 && !parts.source_bytes.is_multiple_of(1024 * 1024) {
         return Err(malformed());
     }
     let requested = records
@@ -803,12 +1080,16 @@ pub(super) fn document(
                 MAX_DECODED_BYTES as f64 / 1_048_576.0
             )));
         }
-        source_receipts.push(json!({"source_id":source_id,"filename":source.filename,"record_version":source.version,
+        let mut receipt = json!({"source_id":source_id,"filename":source.filename,"record_version":source.version,
             "native_source_sha256":assets::sha256(source.bytes),"native_source_bytes":source.bytes.len(),
             "snapshot_sha256":assets::sha256(snapshot.as_bytes()),"width":d.width,"height":d.height,
             "resolution_ppi":d.resolution_ppi,"interpretation":imported["interpretation"],
             "omitted_nonappearance_records":imported["omitted_nonappearance_records"],"embedded_zero_padding":imported["embedded_zero_padding"],
-            "nested_sources":imported["embedded_sources"],"text":imported["text"]}));
+            "nested_sources":imported["embedded_sources"],"text":imported["text"]});
+        if let Some(extensions) = imported.get("opaque_rgb_extensions") {
+            receipt["opaque_rgb_extensions"] = extensions.clone();
+        }
+        source_receipts.push(receipt);
         snapshots.insert(
             source_id.clone(),
             (snapshot, d.width, d.height, d.resolution_ppi),
@@ -868,11 +1149,26 @@ pub(super) fn document(
             "cached_rgba_sha256":cache_hashes.get(&item.id),"cache_used_for_editable_reconstruction":false,
             "sampling":options.sampling,"sharing":options.sharing}));
     }
-    let document:Document=serde_json::from_value(json!({"schema_version":2,"id":id,"kind":"raster","width":width,"height":height,"resolution_ppi":resolution,"color_space":"srgb","items":items,"fonts":fonts})).map_err(|_|malformed())?;
+    let document:Document=serde_json::from_value(json!({"schema_version":2,"resource_profile":options.resource_profile,"id":id,"kind":"raster","width":width,"height":height,"resolution_ppi":resolution,"color_space":"srgb","items":items,"fonts":fonts,"background":background})).map_err(|_|malformed())?;
+    for (i, item) in document.items.iter().enumerate() {
+        if crate::scene::unsupported_group_fill(&document, i) {
+            return Err(unsupported(
+                "Intermediate fill on this pass-through folder depends on the external backdrop",
+            )
+            .at_item(&item.id));
+        }
+    }
     crate::validate(&document)?;
     control.check()?;
-    let mut result = json!({"document":document,"format":if version==Version::Large{"layered_rgb_v2"}else{"layered_rgb_v1"},"file_version":version.number(),"layers":editable,"serialized_records":records.len(),"masked_items":records.iter().filter(|r|r.mask.is_some()).count(),"groups":records.iter().filter(|r|matches!(r.kind,Kind::Group{..})).count(),"source_profile_sha256":profile.as_ref().map(|v|assets::sha256(v)),"interpretation":if convert{"converted_srgb_per_layer"}else if profile.is_some(){"declared_working_srgb"}else{"assumed_srgb"},"merged_cache":{"sample_sha256":assets::sha256(&merged),"used_for_editable_reconstruction":false},"resolution_declared":density_declared,"omitted_nonappearance_records":ignored,"losses":["Creates new layer identities from numeric file IDs; preserves native pixel extents, sibling order, folder hierarchy, Unicode names, visibility, opacity and supported full locks. Folder expansion state is listed as omitted UI metadata. No file is overwritten.","The merged cache is decoded and validated but editable appearance is recomputed from layers. Descriptive/UI/thumbnail records listed in the receipt are not imported as trusted document metadata.","Explicit conversion to working sRGB changes layer RGB before compositing, preserves alpha and can change profile-space blending. It is not a promise of cross-consumer composite equality."]});
+    let mut result = json!({"document":document,"format":if version==Version::Large{"layered_rgb_v2"}else{"layered_rgb_v1"},"file_version":version.number(),"layers":editable,"serialized_records":records.len(),"masked_items":records.iter().filter(|r|r.mask.is_some()).count(),"groups":records.iter().filter(|r|matches!(r.kind,Kind::Group{..})).count(),"source_profile_sha256":profile.as_ref().map(|v|assets::sha256(v)),"interpretation":if convert{"converted_srgb_per_layer"}else if profile.is_some(){"declared_working_srgb"}else{"assumed_srgb"},"merged_cache":{"sample_sha256":merged_hash,"used_for_editable_reconstruction":false},"resolution_declared":density_declared,"omitted_nonappearance_records":ignored,"losses":["Creates new layer identities from numeric file IDs; preserves native pixel extents, sibling order, folder hierarchy, Unicode names, visibility, opacity and supported full locks. Folder expansion state is listed as omitted UI metadata. No file is overwritten.","The merged cache is decoded and validated but editable appearance is recomputed from layers. Descriptive/UI/thumbnail records listed in the receipt are not imported as trusted document metadata.","Explicit conversion to working sRGB changes layer RGB before compositing, preserves alpha and can change profile-space blending. It is not a promise of cross-consumer composite equality."]});
     result["embedded_zero_padding"] = json!(padding);
+    if !white_extensions.is_empty() {
+        result["opaque_rgb_extensions"] = json!(white_extensions);
+        result["losses"].as_array_mut().unwrap().push(json!("RGB-only ordinary pixel layers have an opaque white exterior. Their samples cover the union of the canvas and source rectangle. opaque_rgb_extensions reports both rectangles in top, left, bottom, right order."));
+    }
+    if let Some(untagged) = untagged_rgb {
+        result["source_declares_untagged_rgb"] = json!(untagged);
+    }
     if !text_receipts.is_empty() {
         result["losses"].as_array_mut().unwrap().push(json!("Text is reconstructed with explicitly chosen pinned fonts and engine shaping, metrics and antialiasing. Native point baselines are retained; the visible, unwrapped engine frame has a nominal one-pixel extent. Source glyph caches and inherited layout are not used. RGB fills are quantized to eight bits. Native layout or pixel equality is not promised."));
     }

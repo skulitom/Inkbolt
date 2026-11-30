@@ -4,12 +4,16 @@ use crate::{Error, limits, schema};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fmt::Write};
 
-pub(super) fn command(value: &Value) -> Option<String> {
-    value
-        .get("command")?
-        .as_str()
-        .filter(|name| name.len() <= limits::schema::MAX_SELECTOR_BYTES)
-        .map(str::to_owned)
+pub(super) fn command_name_required() -> Error {
+    let mut error = Error::new(
+        "INVALID_REQUEST",
+        "Set the top-level command field to a command name. Run details.schema_lookup to list commands.",
+    );
+    error.details = Some(Box::new(json!({
+        "reason":"command_name_required","field":"command","expected":{"type":"string"},
+        "schema_lookup":{"command":"schema.lookup","name":"index"}
+    })));
+    error
 }
 
 struct Message(String);
@@ -85,7 +89,29 @@ fn missing_field(command: &str, field: &str) -> Option<Value> {
     Some(details)
 }
 
-pub(super) fn invalid_arguments(command: Option<&str>, cause: serde_json::Error) -> Error {
+pub(super) fn decode(value: Value, command: Option<&str>) -> Result<crate::Request, Error> {
+    let export_to_file = command == Some("document.export")
+        && ["output", "file_name", "output_root"]
+            .into_iter()
+            .any(|field| value.get(field).is_some());
+    serde_json::from_value(value).map_err(|cause| {
+        if export_to_file {
+            let mut error = Error::new(
+                "INVALID_REQUEST",
+                "To save a file, use document.publish with document and output. Put format, file_name and any pdf_options inside output. Choose a new filename.",
+            );
+            error.details = Some(Box::new(json!({
+                "reason":"export_file_destination",
+                "schema_lookup":{"command":"schema.lookup","name":"document.publish","select":"field:output"}
+            })));
+            error
+        } else {
+            invalid_arguments(command, cause)
+        }
+    })
+}
+
+fn invalid_arguments(command: Option<&str>, cause: serde_json::Error) -> Error {
     let command = command.filter(|name| schema::request_variant(name).is_some());
     let mut fallback = Error::new(
         "INVALID_REQUEST",
@@ -97,11 +123,22 @@ pub(super) fn invalid_arguments(command: Option<&str>, cause: serde_json::Error)
         return fallback;
     };
     let mut message = Message(String::new());
-    // Serde's pinned missing-field wording is only a hint. Accept its field name
-    // only when the generated schema confirms it is required; any other wording
-    // or ambiguity falls back to a working lookup, never guessed execution.
+    // Match the pinned decoder's complete enum rejection. Confirm missing-field
+    // names against the generated schema before returning them to the caller.
     if write!(&mut message, "{cause}").is_err() {
         return fallback;
+    }
+    if message.0 == "unknown variant `cmyk`, expected `srgb` or `linear_srgb`" {
+        let mut error = Error::new(
+            "INVALID_REQUEST",
+            "Use srgb or linear_srgb for color_space. For a CMYK vector sheet, set vector_canvas.process_space to cmyk.",
+        );
+        error.details = Some(Box::new(json!({
+            "reason":"invalid_working_space","field":"color_space",
+            "expected":{"enum":["srgb","linear_srgb"]},
+            "schema_lookup":{"command":"schema.lookup","name":"document","select":"ColorSpace"}
+        })));
+        return error;
     }
     let Some(field) = message
         .0

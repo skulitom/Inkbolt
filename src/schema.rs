@@ -3,6 +3,9 @@ use crate::{Error, Request};
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeSet, sync::OnceLock};
 
+mod examples;
+mod fields;
+
 pub use crate::limits::schema::OUTLINE_BYTES;
 const TYPES: &[(&str, &str)] = &[
     ("document", "Document"),
@@ -85,6 +88,9 @@ fn abbreviate(value: &mut Value) {
 }
 
 fn complete(mut value: Value, compact: bool) -> Value {
+    if value.is_boolean() {
+        return value;
+    }
     value.as_object_mut().unwrap().remove("$defs");
     if compact {
         abbreviate(&mut value);
@@ -111,13 +117,17 @@ fn complete(mut value: Value, compact: bool) -> Value {
     value
 }
 
-pub(crate) fn typed_arguments(command: &str, compact: bool) -> Option<Value> {
+fn argument_root(command: &str) -> Option<Value> {
     let mut value = request_variant(command)?.clone();
     value["properties"].as_object_mut()?.remove("command");
     if let Some(required) = value.get_mut("required").and_then(Value::as_array_mut) {
         required.retain(|v| v != "command");
     }
-    Some(complete(value, compact))
+    Some(value)
+}
+
+pub(crate) fn typed_arguments(command: &str, compact: bool) -> Option<Value> {
+    Some(complete(argument_root(command)?, compact))
 }
 
 pub(crate) fn request_variant(command: &str) -> Option<&'static Value> {
@@ -127,11 +137,115 @@ pub(crate) fn request_variant(command: &str) -> Option<&'static Value> {
         .find(|v| v["properties"]["command"]["const"] == command)
 }
 
-pub fn arguments(command: &str, compact: bool) -> Option<Value> {
-    let mut value = typed_arguments(command, false)?;
+fn described_root(command: &str) -> Option<Value> {
+    let mut value = argument_root(command)?;
     crate::request::describe_arguments(&mut value);
     crate::responses::describe(command, &mut value);
-    Some(complete(value, compact))
+    Some(value)
+}
+
+pub fn arguments(command: &str, compact: bool) -> Option<Value> {
+    Some(complete(described_root(command)?, compact))
+}
+
+fn input_names(root: &Value, tag: Option<&str>) -> Value {
+    let required = root["required"].as_array();
+    let (required, optional): (Vec<_>, Vec<_>) = root["properties"]
+        .as_object()
+        .expect("generated arguments have named properties")
+        .keys()
+        .filter(|key| Some(key.as_str()) != tag)
+        .partition(|key| required.is_some_and(|list| list.iter().any(|v| v == key.as_str())));
+    json!({"required":required,"optional":optional})
+}
+
+fn command_fields(select: Option<&str>, workspace: bool) -> Result<Value, Error> {
+    let mut rows = Map::new();
+    for name in commands().filter(|name| {
+        select.is_none_or(|query| match query.strip_prefix("field:") {
+            Some(command) => *name == command,
+            None => *name == query || name.split('.').next() == Some(query),
+        })
+    }) {
+        let mut root = described_root(name).expect("listed command has an argument schema");
+        if workspace {
+            crate::workspace::describe_essentials(&mut root);
+        }
+        rows.insert(name.into(), input_names(&root, None));
+    }
+    if rows.is_empty() {
+        return Err(Error::new(
+            "INVALID_REQUEST",
+            "Unknown command or family. Choose a command from schema.lookup with name index, or its family before the first dot.",
+        ));
+    }
+    Ok(
+        json!({"name":"command.fields","select":select,"detail":"command_fields","workspace":workspace,
+        "commands":rows,"usage":"For types, defaults and nested choices, look up the command by name. Select field:NAME for one input."}),
+    )
+}
+
+/// Keep command fields and small scalar choices visible while moving the
+/// larger action/review/delivery trees behind an executable schema selector.
+/// This changes discovery only; execution still uses the complete Request.
+pub(crate) fn essential_arguments(command: &str) -> Option<Value> {
+    let mut value = arguments(command, true)?;
+    for field in ["action", "options", "output"] {
+        let Some(property) = value["properties"].get_mut(field) else {
+            continue;
+        };
+        let Some(definition) = property
+            .get("$ref")
+            .and_then(Value::as_str)
+            .and_then(|reference| reference.strip_prefix("#/$defs/"))
+        else {
+            continue;
+        };
+        let mut deferred = json!({"type":"object", "description":format!(
+            "Fields: schema.lookup name {command:?}, select {definition:?}. Select a listed variant if outlined. Full runtime validation applies."
+        ), "x-inkbolt-schema":{"name":command,"select":definition}});
+        if let Some(default) = property.get("default") {
+            deferred["default"] = default.clone();
+        }
+        *property = deferred;
+    }
+    Some(complete(value, true))
+}
+
+/// MCP already identifies the schema dialect; generated titles and repeated
+/// dialect annotations add no validation information. Retain defaults and all
+/// structural constraints, including the complete reference alternatives.
+pub(crate) fn strip_catalog_metadata(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    object.remove("$schema");
+    object.remove("title");
+    for (key, child) in object {
+        match key.as_str() {
+            "properties" | "patternProperties" | "$defs" | "dependentSchemas" => {
+                if let Some(schemas) = child.as_object_mut() {
+                    schemas.values_mut().for_each(strip_catalog_metadata);
+                }
+            }
+            "oneOf" | "anyOf" | "allOf" | "prefixItems" => {
+                if let Some(schemas) = child.as_array_mut() {
+                    schemas.iter_mut().for_each(strip_catalog_metadata);
+                }
+            }
+            "items"
+            | "additionalProperties"
+            | "not"
+            | "if"
+            | "then"
+            | "else"
+            | "contains"
+            | "propertyNames"
+            | "unevaluatedProperties"
+            | "unevaluatedItems" => strip_catalog_metadata(child),
+            _ => {}
+        }
+    }
 }
 
 fn variants(value: &Value) -> Vec<(&str, &str, &Value)> {
@@ -169,6 +283,57 @@ fn variant_path(prefix: Option<&str>, tag: &str) -> String {
         Some(prefix) => format!("{prefix}/{tag}"),
         None => tag.to_owned(),
     }
+}
+
+fn select_component<'a>(
+    value: &'a Value,
+    shape: &'a Value,
+    prefix: Option<&str>,
+    segment: &str,
+) -> Option<(&'a Value, String)> {
+    if let Some(field) = segment.strip_prefix("field:") {
+        return Some((
+            shape.get("properties")?.get(field)?,
+            variant_path(prefix, segment),
+        ));
+    }
+    if let Some((_, _, variant)) = variants(shape)
+        .into_iter()
+        .find(|(_, tag, _)| *tag == segment)
+    {
+        return Some((variant, variant_path(prefix, segment)));
+    }
+    if let Some(definition) = value["$defs"].get(segment) {
+        return Some((definition, segment.to_owned()));
+    }
+    let properties = shape.get("properties")?.as_object()?;
+    // A caller may know the action tag before knowing which field owns it.
+    // Only one direct field may supply that exact variant.
+    let mut matches = properties.iter().flat_map(|(field, property)| {
+        variants(fields::shape(property, &value["$defs"]))
+            .into_iter()
+            .filter(move |(_, tag, _)| *tag == segment)
+            .map(move |(_, _, variant)| (field, variant))
+    });
+    let first_variant = matches.next();
+    if let Some(property) = properties.get(segment) {
+        // After the first selection, an exact field name is enough unless
+        // another field also exposes it as a variant of the current object.
+        let parent = prefix?;
+        if first_variant.is_some() {
+            return None;
+        }
+        return Some((
+            property,
+            variant_path(Some(parent), &format!("field:{segment}")),
+        ));
+    }
+    let (field, variant) = first_variant?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let route = variant_path(prefix, &format!("field:{field}/{segment}"));
+    Some((variant, route))
 }
 
 fn selector_suggestion(value: &Value, prefix: Option<&str>, selector: &str) -> Option<String> {
@@ -221,20 +386,80 @@ pub(crate) fn lookup_in_workspace(
             ),
         ));
     }
-    if name == "index" {
+    if name == "operation.fields" {
+        if force_full || select.is_some_and(|s| s.trim().is_empty()) {
+            return Err(Error::new(
+                "INVALID_REQUEST",
+                "Omit select or supply part of an operation name. For a full operation schema, use name operation and select its exact name.",
+            ));
+        }
+        let operations: Map<_, _> = variants(&full()["$defs"]["Operation"])
+            .into_iter()
+            .filter(|(_, op, _)| select.is_none_or(|query| op.contains(query)))
+            .map(|(tag, op, schema)| (op.to_owned(), input_names(schema, Some(tag))))
+            .collect();
+        return Ok(
+            json!({"name":name,"select":select,"detail":"operation_fields","operations":operations,
+            "usage":"Each key is an op value. Look up name operation with that key as select for its validation schema. Omit select here to list all edits."}),
+        );
+    }
+    if name == "command.fields" {
+        if force_full {
+            return Err(Error::new(
+                "INVALID_REQUEST",
+                "Look up a command by name for its full validation schema",
+            ));
+        }
+        return command_fields(select, workspace);
+    }
+    if matches!(
+        name,
+        "index"
+            | "vector.quickstart"
+            | "svg.quickstart"
+            | "image.quickstart"
+            | "screen.quickstart"
+            | "handoff.quickstart"
+    ) {
         if select.is_some() || force_full {
             return Err(Error::new(
                 "INVALID_REQUEST",
-                "The schema index has no select or full option",
+                format!("The schema {name} has no select or full option"),
             ));
+        }
+        if name == "vector.quickstart" {
+            return Ok(examples::vector_quickstart());
+        }
+        if name == "svg.quickstart" {
+            return Ok(json!({"name":name,"detail":"examples",
+                "guide":include_str!("../docs/SVG_EDIT_EXAMPLE.md")}));
+        }
+        if name == "image.quickstart" {
+            return Ok(examples::image_quickstart());
+        }
+        if name == "screen.quickstart" {
+            return Ok(examples::screen_quickstart());
+        }
+        if name == "handoff.quickstart" {
+            return Ok(examples::handoff_quickstart());
         }
         return Ok(
             json!({"detail":"index", "commands":commands().collect::<Vec<_>>(),
             "types":TYPES.iter().map(|(alias, _)| alias).collect::<Vec<_>>(),
-            "usage":"Choose a command or type as name. Large schemas return an outline; select a listed variant/definition, or request full:true."}),
+            "example_queries":examples::queries(), "vector_quickstart":lookup_request("vector.quickstart", None),
+            "svg_quickstart":lookup_request("svg.quickstart", None),
+            "image_quickstart":lookup_request("image.quickstart", None),
+            "screen_quickstart":lookup_request("screen.quickstart", None),
+            "handoff_quickstart":lookup_request("handoff.quickstart", None),
+            "command_fields":lookup_request("command.fields", Some("session")),
+            "operation_fields":lookup_request("operation.fields", Some("fill")),
+            "usage":"Use command.fields for command inputs, or operation.fields to find edits whose names contain select. Look up a command or type by name for details. Use full:true for a validation schema."}),
         );
     }
-    let mut value = if let Some((_, definition)) = TYPES.iter().find(|(alias, _)| *alias == name) {
+    let root_type = TYPES
+        .iter()
+        .find_map(|&(alias, definition)| (alias == name).then_some(definition));
+    let mut value = if let Some(definition) = root_type {
         complete(full()["$defs"][definition].clone(), false)
     } else {
         arguments(name, false).ok_or_else(|| {
@@ -248,57 +473,107 @@ pub(crate) fn lookup_in_workspace(
             error
         })?
     };
+    if workspace {
+        crate::workspace::describe(&mut value);
+    }
     let mut prefix: Option<String> = None;
     if let Some(selector) = select {
-        for segment in selector.split('/') {
-            let selected = variants(&value)
-                .into_iter()
-                .find(|(_, tag, _)| *tag == segment)
-                .map(|(_, tag, v)| (v.clone(), variant_path(prefix.as_deref(), tag)))
-                .or_else(|| {
-                    value.get("$defs").and_then(|d| d.get(segment))
-                        .map(|v| (v.clone(), segment.to_owned()))
-                })
+        let mut components = selector.split('/').peekable();
+        if let Some(root) = root_type
+            && value["$defs"].get(root).is_none()
+        {
+            // The selected type is already at the root. Recursive definitions
+            // keep their existing routes and advertised child selectors.
+            components.next_if_eq(&root);
+        }
+        for segment in components {
+            let shape = fields::shape(&value, &value["$defs"]);
+            let (selected, route) = select_component(&value, shape, prefix.as_deref(), segment)
+                .filter(|(_, route)| route.len() <= crate::limits::schema::MAX_SELECTOR_BYTES)
                 .ok_or_else(|| {
                     let mut error = Error::new(
                         "SCHEMA_NOT_FOUND",
-                        "Each select component must name a listed variant or reachable definition; use details.schema_lookup for valid choices",
+                        "Use field:NAME, a listed variant or a reachable definition in each select component. See details.schema_lookup for choices.",
                     );
                     let mut details = json!({"field":"select", "schema_lookup":lookup_request(name, prefix.as_deref())});
-                    if let Some(suggestion) = selector_suggestion(&value, prefix.as_deref(), segment) {
+                    let suggestion = selector_suggestion(&value, prefix.as_deref(), segment)
+                        .or_else(|| shape.get("properties")?.get(segment)
+                            .map(|_| variant_path(prefix.as_deref(), &format!("field:{segment}"))));
+                    if let Some(suggestion) = suggestion.filter(|s| s.len() <= crate::limits::schema::MAX_SELECTOR_BYTES) {
                         details["suggested_lookup"] = lookup_request(name, Some(&suggestion));
                     }
                     error.details = Some(Box::new(details));
                     error
                 })?;
-            // Every reachable definition is also reachable from the named root.
-            // Resetting its route avoids growing paths when definitions recur.
-            prefix = Some(selected.1);
-            value = complete(selected.0, false);
-        }
-    }
-    if workspace {
-        crate::workspace::describe(&mut value);
-    }
-    let bytes = serde_json::to_vec(&value).unwrap().len();
-    if force_full || bytes <= OUTLINE_BYTES {
-        return Ok(
-            json!({"name":name, "select":select, "detail":"full", "schema":value, "schema_bytes":bytes}),
-        );
-    }
-    let fields: Vec<Value> = value.get("properties").and_then(Value::as_object).into_iter().flat_map(|m| m.iter()).map(|(field, property)| {
-        let mut summary = json!({"name":field, "required":value["required"].as_array().is_some_and(|a| a.iter().any(|v| v == field))});
-        for key in ["type", "$ref", "description", "const", "default"] {
-            if let Some(v) = property.get(key) {
-                summary[key] = v.clone();
+            prefix = Some(route);
+            value = complete(selected.clone(), false);
+            if workspace {
+                crate::workspace::describe(&mut value);
             }
         }
-        summary
-    }).collect();
-    Ok(
-        json!({"name":name, "select":select, "detail":"outline", "schema_bytes":bytes,
-        "fields":fields, "variants":variants(&value).iter().map(|(field, tag, _)| json!({"field":field,"value":tag,"select":variant_path(prefix.as_deref(), tag)})).collect::<Vec<_>>(),
+    }
+    let example = examples::for_schema(name, prefix.as_deref(), &value);
+    let bytes = serde_json::to_vec(&value).unwrap().len();
+    if force_full || bytes <= OUTLINE_BYTES {
+        return examples::attach(
+            json!({"name":name, "select":select, "detail":"full", "schema":value, "schema_bytes":bytes}),
+            example,
+        );
+    }
+    let shape = fields::shape(&value, &value["$defs"]);
+    let mut outline = json!({"name":name, "select":select, "detail":"outline", "schema_bytes":bytes,
+        "fields":fields::outline(shape, &value["$defs"], prefix.as_deref()), "variants":variants(shape).iter().map(|(field, tag, _)| json!({"field":field,"value":tag,"select":variant_path(prefix.as_deref(), tag)})).collect::<Vec<_>>(),
         "definitions":value.get("$defs").and_then(Value::as_object).map(|m| m.keys().collect::<Vec<_>>()).unwrap_or_default(),
-        "usage":"This is an outline, not a validation schema. Keep name and use a variant's select value or a listed definition name. Select components separated by / follow nested variants/definitions. Repeat this lookup with full:true for the complete schema."}),
-    )
+        "usage":"Keep name and use a field or variant's select value, or a listed definition. Join components with / to follow nested fields and variants. Use full:true for the complete validation schema."});
+    if variants(&value).is_empty()
+        && let Some(choices) = fields::alternatives(&value)
+    {
+        outline["anyOf"] = choices;
+    }
+    examples::attach(outline, example)
+}
+
+#[cfg(test)]
+mod essentials_tests {
+    use super::*;
+
+    #[test]
+    fn direct_variant_requires_one_immediate_field_and_preserves_explicit_names() {
+        let tagged = json!({"oneOf":[{"properties":{"type":{"const":"edit"}}}]});
+        let mut schema = json!({"properties":{"action":tagged}});
+        let select =
+            |s: &Value, tag: &str| select_component(s, s, None, tag).map(|(_, route)| route);
+        assert_eq!(
+            select(&schema, "edit").as_deref(),
+            Some("field:action/edit")
+        );
+        assert_eq!(select(&schema, "Edit"), None);
+        schema["properties"]["another"] = tagged.clone();
+        assert_eq!(select(&schema, "edit"), None);
+        schema["properties"]["another"] = json!({"properties":{"nested":tagged}});
+        assert_eq!(
+            select(&schema, "edit").as_deref(),
+            Some("field:action/edit")
+        );
+        schema["properties"]["edit"] = json!({"type":"string"});
+        assert_eq!(select(&schema, "edit"), None);
+        schema["$defs"]["edit"] = json!({"type":"integer"});
+        assert_eq!(select(&schema, "edit").as_deref(), Some("edit"));
+    }
+
+    #[test]
+    fn essentials_metadata_keeps_named_fields_and_literal_values() {
+        let mut schema = json!({"title":"schema title","$schema":"dialect","type":"object",
+            "properties":{"title":{"type":"string","title":"property title"},
+                "$schema":{"type":"string"}},"required":["title","$schema"],
+            "default":{"title":"authored","$schema":"retained"},
+            "const":{"title":"literal"},"enum":[{"title":"choice"}]});
+        let before = schema.clone();
+        strip_catalog_metadata(&mut schema);
+        assert_eq!(schema["properties"]["title"], json!({"type":"string"}));
+        assert_eq!(schema["properties"]["$schema"], json!({"type":"string"}));
+        for key in ["default", "const", "enum", "required"] {
+            assert_eq!(schema[key], before[key]);
+        }
+    }
 }

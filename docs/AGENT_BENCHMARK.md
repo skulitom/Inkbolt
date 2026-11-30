@@ -5,20 +5,21 @@ external-client trials for the fixed
 B01-B20 tasks in [the readiness plan](AGENT_READINESS.md). Twenty
 adapters exercise real CLI and compact MCP commands with independent output,
 structure, resource, history and source-preservation checks. B20 also exercises
-an explicitly selected local Cutbolt installation. This advances A1; it does not establish
-autonomous agent success, a matched Cutbolt comparison or complete readiness.
+an explicitly selected local Cutbolt installation.
 `--arm reference` is the existing default. B01-B16 and B20 support `--arm model` and
 `--arm baseline`, with an [external driver/capture contract](BENCHMARK_DRIVER.md).
 B17-B19 support the model arm; their engine-specific baselines remain explicitly not
-applicable. B19 and B20 external execution requires Windows. Full matched-trial
-acceptance remains open.
+applicable. B19 and B20 external execution requires Windows.
 
 Use the [matched comparison tool](BENCHMARK_COMPARISON.md) to compare retained
 external model/baseline reports. It preserves all task IDs and failures, separates
 artifact checks from engine guarantees, and keeps missing usage unknown.
 Synthetic comparisons cannot establish model performance or the W2 acceptance gate.
-The [recorded genuine B02 results](BENCHMARK_RESULTS.md) cover two five-pair evaluations;
-the remaining task inventory and full acceptance are still open.
+On one Inkbolt 0.85.1 executable, the public importer rejudged five genuine
+model trials for each of the twenty tasks and five baseline trials for each
+of the seventeen applicable tasks. The results include the print failures,
+the separate failed recovery launches and the comparison that sets the next
+interface priority. [Results by task](BENCHMARK_RESULTS.md#twenty-tasks-on-one-inkbolt-build)
 
 ## Running and preserving evidence
 
@@ -67,7 +68,10 @@ the versioned [prompt](../tools/benchmark_prompts/B01.md), reference solving and
 judging. The judge reads `editable.json` and `preview.png`, accepts solver-chosen
 document/object/font-binding IDs, validates the snapshot and independently checks
 both delivered pixels and a fresh rendering against authored geometry. Prompt and
-source hashes must remain unchanged. Tests alter names, geometry, visibility,
+source hashes must remain unchanged. The structure check counts the three editable
+rectangles and two labels inside native groups and checks their positions in
+document coordinates. The five objects and their ancestors must be visible and
+unlocked. Tests alter names, geometry, visibility,
 fonts, images and inputs. Its named font adds an optional public OpenType name
 table so the same original outlines work in the pinned SVG baseline renderer;
 older unnamed fixtures retain their exact bytes. Prompt version 2 describes both
@@ -497,6 +501,17 @@ Complete print/interchange scope remains governed by the original feature regist
   B20 separately reports `consumer_peak_tree_commit_bytes`, the maximum of the
   consumer's per-call aggregate job peaks. It is not combined with individual
   Inkbolt process peaks or presented as whole-machine memory.
+- Linux reference CLI and persistent MCP trials record separate lifetime RSS
+  through the [isolated supervisor](WORKLOAD_MEASUREMENT.md#linux-synchronous-command-memory).
+  MCP `server_memory` retains the raw observation; `resident_memory_complete`
+  and `peak_resident_bytes` summarize consistent positive observations with their
+  method, scope and supervisor source hash. The server peak includes its judging
+  calls and the declared pre-exec footprint; separate judge-only CLI processes
+  remain excluded. A stop request lets the supervisor kill/reap the server and
+  retain its peak, while forced shutdown still fails the task's clean-exit check.
+  Imported model captures do not acquire engine RSS from a later judge run.
+  Windows commit budgets, B10 acceptance, macOS memory and Linux regression gates
+  remain separate; RSS cannot satisfy a committed-memory requirement.
 - Per-task distributions include every measured attempt, with count, minimum,
   median, maximum and population standard deviation. Success/failure/open counts
   remain alongside them. Unknown token use, model calls and autonomous-agent time
@@ -513,7 +528,11 @@ retain their own baselines and budgets; task timings here do not replace them.
 Use `python tools/verify.py --only test_agent_benchmark` for the common adapters.
 Use `--only test_benchmark_diagram` for the separated B01 contract.
 The photo and recovery workflows have focused `test_agent_benchmark_photo` and
-`test_agent_benchmark_recovery` modules. `test_agent_benchmark_handoff` checks
+`test_agent_benchmark_recovery` modules. During B19, the scripted clients repeat
+a `job.wait` observation if the queue returns `JOB_BUSY`. Each retry retains
+the request, response and traffic counts within the original 25-second deadline.
+The required terminal state and publication checks still apply.
+`test_agent_benchmark_handoff` checks
 fail-closed dependencies, independent alpha/time expectations and owned process
 accounting/cleanup without external media tools. It does not substitute for B20:
 run the release driver with `--task B20 --repetitions 1` and all three executable

@@ -71,6 +71,13 @@ not transferred by the flattened PNGs; keep the source master.
 
 ## Linked revisions
 
+For an executable two-frame example on a source build, look up
+`handoff.quickstart` with `schema.lookup`. To retain an export pin from the
+CLI, read the JSON reply and save the object at `reply["result"]["handoff"]`.
+That object contains `sha256` and `manifest`. Pass it directly as `handoff`
+when inspecting the delivery and as `previous` when exporting its successor.
+The adjacent `files` array carries the bytes to write to the delivery folder.
+
 Pass the complete previous pinned `handoff` as `previous` when exporting an edited
 source. The engine verifies its manifest digest and contract, requires the same
 `link_key` and source document ID, and requires a strictly greater source revision.
@@ -90,6 +97,27 @@ the version-1 predecessor relation specifically tracks edited source revisions.
 two pinned still revisions followed by an ordered sequence, verifies the old
 delivery after the edits and checks source history. Optional `--cutbolt EXE`
 inspects and renders all three scenes using that local installation.
+
+## Revising a Windows delivery on Linux
+
+Windows and WSL Linux reopened the original and revised handoffs from all
+five Inkbolt B20 agent trials. Both native executables verified the manifests,
+files and frame schedule. Each then moved the first frame's artwork four
+more pixels to the right and exported revision 2 with revision 1 as its
+explicit predecessor. Reusing revision 1 as its own successor returned
+`HANDOFF_CONFLICT` on both hosts.
+
+Each third delivery contained the same five files byte for byte on both
+hosts. Independent PNG decoding confirmed the new eight-pixel offset, the
+unchanged second frame and the original alpha samples. Both earlier delivery
+directories retained all their original file hashes.
+
+A separate native Linux decoder read all 45 movies produced by the ten
+Windows Inkbolt and no-engine trials. It checked all 700 frames against the
+source colors, alpha, edit and 25 fps clock. The 1,344,000 stereo sample
+frames were silent at 48 kHz. The original, revised and undone timelines
+were checked wherever required by the corresponding task. The model
+sessions and consumer process controls ran on Windows. [Task and comparison](BENCHMARK_RESULTS.md#twenty-tasks-on-one-inkbolt-build)
 
 ## Bounds and evidence
 

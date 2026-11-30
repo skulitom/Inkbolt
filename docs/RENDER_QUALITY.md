@@ -86,6 +86,42 @@ complete A5 acceptance or full nonlocal filtering support.
 
 `tests/test_tiled_filters.py` checks an independent rational alpha convolution across tile and viewport edges, stacked container filters, masks, padding, supersampling, spatial selection, native precision and shortened floating-point TIFF bands. Its original 1920x1080 RGBA16 workload checks every channel against integer 3x3 convolution before and after a four-block-boundary patch and in historical output. Source bytes remain unchanged. The separate `native-filter-v1` measurements and regression budget retain the original unsupported-output failure; they do not replace the other scale suites or establish complete A5 acceptance.
 
+## Compositing over a transparent backdrop
+
+When a pixel in the backdrop is fully transparent, its blend-mode contribution
+has zero weight. Inkbolt skips that calculation and composites the source at
+its effective opacity. This applies to the first visible paint on a clear
+canvas and to clear pixels in an intermediate surface.
+
+Five alternating runs of each development build measured the time from
+starting the CLI to receiving the complete tiled PNG export. Both used the
+same native filesystem. Each page contained a solid rectangle filling the
+canvas. [Renderer change](https://github.com/skulitom/Inkbolt/commit/1601603df4288007666012f848553e8454d61a85)
+
+| Canvas | Windows before, s | Windows after, s | Linux before, s | Linux after, s |
+| --- | ---: | ---: | ---: | ---: |
+| 1080 × 1080 | 1.204 | 0.800 | 1.195 | 0.793 |
+| 2480 × 3508 | 8.870 | 5.861 | 8.854 | 5.870 |
+
+Every pixel in both page sizes matched its independently specified RGBA value.
+Another 52 requests exercised all 26 blend modes with transparent and partly
+painted backdrops. For all 54 cases, the complete JSON responses and encoded
+PNGs were byte-identical across the two builds on Windows and Linux.
+
+Windows and Linux each passed all 297 local verification stages. At the same
+commit, hosted Windows, Linux, Apple silicon and Intel macOS each passed all
+297 source stages. The Intel Mac passed both the print export and the dense
+Boolean refusal within their original deadlines. [Three-platform CI](https://github.com/skulitom/Inkbolt/actions/runs/45141383504) · [Intel Mac source checks](https://github.com/skulitom/Inkbolt/actions/runs/45141403825/job/137580022669)
+
+The preceding Intel run exceeded the 20-second deadline for the print export.
+The v0.85.1 tag predates this optimization. To rerun the print check locally,
+use the following selector. On WSL, substitute `tools/verify_wsl.py`.
+[Earlier Intel source run](https://github.com/skulitom/Inkbolt/actions/runs/45130139707)
+
+```sh
+python tools/verify.py --only test_tiled_render.TiledRenderTests.test_social_and_print_dimensions_are_fully_evaluated
+```
+
 ## Tiled layer effects
 
 Tiled composition also supports the existing `shadow`, `lit_shadow`, `stroke` and `overlay` operators with retained fill/overall opacity, effect scale, contour, lighting, enable state and paints. Effects share the original immutable alpha: the maximum effect support adds to sequential filter support and cumulative ancestor support. Expanded regions preserve global paint/mask coordinates, clipping, knockout shape and the true viewport boundary. Actual selected tile visits and shortened native TIFF bands contribute to the existing effect, total-work and memory bounds.
@@ -94,7 +130,7 @@ An unblurred integer-offset shadow borrows alpha and reads one exact source tap,
 
 `tests/test_tiled_effects.py` covers rational alpha across tile/viewport boundaries, fractional shadows, strokes and contours, nested filters/effects, transformed gradient paints, masks, clipping, knockout, spatial selection, padding/supersampling, native precision, shortened TIFF bands, cancellation and limit rejection. The original two-megapixel translucent native shadow workload checks initial, patched and historical pixels against integer source-over arithmetic. Only mathematically exact half-code results admit either adjacent rounded integer, matching the existing numerical-effect contract; every other channel is exact. Oracle mutation checks reject other one-code changes. The separate `native-shadow-v1` workload retains the prior unsupported-publication failure and does not establish complete A5 acceptance.
 
-Inline native grids decode once for the prepared scene. Immutable byte assets retain their byte buffer, with linear conversion at sampled taps. Stored native grids share the bounded decoded-tile cache described in [native storage](NATIVE_SAMPLE_STORAGE.md); repeated cache misses can still reach its explicit decode-work limit. Scenes with at least 128 expanded items use an 8×8 spatial index. Conservative transformed control bounds and descendant unions retain original composition order, isolation, knockout, scalar masks and clipping adjacency. World transforms and clipping bindings are prepared once. Curves, stroke outlines, glyphs and ordinary clips retain bounded shape coverage so small compositor tiles do not independently clip those curves. Compound clips retain their original boolean evaluator. The index and coverage are rebuilt for each prepared render, including historical or edited revisions; there is no persistent cache.
+Inline native grids decode once for the prepared scene. Immutable byte assets retain their byte buffer, with linear conversion at sampled taps. Stored native grids share the bounded decoded-tile cache described in [native storage](NATIVE_SAMPLE_STORAGE.md); repeated cache misses can still reach its explicit decode-work limit. Tiled scenes use an 8×8 spatial index when they have at least 128 expanded items or their whole-canvas paint/mask estimate exceeds the paint budget. This admits separated large shapes while real overlap still pays the existing visited-tile work cost. The legacy `render_settings.evaluation_tile_policy` token retains its usual item-count threshold for receipt compatibility; `capabilities.render_quality.evaluation.spatial_index.activation` describes both triggers. Conservative transformed control bounds and descendant unions retain original composition order, isolation, knockout, scalar masks and clipping adjacency. World transforms and clipping bindings are prepared once. Curves, stroke outlines, glyphs and ordinary clips retain bounded shape coverage so small compositor tiles do not independently clip those curves. Compound clips retain their original boolean evaluator. The index and coverage are rebuilt for each prepared render, including historical or edited revisions; there is no persistent cache.
 
 The index allows at most 1,048,576 item-to-cell memberships; prepared shape coverage allows at most 67,108,864 aggregate alpha pixels. Its retained storage and preparation scratch count against the existing aggregate render memory limit. Visited tile pixels, padding alignment, outline scans, paints, reconstruction and coverage preparation count against the existing work limits. Dense overlaps still fail explicitly. The item-count profile does not increase processing budgets. Tiled evaluation
 has a separate 536,870,912-unit aggregate work ceiling; memory, membership and

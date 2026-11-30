@@ -425,6 +425,14 @@ pub enum Generated {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Glyph {
+    #[serde(skip)]
+    pub(crate) line: usize,
+    #[serde(skip)]
+    pub(crate) tracked: bool,
+    #[serde(skip)]
+    pub(crate) em_size: Point,
+    #[serde(skip)]
+    pub(crate) paragraph: Option<usize>,
     pub glyph_id: u16,
     pub font_id: String,
     pub script: String,
@@ -714,11 +722,12 @@ fn append_glyphs(
             limit: MAX_OUTLINE_COMMANDS - *command_count,
             exceeded: false,
         };
-        let bounds = face.outline_glyph(rustybuzz::ttf_parser::GlyphId(g.id), &mut builder);
+        let outlined =
+            fonts::draw_outline(&face, rustybuzz::ttf_parser::GlyphId(g.id), &mut builder)?;
         if builder.exceeded {
             return Err(limit("Text outlines exceed command limit"));
         }
-        let ink = if bounds.is_some() && !builder.commands.is_empty() {
+        let ink = if outlined && !builder.commands.is_empty() {
             let geometry = Geometry::Path {
                 commands: builder.commands,
             };
@@ -744,6 +753,10 @@ fn append_glyphs(
             None
         };
         result.glyphs.push(Glyph {
+            line: result.lines.len() - 1,
+            tracked: s.tracking != 0.0,
+            em_size: [s.size * s.horizontal_scale, s.size * s.vertical_scale],
+            paragraph: None,
             glyph_id: g.id,
             variations: s.coordinates(&g.font_id),
             features: s.shaping_features(),
@@ -827,11 +840,12 @@ fn path_layout(
                 limit: MAX_OUTLINE_COMMANDS - command_count,
                 exceeded: false,
             };
-            let bounds = face.outline_glyph(rustybuzz::ttf_parser::GlyphId(g.id), &mut builder);
+            let outlined =
+                fonts::draw_outline(&face, rustybuzz::ttf_parser::GlyphId(g.id), &mut builder)?;
             if builder.exceeded {
                 return Err(limit("Path text outlines exceed command limit"));
             }
-            if bounds.is_some() && !builder.commands.is_empty() {
+            if outlined && !builder.commands.is_empty() {
                 command_count += builder.commands.len();
                 let mut geometry = Geometry::Path {
                     commands: builder.commands,
@@ -852,6 +866,10 @@ fn path_layout(
             }
         }
         result.glyphs.push(Glyph {
+            line: 0,
+            tracked: s.tracking != 0.0,
+            em_size: [s.size * s.horizontal_scale, s.size * s.vertical_scale],
+            paragraph: None,
             glyph_id: g.id,
             variations: s.coordinates(&g.font_id),
             features: s.shaping_features(),
@@ -993,6 +1011,8 @@ pub(crate) fn outline_item(
     let mut parent = original.id.clone();
     let mut additions = Vec::new();
     let template = |id: String, parent: String, content: Content| Item {
+        pdf_blending_profile: None,
+        pdf_device_blending_space: None,
         hdr_grade: None,
         pixel_warp: None,
         metadata: None,
@@ -1002,6 +1022,7 @@ pub(crate) fn outline_item(
         locked: false,
         opacity: 1.0,
         fill_opacity: 1.0,
+        knockout_target: Default::default(),
         coverage: crate::coverage::Mode::Smooth {},
         effects: Vec::new(),
         blend: BlendMode::Normal,
@@ -1026,6 +1047,7 @@ pub(crate) fn outline_item(
             },
         );
         item.clip = Some(Clip {
+            pdf_form_box: false,
             geometry,
             fill_rule: FillRule::Nonzero,
             transform: identity(),

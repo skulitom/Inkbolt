@@ -41,6 +41,36 @@ class RepositoryGuardTests(unittest.TestCase):
         self.git("add", ".")
         self.assertEqual(guard.check_repository(self.root, staged=True)[0], [])
 
+    def test_format_signatures_are_limited_to_their_exact_declarations(self):
+        policy = self.root / '.git/private-content-policy.json'
+        for name in ('src/sample_import/jpeg/framing.rs', 'tests/synthetic_jpeg.py',
+                     'src/eps_import.rs', 'tests/synthetic_eps.py'):
+            declaration = (ROOT / name).read_bytes().splitlines()[0]
+            signature = declaration.split(b'"')[1]
+            word = signature.split(b'-')[1] if signature.startswith(b'%!PS-') else signature
+            policy.write_text(json.dumps({'patterns':[word.decode().lower()]}))
+            self.write(name, declaration + b'\n')
+            self.git('add', name)
+            for staged in (False, True):
+                self.assertEqual(guard.check_repository(self.root, staged=staged)[0], [])
+            patterns = guard.local_patterns(self.root)
+            for forbidden in (b'// ' + declaration, b'# ' + declaration,
+                              declaration + b' // note', declaration.replace(signature, signature.lower()),
+                              b'"""\n' + declaration + b'\n"""', declaration + b'\n' + declaration):
+                self.assertTrue(guard.inspect_file(name, forbidden, patterns))
+            self.assertTrue(guard.inspect_file('elsewhere/' + Path(name).name, declaration, patterns))
+            for other in guard.FORMAT_DECLARATIONS.keys() - {name}:
+                self.assertTrue(guard.inspect_file(other, declaration, patterns))
+            self.write(name, declaration + b'\n# ' + signature)
+            self.git('add', name)
+            self.write(name, declaration + b'\n')
+            self.assertEqual(guard.check_repository(self.root)[0], [])
+            self.assertTrue(guard.check_repository(self.root, staged=True)[0])
+            self.git('add', name)
+            identifier = 'EPS_HEADER' if signature.startswith(b'%!PS-') else 'APP14_SIGNATURE'
+            policy.write_text(json.dumps({'patterns':[word.decode().lower(), identifier]}))
+            self.assertTrue(guard.check_repository(self.root, staged=True)[0])
+
     def test_actual_index_bytes_checked_despite_clean_working_copy(self):
         self.write("README.md", b"BlockedVendorToken\n")
         self.git("add", "README.md")

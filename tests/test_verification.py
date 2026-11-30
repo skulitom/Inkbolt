@@ -1,5 +1,6 @@
 """Verification must be fast without turning missing or stale checks into passes."""
 from contextlib import redirect_stdout, redirect_stderr
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 import io
 import json
 import os
@@ -22,6 +23,53 @@ class VerificationTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix='inkbolt-verify-test-')
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+
+    def test_python_counts_keep_imported_cases_custom_discovery_and_skipped_modules(self):
+        names = ['test_count_origin', 'test_count_imported', 'test_count_hook', 'test_count_skip']
+        self.write('tests/test_count_origin.py', 'import unittest\nclass Sample(unittest.TestCase):\n    def test_first(self): pass\n')
+        self.write('tests/test_count_imported.py', 'from test_count_origin import Sample\n')
+        self.write('tests/test_count_hook.py', 'from test_count_origin import Sample\npatterns=[]\n'
+                   'def load_tests(loader, tests, pattern):\n    patterns.append(pattern)\n    return tests\n')
+        self.write('tests/test_count_skip.py', 'import unittest\nraise unittest.SkipTest("unavailable fixture")\n')
+        with patch.object(verify, 'ROOT', self.root), patch.object(sys, 'path', sys.path.copy()):
+            try:
+                self.assertEqual(verify.python_counts(names), dict.fromkeys(names, 1))
+                self.assertEqual(sys.modules[names[2]].patterns, ['test_*.py','test_count_hook.py'])
+                # A test package can contribute another module matching the same filename.
+                self.write('tests/count_package/__init__.py', '')
+                self.write('tests/count_package/test_count_origin.py', 'from test_count_origin import Sample\n')
+                counts = verify.python_counts(names)
+                self.assertEqual(counts, {**dict.fromkeys(names, 1), 'test_count_origin': 2})
+            finally:
+                for name in [*names, 'count_package', 'count_package.test_count_origin']:
+                    sys.modules.pop(name, None)
+
+    def test_installed_suite_retains_subprocess_results_skips_and_failures(self):
+        module = 'test_installed_release_sample'
+        self.write(f'tests/{module}.py',
+                   "import os, unittest\n"
+                   "class Installed(unittest.TestCase):\n"
+                   "    def test_selected_binary(self):\n"
+                   "        self.assertEqual(os.environ['INKBOLT_EXE'], 'selected-binary')\n"
+                   "    @unittest.skip('platform-specific sample')\n"
+                   "    def test_platform(self): pass\n")
+        with patch.object(verify, 'ROOT', self.root), patch.object(verify, 'python_counts', return_value={module: 2}):
+            for selected in ('selected-binary', 'wrong-binary'):
+                logs = self.root / selected
+                with patch.dict(os.environ, INKBOLT_EXE=selected), redirect_stdout(io.StringIO()):
+                    if selected == 'selected-binary':
+                        verify.python_checks(1, logs)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, module):
+                            verify.python_checks(1, logs)
+                report = json.loads((logs / 'report.json').read_text(encoding='utf8'))
+                self.assertEqual(report['expected'], {module: 2})
+                self.assertIn('platform-specific sample', (logs / f'{module}.log').read_text(encoding='utf8'))
+                if selected == 'selected-binary':
+                    self.assertEqual(report['failed'], [])
+                    self.assertEqual(report['checks'][module]['skipped'], 1)
+                else:
+                    self.assertEqual(report['failed'], [module])
 
     def write(self, name, text):
         path = self.root / name
@@ -97,6 +145,15 @@ class VerificationTests(unittest.TestCase):
         missing = inputs.fingerprints(self.root, self.files(), 'same', names)
         self.assertNotEqual(after['rust'], missing['rust'])
 
+    def test_embedded_svg_guide_invalidates_build_and_engine_callers(self):
+        self.write('tests/test_one.py', 'value=1')
+        self.write('docs/SVG_EDIT_EXAMPLE.md', 'first guide')
+        before = inputs.fingerprints(self.root, self.files(), 'same', ['test_one'])
+        self.write('docs/SVG_EDIT_EXAMPLE.md', 'updated guide')
+        after = inputs.fingerprints(self.root, self.files(), 'same', ['test_one'])
+        self.assertEqual({name for name in before if before[name] != after[name]},
+                         {'build', 'fmt', 'clippy', 'rust', 'test_one'})
+
     def test_failed_deferred_and_different_inputs_never_reuse(self):
         for status in ('failed', 'deferred', 'reused'):
             self.assertFalse(verify.reusable(dict(status=status, fingerprint='same'), 'same'))
@@ -116,13 +173,32 @@ class VerificationTests(unittest.TestCase):
             'test_verification_runner','test_workload_gates','test_wide_workload_gates',
             'test_agent_benchmark','test_agent_benchmark_handoff',
             'test_agent_benchmark_photo','test_agent_benchmark_recovery','test_benchmark_recovery_external','test_benchmark_handoff_external',
-            'test_benchmark_recovery_judge',  # Retained session/image-store discovery.
             'test_benchmark_driver',  # Captures complete external trial workspaces.
+            'test_receipt_recovery_models',  # Uses captured CLI traffic and the withheld creation reply.
             'test_benchmark_stores',  # Snapshots complete generated resource/receipt folders.
             'test_benchmark_icons','test_benchmark_large_layout',  # Exercise that capture lifecycle.
             'test_benchmark_svg','test_benchmark_palette','test_benchmark_flow','test_benchmark_typography','test_benchmark_mask','test_benchmark_retouch','test_benchmark_photo','test_benchmark_mixed','test_benchmark_variants','test_benchmark_screen','test_benchmark_print','test_benchmark_resources','test_benchmark_repair','test_benchmark_retry','test_benchmark_conflict',
             'test_wsl_verification',  # The WSL snapshot binds the whole candidate.
+            'test_scale_workloads',  # External decoder worker identity and import discovery.
+            'test_layered_native',  # Snapshots complete generated native resource folders.
+            'test_benchmark_photo_large',  # Separate capture identity and generated native stores.
         })
+        # The standalone artifact judges read their own task prompts and helpers.
+        # A change to scoring must still run the judge and its capture tests.
+        graph = inputs.dependency_graph(root, files)
+        for task, regular, judge in [
+                ('large_layout', 'test_benchmark_large_layout', 'test_benchmark_large_layout_judge'),
+                ('screen', 'test_benchmark_screen', 'test_benchmark_screen_judge'),
+                ('typography', 'test_benchmark_typography', 'test_benchmark_typography_judge'),
+                ('variants', 'test_benchmark_variants', 'test_benchmark_variants_judge'),
+                ('recovery', 'test_agent_benchmark_recovery', 'test_benchmark_recovery_judge')]:
+            closure = inputs.python_closure(root, 'tests/' + judge + '.py', files, graph)
+            self.assertIn('tools/benchmark_' + task + '.py', closure)
+            self.assertNotIn('tools/benchmark_driver.py', closure)
+            self.assertNotIn('docs/DEVELOPMENT_STATUS.md', closure)
+            capture = inputs.python_closure(root, 'tests/' + regular + '.py', files, graph)
+            self.assertIn('tools/benchmark_' + task + '.py', capture)
+            self.assertIn('tools/benchmark_driver.py', capture)
         # Refactoring must still invalidate actual shared helper consumers and
         # must not weaken the conservative Rust/unknown-input boundary.
         changed=dict(files);changed['tools/workload_cases.py']='original-helper-change'
@@ -137,9 +213,22 @@ class VerificationTests(unittest.TestCase):
         after=inputs.fingerprints(root,changed,'fixture-environment',modules)
         self.assertTrue(all(before[name]!=after[name] for name in before))
 
+    def test_default_workers_respect_host_and_explicit_selection(self):
+        for platform, cpus, quick, thorough in (
+                ('win32', 32, 6, 4), ('win32', 12, 6, 4), ('win32', 8, 4, 4),
+                ('win32', 2, 2, 2), ('linux', 16, 4, 4), ('darwin', None, 2, 2)):
+            with self.subTest(platform=platform, cpus=cpus), patch.object(sys, 'platform', platform), \
+                    patch.object(os, 'process_cpu_count', return_value=cpus, create=True):
+                self.assertEqual(verify.parse_args([]).jobs, quick)
+                self.assertEqual(verify.parse_args(['--thorough']).jobs, thorough)
+                self.assertEqual(verify.parse_args(['--jobs', '1']).jobs, 1)
+                self.assertEqual(verify.parse_args(['--thorough', '--jobs', '8']).jobs, 8)
+
     def test_selection_errors_thorough_conflicts_and_zero_test_runs_fail(self):
         with redirect_stderr(io.StringIO()):
             for args in (['--thorough', '--only', 'test_one'], ['--thorough', '--rust', 'missing'],
+                         ['--thorough', '--rust-lib', 'unit'], ['--last-failed', '--rust-lib', 'unit'],
+                         ['--rust-lib', 'unit', '--rust', 'unit'], ['--rust-lib=--help'], ['--rust-lib', ''],
                          ['--budget', 'nan'], ['--budget', '0'], ['--last-failed', '--only', 'test_one']):
                 with self.assertRaises(SystemExit): verify.parse_args(args)
         args = verify.parse_args(['--only', 'test_typo'])
@@ -166,11 +255,25 @@ class VerificationTests(unittest.TestCase):
         before = heartbeat.read_bytes()
         time.sleep(.15)
         self.assertEqual(heartbeat.read_bytes(), before)
-        self.assertEqual(row['memory']['available'], os.name == 'nt')
+        self.assertEqual(row['memory']['available'], os.name == 'nt', row['memory'])
         failed = process.run([sys.executable, '-c', "print('test-error');raise SystemExit(7)"], self.root, timeout=3)
         self.assertEqual((failed['status'], failed['exit_code']), ('failed', 7))
         self.assertIn('test-error', failed['output'])
         self.assertNotIn('memory', failed)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux process-group states')
+    def test_group_cleanup_waits_for_live_members_and_accepts_unreaped_exit(self):
+        with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.buffer.read(1)'],
+                              start_new_session=True, stdin=subprocess.PIPE) as child:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                done = pool.submit(process.wait_for_group_exit, child.pid)
+                try:
+                    with self.assertRaises(FutureTimeout):
+                        done.result(timeout=.1)
+                finally:
+                    child.stdin.close()
+                # Do not reap the child until the group wait has returned.
+                done.result(timeout=2)
 
     def test_optional_memory_distinguishes_unavailable_from_zero_and_preserves_default_results(self):
         command = [sys.executable, '-c', "print('completed')"]
@@ -261,17 +364,28 @@ class VerificationTests(unittest.TestCase):
             result = verify.schedule(['one', 'two'], lambda n: self.fail(n), 2, time.monotonic() - 1, {}, set())
         self.assertEqual({v['status'] for v in result.values()}, {'deferred'})
 
-    def test_scheduler_reserves_long_checks_before_edited_short_fixtures(self):
-        launched = []
-        def worker(name):
-            launched.append(name)
-            return dict(status='passed', seconds=1)
+    def test_quick_window_reports_failures_and_edited_fixtures_before_unrelated_work(self):
         previous = dict(test_long=dict(status='passed', seconds=100),
-                        test_edited=dict(status='passed', seconds=2))
-        with patch.object(verify.time, 'monotonic', return_value=100), redirect_stdout(io.StringIO()):
-            rows = verify.schedule(previous, worker, 1, 300, previous, {'tests/test_edited.py'})
-        self.assertEqual(launched, ['test_long', 'test_edited'])
-        self.assertTrue(all(row['status'] == 'passed' for row in rows.values()))
+                        test_edited=dict(status='passed', seconds=9),
+                        test_retry=dict(status='failed', duration_hint_seconds=3))
+        for deadline, expected in (
+            (214, ['test_retry', 'test_edited']),
+            (None, ['test_long', 'test_edited', 'test_retry']),
+        ):
+            with self.subTest(deadline=deadline):
+                clock = [100]
+                launched = []
+                def worker(name):
+                    launched.append(name)
+                    seconds = verify.duration_hint(previous[name])
+                    clock[0] += seconds
+                    return dict(status='passed', seconds=seconds)
+                with patch.object(verify.time, 'monotonic', side_effect=lambda: clock[0]), redirect_stdout(io.StringIO()):
+                    rows = verify.schedule(previous, worker, 1, deadline, previous, {'tests/test_edited.py'})
+                self.assertEqual(launched, expected)
+                self.assertTrue(all(rows[name]['status'] == 'passed' for name in expected))
+                if deadline is not None:
+                    self.assertEqual(rows['test_long']['status'], 'deferred')
 
     def test_scheduler_skips_known_overrun_but_runs_fitting_and_unknown_checks(self):
         launched = []
@@ -309,6 +423,19 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(rows['second']['remaining_seconds'], 4)
         self.assertEqual(rows['second']['status'], 'deferred')
 
+    def test_lone_remaining_check_can_use_its_whole_quick_window(self):
+        previous = {'screen': dict(status='deferred', seconds=0, duration_hint_seconds=153)}
+        for remaining, should_launch in ((167, True), (152, False)):
+            with self.subTest(remaining=remaining):
+                launched = []
+                def worker(name):
+                    launched.append(name)
+                    return dict(status='passed', seconds=153)
+                with patch.object(verify.time, 'monotonic', return_value=100), redirect_stdout(io.StringIO()):
+                    rows = verify.schedule(['screen'], worker, 4, 100 + remaining, previous, set())
+                self.assertEqual(launched, ['screen'] if should_launch else [])
+                self.assertEqual(rows['screen']['status'], 'passed' if should_launch else 'deferred')
+
     def test_duration_evidence_survives_deferral_and_failure_without_becoming_a_pass(self):
         previous = dict(status='passed', seconds=100)
         for status, seconds, expected in [('deferred', 0, 100), ('deferred', 120, 120), ('failed', 1, 120)]:
@@ -335,13 +462,82 @@ class VerificationTests(unittest.TestCase):
         again.close()
 
     def mini_run(self, args, fake, state, stdout=None, deadline=None):
+        def launch(argv, root, timeout, env, *, separate_stderr):
+            self.assertEqual(separate_stderr, '-m' in argv or 'tools/verify_case.py' in argv)
+            return fake(argv, root, timeout, env)
+
         with patch.object(verify, 'ROOT', self.root), patch.object(verify, 'EXE', self.root/'engine.exe'), \
              patch.object(verify, 'environment_identity', return_value='test-environment'), \
              patch.object(verify, 'snapshot', side_effect=lambda r: {p:v for p,v in self.files().items() if not p.startswith('state/')}), \
              patch.object(verify, 'python_counts', return_value={'test_one': 1, 'test_two': 1}), \
-             patch.object(verify, 'run', side_effect=fake), redirect_stdout(stdout if stdout is not None else io.StringIO()):
+             patch.object(verify, 'run', side_effect=launch), redirect_stdout(stdout if stdout is not None else io.StringIO()):
             started = time.monotonic()
             return verify.verify(verify.parse_args(args), state, started, deadline)
+
+    def test_shell_call_ids_leave_child_inputs_and_cache_keys_identical(self):
+        def observe(*args):
+            values = subprocess.check_output(
+                [sys.executable, '-c', 'import os,json; print(json.dumps([os.getenv("CODEX_TOOL_CALL_ID"),os.getenv("INKBOLT_TEST_INPUT")]))'],
+                text=True)
+            self.assertEqual(json.loads(values), [None, os.environ['INKBOLT_TEST_INPUT']])
+            with patch.object(inputs.subprocess, 'check_output', return_value=b'fixture toolchain'):
+                return inputs.environment_identity(self.root)
+        keys = []
+        with patch.object(verify, 'state_directory', return_value=self.root/'state'), patch.object(verify, 'verify', side_effect=observe):
+            for call_id, setting in [('first', 'a'), ('second', 'a'), ('third', 'b')]:
+                with patch.dict(os.environ, CODEX_TOOL_CALL_ID=call_id, INKBOLT_TEST_INPUT=setting):
+                    keys.append(verify.execute(verify.parse_args(['--list'])))
+                    self.assertEqual(os.environ['CODEX_TOOL_CALL_ID'], call_id)
+        self.assertEqual(keys[0], keys[1])
+        self.assertNotEqual(keys[0], keys[2])
+
+    def test_python_case_cache_and_retry_keep_module_evidence_separate(self):
+        for name in ('one', 'two'):
+            self.write(f'tests/test_{name}.py', 'value=1')
+        self.write('engine.exe', 'test-binary')
+        state = self.root / 'state'
+        state.mkdir()
+        case = 'test_one.Drawing.test_cut'
+        bad = set()
+        def fake(argv, *args):
+            name = ''
+            if 'tools/verify_case.py' in argv:
+                name = argv[-1]
+            elif '-p' in argv:
+                name = argv[argv.index('-p') + 1][:-3]
+            failed = name in bad
+            return dict(status='failed' if failed else 'passed', exit_code=int(failed),
+                        seconds=.01, output='Ran 1 test in 0.01s\nOK\n')
+        def run(args, code=0):
+            self.assertEqual(self.mini_run(args, fake, state), code)
+            saved = verify.load_state(state / 'state.json')
+            return saved['checks'], json.loads(Path(saved['latest_report']).read_bytes())
+
+        history, report = run(['--only', case])
+        self.assertEqual(report['python_tests_executed'], 1)
+        self.assertIn('test_one', report['outside_scope'])
+        self.assertNotIn('test_one', history)
+        _, report = run(['--only', case])
+        self.assertEqual(report['checks'][case]['status'], 'reused')
+        history, report = run(['--only', 'test_one'])
+        self.assertEqual(report['checks']['test_one']['status'], 'passed')
+        bad.add(case)
+        history, _ = run(['--only', case, '--force'], 1)
+        self.assertNotIn('test_one', history)
+        _, report = run(['--last-failed'], 1)
+        self.assertEqual(report['failed'], [case])
+        history, report = run(['--only', 'test_one'])
+        self.assertEqual(report['superseded_python_cases'], [case])
+        self.assertEqual(history[case]['superseded_by']['check'], 'test_one')
+        self.assertEqual(history[case]['status'], 'superseded')
+        bad.clear()
+        run(['--only', case])
+        bad.add('test_one')
+        history, _ = run(['--only', 'test_one', '--force'], 1)
+        self.assertNotIn(case, history)
+        history, report = run(['--only', case])
+        self.assertEqual(report['checks'][case]['status'], 'passed')
+        self.assertEqual(history['test_one']['status'], 'failed')
 
     def test_forecast_deferral_keeps_unresolved_failure_and_force_refreshes_timing(self):
         for name in ('one', 'two'): self.write(f'tests/test_{name}.py', 'value=1')
@@ -370,6 +566,63 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(saved['checks']['test_two']['status'], 'passed')
         self.assertEqual(saved['checks']['test_two']['duration_hint_seconds'], .01)
         self.assertEqual(sum('test_two.py' in command for command in commands), 1)
+
+    def test_unlaunched_check_retains_only_the_original_inputs_pass(self):
+        self.write('engine.exe', 'test-binary')
+        self.write('tests/test_two.py', 'value=1')
+        state = self.root / 'state'
+        state.mkdir()
+        launches = []
+        def fake(argv, *args):
+            if 'test_two.py' in argv:
+                launches.append(argv)
+            return dict(status='passed', seconds=90 if 'test_two.py' in argv else .01,
+                        exit_code=0, output='Ran 1 test in 0.01s\nOK\n')
+        args = ['--only', 'test_two']
+        self.assertEqual(self.mini_run(args, fake, state), 0)
+        original = verify.load_state(state/'state.json')['checks']['test_two']
+        self.write('tests/test_two.py', 'value=2')
+        for _ in range(2):
+            self.assertEqual(self.mini_run(args, fake, state, deadline=time.monotonic()+10), 2)
+            saved = verify.load_state(state/'state.json')
+            report = json.loads(Path(saved['latest_report']).read_text(encoding='utf-8'))
+            self.assertEqual(report['deferred'], ['test_two'])
+            self.assertEqual(saved['checks']['test_two'], original)
+        self.write('tests/test_two.py', 'value=1')
+        self.assertEqual(self.mini_run(args, fake, state), 0)
+        self.assertEqual(len(launches), 1)
+        self.write('tests/test_two.py', 'value=2')
+        self.assertEqual(self.mini_run(args, fake, state), 0)
+        self.assertEqual(len(launches), 2)
+
+    def test_interrupted_execution_and_unverified_binary_cannot_reuse_a_pass(self):
+        self.write('engine.exe', 'original')
+        self.write('tests/test_two.py', 'value=1')
+        state = self.root / 'state'
+        state.mkdir()
+        calls = []
+        interrupt = None
+        def fake(argv, *args):
+            calls.append(argv)
+            if interrupt and interrupt in argv:
+                return dict(status='deferred', seconds=.1, exit_code=None, output='')
+            return dict(status='passed', seconds=.01, exit_code=0, output='Ran 1 test in 0.01s\nOK\n')
+        args = ['--only', 'test_two']
+        self.assertEqual(self.mini_run(args, fake, state), 0)
+        original = verify.load_state(state/'state.json')['executable']
+        interrupt = 'test_two.py'
+        self.assertEqual(self.mini_run(args+['--force'], fake, state), 2)
+        self.assertEqual(verify.load_state(state/'state.json')['checks']['test_two']['status'], 'deferred')
+        interrupt = None
+        calls.clear()
+        self.assertEqual(self.mini_run(args, fake, state), 0)
+        self.assertTrue(any('test_two.py' in argv for argv in calls))
+        self.write('engine.exe', 'replacement')
+        self.assertEqual(self.mini_run(args, fake, state, deadline=time.monotonic()-1), 2)
+        self.assertEqual(verify.load_state(state/'state.json')['executable'], original)
+        calls.clear()
+        self.assertEqual(self.mini_run(args, fake, state), 0)
+        self.assertIn(['cargo','build','--locked'], calls)
 
     def test_public_guard_is_reported_and_cannot_satisfy_next_private_run(self):
         self.write('tests/test_one.py', 'value=1')
@@ -445,6 +698,38 @@ class VerificationTests(unittest.TestCase):
         record = json.loads(Path(verify.load_state(state/'state.json')['latest_report']).read_text())
         self.assertTrue(record['complete_suite'])
         self.assertTrue(all(r['status'] == 'passed' for r in record['checks'].values()))
+
+    def test_library_rust_filter_limits_cargo_target_and_retains_scope_on_retries(self):
+        self.write('tests/test_one.py', 'value=1')
+        self.write('src/lib.rs', 'original')
+        self.write('engine.exe', 'test-binary')
+        state = self.root / 'state'
+        state.mkdir()
+        launched = []
+        def fake(argv, *args):
+            if argv[:2] == ['cargo', 'test']:
+                launched.append(argv)
+                # Only an integration test matches the second filter.
+                count = int(argv[-1] != 'integration_only' or '--lib' not in argv)
+                output = f'test result: ok. {count} passed; 0 failed;'
+            else:
+                output = 'Ran 1 test in 0.01s\nOK\n'
+            return dict(status='passed', seconds=.01, exit_code=0, output=output)
+        library = ['cargo', 'test', '--locked', '--lib']
+        all_targets = ['cargo', 'test', '--locked']
+        for flag, prefix in [('--rust-lib', library), ('--rust', all_targets)]:
+            self.assertEqual(self.mini_run([flag, 'module::unit', '--only', 'test_one'], fake, state), 0)
+            self.assertEqual(launched.pop(), prefix + ['module::unit'])
+            self.assertEqual(self.mini_run([flag, 'module::unit'], fake, state), 0)
+            self.assertEqual(launched, [])
+        self.assertEqual(self.mini_run(['--rust-lib', 'integration_only'], fake, state), 1)
+        self.assertEqual(self.mini_run(['--rust', 'integration_only'], fake, state), 0)
+        self.assertEqual(self.mini_run(['--last-failed'], fake, state), 1)
+        self.assertEqual(launched[-1], library + ['integration_only'])
+        self.assertEqual(self.mini_run(['--thorough'], fake, state), 0)
+        report = json.loads(Path(verify.load_state(state/'state.json')['latest_report']).read_text())
+        self.assertEqual(report['superseded_rust_filters'], ['rust-lib:integration_only'])
+        self.assertEqual(launched[-1], all_targets)
 
     def test_fresh_unfiltered_rust_pass_retires_stale_retry_filters_without_claiming_they_passed(self):
         for name in ('one', 'two'): self.write(f'tests/test_{name}.py', 'value=1')

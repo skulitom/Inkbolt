@@ -5,6 +5,1166 @@ current priorities. Update these milestone summaries in place; use Git history
 for individual changes. Completed infrastructure does not establish whole-goal
 or additional engine-checkpoint completion.
 
+## Finding edits for a foreground mask
+
+All five standard B08 agents requested both the operation outline and the
+session publication schema. The five operation outlines returned 49,250
+bytes of compact CLI JSON. The publication schemas returned 55,440 bytes.
+Both measurements exclude newlines and count complete replies preserved
+in the transcripts. [Original mask trials](BENCHMARK_RESULTS.md#linked-text-and-foreground-masks-on-0851)
+
+Test a compact way to search edit names and see their required and optional
+inputs. Compare five fresh attempts on the original engine with five on the
+candidate, alternating their order within each pair. Keep the B08 prompt,
+client settings, fixtures and judges fixed. Count actual lookups, tokens,
+shell and MCP response bytes, time to the first accepted preview and every
+failed attempt. Retain the new interface if agents find it, all five candidate
+workflows pass and both median tokens and median response bytes fall.
+
+All ten trials passed. All five candidate agents used the new lookup for
+both `mask` and `selection`. Median tokens fell 19.2% and median response
+bytes fell 21.6%. Windows and Linux independently reopened and edited every
+result. Keep the lookup. [Trials, traffic and editability checks](BENCHMARK_RESULTS.md#finding-the-edits-for-a-foreground-mask)
+
+The discovery change and explicit PNG settings passed all 298 verification
+stages together on each host. Windows executed 3,088 Python tests with 47
+platform skips. Linux under WSL executed 3,040 with 95 skips.
+
+## Reducing discovery cost for layout variants
+
+The twenty-task comparison found its largest matched token ratio on B12.
+Inkbolt and baseline agents each delivered five correct editable layouts.
+Inkbolt used 6.98 times the median tokens. Each Inkbolt agent's largest shell
+reply came from a command containing schema lookups. One such command fetched
+ten complete type schemas. [B12 measurements](BENCHMARK_RESULTS.md#selecting-and-restoring-layout-variants-on-0851)
+
+Test whether pointing agents to the existing binding and selection lookups
+reduces both median tokens and median shell-plus-MCP response bytes. Compare
+five fresh standard runs with five fresh runs given the focused lookups,
+alternating which condition runs first. Use the same executable, original
+prompt, fixtures, independent judges and externally selected client settings.
+Report the first observed accepted preview, shell and MCP traffic, and every
+failed start or workflow. Keep the guidance only if both medians fall and all
+five guided trials pass the original delivery, editability and restoration
+checks. Broad catalog changes and automatic examples stay outside this test.
+
+All ten trials passed. The hint reduced median tokens by 32.8% and median
+response volume by 22.3%. Median time to the accepted preview rose from
+76.2 to 79.9 seconds. Retain the lookups in the variants guide. B08 masking
+prompted the follow-up above. Schema-related
+commands accounted for 326,179 of its 387,641 shell-output bytes in the
+standard run. [Layout trial and independent edit checks](BENCHMARK_RESULTS.md#finding-the-layout-variant-operations) · [B08 measurements](BENCHMARK_RESULTS.md#linked-text-and-foreground-masks-on-0851)
+
+## Getting from CLI help to a first vector preview
+
+In the [five timed B01 diagram trials](BENCHMARK_RESULTS.md#time-to-the-first-accepted-diagram-preview),
+each agent read CLI help and requested focused schemas. Across those trials,
+shell commands mentioning `schema.lookup` returned 57,925–111,336 UTF-8 bytes
+of captured console text per attempt. Some commands grouped several requests.
+Those byte counts describe what appeared in the transcript.
+
+Test an opt-in lookup that brings the shipped postcard, font and text examples,
+session creation and snapshot publication together. The proposed improvement
+is fewer discovery steps between CLI help and an editable first image. Keep
+the B01 prompt, fixtures, checks, client settings and preview clock fixed.
+Compare five fresh attempts per arm with the timed batch. Retain the shortcut
+if the engine delivers all five workflows with lower median time to the first
+accepted preview and lower median token usage. Otherwise revisit its placement
+or remove it before extending it to other workflows.
+
+The shortcut met both criteria. All five agents used it and delivered the
+required editable diagram. Median time to the accepted PNG fell from 52.6 to
+33.4 seconds and median token use from 268,880 to 108,481. Keep the opt-in
+lookup for vector authoring. The fresh baseline delivered five correct diagrams
+in a median 17.7 seconds to first preview. [Matched trials](BENCHMARK_RESULTS.md#diagram-authoring-with-the-vector-quickstart)
+
+## Transparent PNG export in development builds
+
+The B13 screen fixture places a translucent 200 × 100 rectangle on a clear
+1920 × 1080 artboard. The renderer now skips blending when the source alpha is
+zero. It also computes dissolve coordinates only for a partially covered
+sample in dissolve mode.
+
+These are median wall times for three runs of each default debug build, with
+the run order alternated. The comparison used the renderer before and after
+the change in `d2d9830`. Each export produced the same PNG bytes on both
+platforms. An independent check compared every decoded pixel with the expected
+rectangle and transparent background.
+
+| Timed operation | Windows before | Windows after | WSL Linux before | WSL Linux after |
+| --- | ---: | ---: | ---: | ---: |
+| Publish one PNG through the CLI | 2.38 s | 1.24 s | 2.87 s | 1.54 s |
+| Run the B13 CLI and MCP regression, including its independent checks | 26.22 s | 15.58 s | 20.08 s | 15.14 s |
+
+To run the same end-to-end check, use
+`python tools/verify.py --only test_benchmark_screen.ScreenBenchmarkTests.test_original_outcomes_on_cli_and_mcp_with_separate_judge_calls`.
+Use `tools/verify_wsl.py` for the native Linux build. [B13 fixture and checks](../tools/benchmark_screen.py)
+
+## Linux memory budget for large raster edits
+
+The four scale-v2 workloads already have independent output checks. On Linux
+the recorded peak resident memory leaves open whether the 50 MP edit can finish
+when its process has only 512 MiB of address space. Run the original workloads
+under an enforced per-command limit, including import, undo, redo and export.
+Keep the unrestricted fixture generator and independent readers outside the
+engine process. Require every command and artifact check to succeed. An absent
+limit, an interrupted command or a reduced fixture cannot establish acceptance.
+
+All four workloads passed a five-repeat baseline and a separate five-repeat
+check under that limit on WSL2, including every
+reviewed edit, historical state and TIFF sample in the 50 MP workflow. Both
+platforms passed all 278 fresh verification stages. Focused Linux feedback
+took 12 seconds and Windows feedback took 19 seconds. The [scale-v2
+results](SCALE_WORKLOADS.md#linux-address-space-and-regression-results)
+record the fixed workloads and their memory and timing evidence.
+
+The separate [50 MP B10 reference task](B10_LARGE.md#linux-address-space-experiment)
+passed under the same per-process limit with one persistent MCP server and
+with 23 CLI processes. The server reached 158.49 MiB of virtual address
+space through the final judge response. Both transports delivered the same
+TIFFs and PNG as the earlier unrestricted Linux and Windows references.
+The benchmark retains its separate peak-commit verdict.
+
+## Reopening print colors for editing
+
+Windows and Linux reopened four single-path pages from Inkbolt and ReportLab
+4.4.7. The two process pages retained CMYK (25%, 50%, 0%, 12.5%). Each
+spot page retained its distinct plate name, that same alternate and a 62.5%
+tint. One writer used a type 2 tint function and the other a type 4 function.
+
+Both hosts exported the original paths, then edited the process swatches to
+(12.5%, 25%, 75%, 0%) or reduced the spot tint to 37.5%. All eight PDF
+deliveries were byte-identical across hosts. Ghostscript 9.55.0 compared
+each original delivery to its source and each edit to a separately authored
+control. Every pixel matched on all 36 process and spot plate comparisons at
+144 dpi, including the blank area around the path. Strict reader errors were
+enabled and an installed font supplied for the writer's unpainted font setup.
+
+A fifth page overlaid two spot colors on process paint, repainted a process
+strip above both spots and included a zero-tint knockout. Recoloring one spot
+path preserved the other spot, the process plates and unpainted regions.
+Both hosts emitted identical PDFs. All twelve additional plate comparisons
+matched the original sheet or its independently authored edit at 144 dpi.
+Fresh verification at `e170a98` passed all 297 stages on each host.
+Windows executed 3,075 Python tests and recorded 47 explicit skips.
+Linux executed 3,027 and recorded 95 skips. See [page placement](PAGE_PLACEMENT.md)
+for later coverage of movable, clipped pages.
+[Print fill editing contract](PDF.md#editing-process-and-spot-fills)
+
+Source builds after v0.86.0 reopened process and spot fills at 0%, 12.5%,
+37.5%, 75% and 100% opacity over overlapping process colors. Editing each
+fill to 37.5% preserved its ink components or spot tint. Windows and Linux
+produced identical snapshots and PDFs for all 20 original and edited exports.
+
+At 144 dpi, MuPDF 1.29 matched every sample on 180 plate comparisons against
+directly drawn references. Half used page-local ink definitions and half
+inherited them from the page tree. Ghostscript 9.55 matched all 90 comparisons
+with page-local definitions. Its separation device rendered the inherited spot
+into process ink on the source files, even with the spot enabled explicitly.
+For plate comparisons in that reader, declare the spot in the page's resources.
+
+Ten more original pages placed overlapping process and spot paths in a
+clipped form over colored paper. Both isolated and nonisolated forms retained
+group opacity at 0%, 25%, 50%, 87.5% and 100%. Editing the group to 50%
+preserved a child's 62.5% fill opacity and 75% spot tint. Windows and Linux
+produced identical editable documents and all 20 PDF exports. At 144 dpi,
+MuPDF 1.29 and Ghostscript 9.55 each matched every sample on all 100
+process and spot plate comparisons against the originals or their edits.
+Two nested sheets also retained independent inner and outer opacity. After
+editing both groups, the four deliveries matched another 20 plates in
+each reader.
+
+## Reopening searchable labels for editing
+
+PyMuPDF 1.28.0 wrote a page containing “AB fi” and a whole embedded TrueType
+face. The page uses a horizontal `TJ` array and a producer string in the
+catalog. Two additional reference pages use the same font and page, with a
+positive spacing adjustment followed by a negative one. One spells the last
+word “if”. The original page reopens as one editable frame and the adjusted
+pages as three. A native range replacement changed only the last frame.
+
+Windows and Linux produced byte-identical snapshots and searchable PDFs for
+all three inputs and the native edit. Ghostscript 9.55 reproduced every RGB
+pixel in the twelve comparisons at 72, 144 and 288 dpi. MuPDF 1.29 reproduced
+all character origins within 0.000002 points. Its largest 8-bit channel
+difference was three. Both readers and Xpdf 4.06 extracted both words in
+each case. The visible changes stayed inside the edited word.
+[Editable text and spacing](PDF.md#editing-a-painted-label)
+
+Ten reference pages cover “AB fi” and “BA fi” in five configurations.
+Inkbolt wrote whole and subset TrueType and CFF programs. ReportLab 4.4.7
+wrote a fifth configuration with a subset font and an unrelated green
+rectangle. The importer recovered one editable frame for each ReportLab
+label. The Inkbolt PDFs positioned each glyph separately and reopened as
+four frames, including a two-character ligature. Each uses the licensed
+local face matched to the PDF font program.
+
+On Windows and Linux, each of the five original pages was also edited
+through `document.edit`. The ReportLab page used a single range replacement.
+On the four glyph-positioned pages the edit replaced both letters and
+moved the second one by the difference in their advances. The remaining
+items and all font descriptors were unchanged. The ten reopened documents
+and five edited documents, and their fifteen searchable PDFs, were
+byte-identical across the two hosts.
+
+MuPDF 1.28.0, Xpdf 4.06 and Ghostscript 9.55 recovered both expected words
+in all fifteen deliveries. At 144 dpi Ghostscript matched all reference
+pixels. MuPDF matched all twelve whole/subset font comparisons exactly.
+On the three ReportLab comparisons the largest difference was one 8-bit
+channel level and the word boxes differed by less than 0.000002 pt.
+Both renderers confined changes from the range edit to the first word.
+[Editable label contract](PDF.md#editing-a-painted-label)
+
+Fresh full verification at `6d6b28d` passed all 298 stages on Windows and
+WSL Linux. Windows executed 3,083 Python tests with 47 explicit skips.
+Linux executed 3,035 with 95 explicit skips. The focused PDF, benchmark and
+repository guard checks took 69 seconds on Windows and 48 seconds on Linux.
+
+## Knockout groups in vector PDF
+
+At `347000d` the vector PDF writer refused a group that Inkbolt could preview
+with a visible, zero-opacity child cutting a hole in its siblings. On an
+unmarked working-RGB page, the writer now shares each child's intrinsic
+artwork between its paint and a soft mask. With footprint `f` and owner
+opacity `p`, the earlier siblings must retain `1-f` after the child paints.
+For a child with uniform owner opacity, the mask first scales the siblings
+by `(1-f)/(1-p*f)`. Ordinary source-over supplies the remaining factor.
+When this child's opacity is one it needs no such mask.
+
+Two original 64 × 26 sheets include a translucent backdrop, a clipped,
+translated group, a gradient that changes color and alpha, a zero-opacity
+cutout and a fourth overlapping shape. Windows and WSL Linux emitted
+byte-identical PDFs and PNGs. The table gives the greatest RGB difference
+from an independent calculation over white, in 8-bit levels, across the
+1,664 pixel centers on each sheet. MuPDF was version 1.26.12. Poppler was
+26.07.0 on Windows and 22.02.0 on Ubuntu.
+
+| Group | MuPDF | Poppler | PDF bytes |
+| --- | ---: | ---: | ---: |
+| Isolated | 3 | 1 | 7,273 |
+| Pass-through | 4 | 2 | 7,197 |
+
+The engine's PNGs were within 0.5 levels of the premultiplied reference.
+Neither PDF contains an image. Other fixtures exercise masked fill/stroke
+overlap, nested groups and frames, an RGBA image used once, outlined glyphs
+on an artboard with bleed, and rendering at the 24-level attenuation limit.
+Deeply nested masked subgroups exposed a separate reader limit. The writer
+also checks the longest chain of generated forms and soft masks on the page.
+The regression renders two independent branches and verifies that an
+over-depth branch fails before creating an output file.
+Twenty-one existing gradient and mask PDFs retained their earlier bytes on
+both platforms. The wider page-exchange checkpoint remains open.
+[Regression fixtures](../tests/test_pdf_knockout.py) · [Delivery boundaries](PDF.md#knockout-groups)
+
+### Independently faded descendants
+
+At `b08a148` a faded shape inside a subgroup could prevent the whole PDF
+from exporting. The writer now accumulates the descendant footprint union
+`F` independently of the subgroup's painted alpha `A`. The earlier siblings
+retain `1-F` after source-over. A grayscale soft mask computes the required
+factor `(1-F)/(1-A)` before painting the subgroup. The visible artwork and
+the union share the same paths, glyphs, sampled images and mask fields.
+
+Five original 60 × 24 sheets have intersecting horizontal and vertical
+opacity ramps, an opaque shape, a zero-opacity cutout and a partially
+transparent backdrop. Windows and WSL Linux produced byte-identical PNGs
+and PDFs. Across the 7,200 logical pixels the native PNGs differed from the
+premultiplied reference by at most 0.66 of an 8-bit level. The table shows
+the greatest RGB channel difference on white at the central-right/bottom
+sample of each pixel rendered at four-times resolution. The mean of these
+per-pixel maxima was at most 2.03 in MuPDF and 0.74 in Poppler.
+
+| Subgroup | Owner opacity | MuPDF | Poppler |
+| --- | ---: | ---: | ---: |
+| Isolated | 0.65 | 4 | 2 |
+| Pass-through | 1 | 6 | 2 |
+| Knockout inside knockout | 0.75 | 5 | 2 |
+| Clipped frame with background | 0.5 | 5 | 3 |
+| Fully faded subgroup | 0 | 4 | 2 |
+
+Additional checks cover two nested knockout boundaries with distinct fields,
+a multiply-blended descendant inside a masked pass-through group, and a
+revision-pinned knockout edit to imported SVG artwork. Rendering the same
+masked raster layer in the paint and the footprint uses one copy of its
+source pixels.
+
+### Blending against the artwork behind a knockout group
+
+At `3445b5b` the vector PDF writer refused a pass-through knockout group
+whose children used Multiply, Screen or another non-normal blend against the
+surrounding artwork. The exporter now saves the visible artwork at group
+entry, including a document matte, in page coordinates. Each child draws
+independently against that same entry. With entry `B`, prior sibling
+composite `D`, the child alone on the entry `C`, and intrinsic footprint
+`F`, the result in premultiplied RGBA is `C + (1-F)*(D-B)`. The writer
+combines contiguous ranges of siblings in a balanced tree. PDF paths,
+gradients and source image samples stay in their original form.
+
+Sixteen 84 × 36 sheets exercise opaque, partially transparent and clear
+backdrops, four paint alphas and three owner opacities. Each sheet includes
+thirteen children. Across 48,384 logical pixels the native PNGs agreed with
+the independent RGBA calculation to within 0.70 of an 8-bit level. Windows
+and WSL Linux produced identical PDF bytes. The table gives the maximum
+RGB difference from the calculation after rendering each PDF over white at
+288 dpi and sampling the center region of each logical pixel.
+
+| Reader | Modes | Greatest difference in 8-bit levels |
+| --- | --- | ---: |
+| MuPDF 1.26.12 on Windows and Linux | All sixteen | 5 |
+| Poppler 26.07.0 on Windows | All sixteen | 2 |
+| Poppler 22.02.0 on Ubuntu | Fourteen modes | 2 |
+| Poppler 22.02.0 on Ubuntu | Hue / Saturation | 6 / 25 |
+
+On the same Ubuntu reader, ordinary blends without knockout reached 4 for
+Hue and 25 for Saturation. Additional regression cases compare associated
+RGBA on transparent pages, an explicit sRGB profile, masked frames, nested
+groups, a non-default physical scale, saved revisions and immutable file
+publication. A dense pair of groups and a deep stack exercise separate
+reference-work and nesting limits.
+
+At `41dab6e`, 11 of 36 small mixed-opacity compositions exceeded the form
+depth limit. Nested groups now share their premultiplied color and alpha
+through the parent knockout and owner fade. All 36 compositions fit the
+existing depth and work limits. They include ordinary and knockout children,
+independent opacity, clipped parents and an explicit sRGB profile. At the
+sampled centers MuPDF differed from the native preview over white by at most
+6.33 levels, and by at most 6 levels in premultiplied RGBA. Poppler differed
+by at most 4.48 levels over white. The native-ink results follow below.
+[Regression fixtures](../tests/test_pdf_knockout.py) · [PDF delivery contract](PDF.md#knockout-groups)
+
+### Native CMYK and spot knockout
+
+At `76f3bb4`, vector PDF export refused native-ink pages with a knockout
+group. The writer now retains the process and named spot inks on marked or
+unmarked pages with a DeviceCMYK blending space. The native prepress renderer
+provides a per-plate reference. Ghostscript 9.55.0 independently separated
+the vector PDFs at 288 dpi. Each comparison sampled the center region of
+all 1,728 logical pixels on one 48 × 36 sheet.
+
+| Sheets | What the plate comparison covered | Largest difference in 8-bit ink levels |
+| ---: | --- | ---: |
+| 2 | Isolated and pass-through groups over opaque, translucent and clear backdrops | 1 |
+| 1 | Nested group with clipping, a grayscale grid, a vector artwork mask and a zero-opacity cutout | 1 |
+| 4 | Local spot and mixed process overprint with both preservation policies | 1 |
+| 1 | All 16 subsets of process plates, including zero effective ink | 1 |
+| 1 | Crop and registration marks around the pass-through sheet | 1 |
+
+All nine sheets used four process and two distinct spot plates. Adding marks
+preserved every interior plate pixel at output resolution and produced
+identical margins on all six plates. A separate test evaluates each DeviceN
+alternate tint function. Publication tests cover a saved revision after an
+edit, repeat requests, an existing destination and located preflight errors.
+Native-ink knockout with a calibrated RGB page and the wider page-exchange
+checkpoint remain open.
+[Regression fixtures](../tests/test_pdf_knockout_inks.py) · [PDF delivery contract](PDF.md#knockout-groups)
+
+### Overprint against existing page inks
+
+A spot or explicit CMYK paint in a pass-through knockout group can now pick
+up the inks visible at group entry. In the four reference sheets, a cyan
+sibling and an overprinting spot or two-component process paint overlap
+clear paper, translucent yellow and an existing spot. The second paint
+varies its footprint and owner opacity independently across twelve patches.
+Ghostscript separated each issued vector PDF at 288 dpi. At all 1,728
+logical pixel centers per sheet the largest difference from Inkbolt's native
+prepress reference was two 8-bit ink levels. MuPDF's page alpha was within
+two levels of the independently calculated coverage at the same centers.
+
+Further fixtures cover a clipped pass-through group, a grayscale mask, an
+artwork mask, a separate overprinting stroke and isolated group entry. A
+32-glyph label retains its outlined paths. For the marked sheet, all process
+and spot plates match inside the bleed and carry identical registration
+marks outside it. Publication tests exercise a pinned revision, preflight
+and a page that exceeds its form-reference budget.
+[Regression fixtures](../tests/test_pdf_external_inks.py) · [Native ink delivery](INK_DELIVERY.md#explicit-pdf-ink-mode)
+
+### Marked RGB transparency
+
+The source build accepts marks around translucent display artwork when the
+selected page has opaque paper across its bleed area. An optional sRGB matte
+places the completed artwork on a chosen paper color. The exporter reports
+which item or matte supplied the paper on each page that required it.
+
+Eight original 48 × 32 sheets pair ordinary and pass-through knockout groups
+with document paper or an export matte, in default RGB and explicit sRGB.
+Each sheet includes a fading gradient, a masked Multiply shape and a
+zero-opacity child. At 288 dpi the marked and unmarked artwork matched on
+all 24,576 interior pixels of each of the four Ghostscript process plates.
+The margin carried the same marks on all four plates. MuPDF's associated
+RGBA and Poppler's RGB also matched throughout the artwork. MuPDF reported
+alpha 254 or 255 for opaque paper after compositing. Its explicit matte was
+within two 8-bit levels of compositing the clear page over the requested color.
+
+A separate press fixture uses a fully covering zero-opacity child. Every
+plate in the cutout matched an independent export of the artwork that was
+visible before the group. Reconstructing alpha for a group entered on opaque
+paper had previously turned saturated colors in that region almost white in
+the separation reader. The PDF now uses the completed RGB directly when the
+preceding artwork establishes unit alpha.
+
+The public two-page diagram example also exercises stroked circles and
+asymmetric bleed. The two pages retained 12,344 path commands and zero image
+samples. Both pages matched on all four process plates across 585,792
+artwork pixels. MuPDF differed on two edge pixels by up to six 8-bit levels.
+Previously, export applied the stored-path limit to the generated stroke
+outlines and refused the example. The writer now applies the generated-stroke
+and PDF budgets to those outlines.
+
+A visibly clear marked page that needs RGB blending still requires an
+explicit matte. Calibrated native-ink overprint, searchable text and editable
+page reimport retain their separate acceptance requirements.
+[Regression fixtures](../tests/test_pdf_marked_rgb.py) · [PDF marks and paper color](PDF.md#crop-and-registration-marks)
+
+## Artwork masks in vector PDF
+
+At `b39a5b9`, Inkbolt could preview a shared vector mask in alpha and
+luminance modes, but PDF export refused the first masked shape. Source builds
+now place the mask as vector artwork. A colored overlap exposed a difference
+in the two PDF readers' RGB-to-luminance conversions. Projecting the source
+colors into the mask's grayscale space preserves Inkbolt's declared weights.
+
+The three original sheets cover two placements of semitransparent overlapping
+shapes and clipped axial and radial gradients with varying color and opacity.
+Across all 4,800 logical pixel centers, the PNG alpha matched an independent
+source-over calculation. The table gives the greatest difference in 8-bit
+levels between that reference on white and the mean of the four central PDF
+subsamples at four-times resolution.
+
+| Sheet | MuPDF | Poppler |
+| --- | ---: | ---: |
+| Shared source, two mask modes | 4 | 0 |
+| Axial gradient | 3 | 1 |
+| Radial gradient | 3 | 1 |
+
+Windows and WSL Linux produced identical PDF and PNG bytes for all three
+sheets. Seventeen PDFs from the earlier gradient and grayscale-mask fixtures
+also retained their exact bytes. Additional checks cover outlined glyphs,
+a masked raster layer, native cyan overprinting black, selected artboard
+bleed and revision-pinned publication of an imported SVG. Combining a
+half-opaque owner and a mask initially produced a 45-level error in MuPDF.
+Scaling the completed mask by the owner's opacity reduced the maximum
+difference to three levels and retained the backdrop for multiply-blended
+children of a pass-through group on both Poppler versions. Poppler matched all 2,240 centers
+on this additional sheet. The same grouping fixes partially opaque owners
+with grayscale grid masks.
+[Regression fixtures](../tests/test_pdf_artwork_masks.py) · [PDF contract](PDF.md#masks-made-from-editable-artwork)
+
+## Grayscale masks in vector PDF
+
+At `66a6446`, exporting a feathered grayscale mask to PDF returned
+`UNSUPPORTED`. The same masked path now survives export as a vector with a
+separate opacity field. Seven original sheets produced byte-identical PDFs
+and PNGs on Windows and WSL Linux. Inkbolt's PNG alpha matched the independent
+coverage calculation at all 48,000 pixel centers.
+
+The two 88 × 56 sheets exercise rotated nearest cells and a bilinear mask with
+inversion, density, feather and an opaque exterior. At four-times resolution
+the mean of four central PDF subsamples differed from each expected grayscale
+pixel by at most two levels in MuPDF 1.26.12 and one in Poppler 26.07.0 on
+Windows and 22.02.0 on Ubuntu.
+
+The five other sheets use alternating single-cell checks or stripes. Some
+readers lose that detail when they approximate one shading across the whole
+field. Splitting the field into patches with identical boundary samples
+reduced MuPDF's mean error on the 128 × 128 stripe sheet from 99.21 to 1.17
+levels. Across the five sheets, the largest individual differences from the
+four-subsample bilinear reference were 29.18 levels for MuPDF and 28.11 for
+Poppler. The source knots remain available at 16-bit precision.
+
+A separate 1024 × 1024 stored mask produced identical files on both systems.
+Both sampling modes preserved the vector path. Both readers reproduced all
+1,024 patch centers within one level. Each bilinear shading declares its
+own bounding box so a reader can limit painting to that patch. Adjacent
+patches overlap by one interpolation cell. On a sheared grid this reduced
+Poppler's largest interior error from 99.19 to 1.23 levels.
+
+The fixtures also check nested masks, overlapping fills and strokes, artboard
+bleed, damaged native tiles and create-only publication. With overprint
+simulation enabled, half-strength process cyan over solid process black
+retained the full black plate on both unmarked and crop-marked sheets.
+[Regression fixtures](../tests/test_pdf_opacity_masks.py) · [Export contract](PDF.md#opacity-masks-on-shapes-and-groups)
+
+## Gradient opacity in vector PDF
+
+At `be47f9f` a two-stop fade rendered as PNG and failed PDF export. The
+exporter now preserves the color and opacity ramps as axial or radial
+shadings. Independent checks cover smooth fades, repeated interior and
+terminal stops, transform alignment, partial group opacity, strokes, artboard
+bleed and create-only publication. A white fade over native process black
+also lifted only the black plate in the measured 64-column strip.
+
+Windows and WSL Linux produced byte-identical PDFs and PNGs on eight
+128 × 88 sheets. They cover both gradient kinds, smooth and abrupt stops,
+and default or explicitly assigned working sRGB. The four-times-resolution
+reader checks compare the four central subsamples with an independently
+calculated logical pixel center. Inkbolt's PNG, composited onto white, came
+within one 8-bit channel level on all 90,112 pixels. Subtracting the gradient
+translation before applying the inverse basis fixed four distinct pixel
+centers that previously took the wrong side of a radial hard stop.
+
+| Independent reader | Largest color difference outside the hard-stop band, 88,884 pixels | Largest color difference within the band, 1,228 pixels |
+| --- | ---: | ---: |
+| MuPDF 1.26.12 on Windows and Ubuntu | 5 | 68 |
+| Poppler 26.07.0 on Windows and 22.02.0 on Ubuntu | 3 | 60 |
+
+The band covers pixels whose projected footprint can touch a repeated stop.
+The regression checks the range of colors and opacities available across
+that footprint. The PDF functions themselves retain the exact authored stops
+on either side. The eight sheets contain zero embedded image pixels.
+[Regression fixtures](../tests/test_pdf_gradient_opacity.py) · [Export contract](PDF.md#gradients-that-fade-to-transparent)
+
+### Reader experiments for searchable gradient text
+
+Before Inkbolt could export searchable gradient-filled text, two experimental
+PDFs used the same synthetic font, glyph positions and translucent gradients
+as an outlined export. One used an axial gradient. The other used a radial
+gradient with a rotated and scaled label. Each contained an A and an
+overlapping combining acute accent. The experiment clipped the shading with
+the individual embedded glyphs inside a Type 3 character procedure, keeping
+one Unicode mapping for the base and accent. The text clipping rules are in
+section 9.3.6 of [ISO 32000-1](https://pdfa.org/resource/iso-32000-1/).
+
+MuPDF 1.26.7 found the original two-codepoint string in both prototypes.
+Xpdf on Windows and Poppler on Ubuntu also extracted it exactly once. Painting
+both components directly in the character procedure left the overlap too light
+in MuPDF. Giving each component its own isolated transparency group reduced
+the largest sampled overlap error from 50 to 1 for the axial gradient and
+from 48 to 1 for the radial gradient, on an 8-bit color channel. Poppler
+matched the outlined control at every sampled position in both cases.
+
+The two fixtures above used untagged RGB. A third experiment used an axial
+gradient on sRGB, linear sRGB and Display P3 pages. Applying the opacity mask
+in page coordinates outside each isolated component matched the outlined color
+at every sampled position, including inside the overlap, in both renderers.
+Both extraction tools on each host recovered the accented letter once. On a
+transparent page at 288 dpi, MuPDF's total alpha coverage was 5.55% lower than
+the outline in all three profiles. The coverage difference persists when the
+embedded glyph uses a shading pattern for its fill.
+
+The coverage difference ruled out the clipping prototype. The engine uses the
+color-glyph representation tested below.
+
+### Searchable gradient text in exported PDFs
+
+Source builds draw each gradient-filled cluster as a positioned Type 3 color
+glyph. Its character procedure paints the same per-component contours, gradient
+coordinates and opacity as the outline exporter. A page-space form keeps the
+gradient aligned across repeated letters. The glyph's Unicode mapping lets a
+reader find and copy an accented letter once. The PDF retains the pinned
+source font and its embedding permissions.
+
+On the original combining-accent fixture, MuPDF at 288 dpi measured total
+alpha of 102,091 for both the engine's searchable export and the original
+outline, up from 96,429 for the text-clipping prototype. Every RGBA channel
+matched on the sRGB, linear sRGB and Display P3 pages on Windows and Linux.
+
+The larger comparison used 32 pairs per host. It covered two copies of the
+accented letter, axial and transformed radial gradients, TrueType and CFF,
+subset and whole-program embedding, clear and painted backgrounds, and
+untagged, sRGB, linear sRGB and Display P3 output. Windows and Linux produced
+byte-identical PDFs. MuPDF matched every full-page RGBA sample at 72 and
+288 dpi and Poppler matched every RGB sample at 288 dpi. Search bounds
+matched solid text in every case. MuPDF and a second text extractor recovered
+both accented letters exactly on each host. Regression tests also exercise variable
+TrueType, curved text and strict publication with a restricted font.
+[Export contract](PDF.md#searchable-text) · [Regression tests](../tests/test_pdf_searchable.py)
+
+PDFium 149.0.7802.0 also found and copied the complete accented label on all
+32 pages per host. At 288 dpi, each of the 16 radial gradients matched its
+outlined control pixel for pixel. Across the 16 axial gradients, the largest
+difference was two levels in an 8-bit channel. Windows and Linux agreed.
+
+A restarted MCP server reopened a saved session with the rotated, accented
+label and its original CFF font. On both Windows and Linux, strict publication
+wrote the same 15,429-byte PDF as the direct CLI export. A repeated publication
+to the same filename preserved that PDF. A request with a stale revision
+returned `REVISION_CONFLICT` before creating its file. The saved history and
+source font were unchanged throughout.
+
+### Searching and selecting right-to-left labels
+
+Four original prototype PDFs used Inkbolt's shaped glyph positions and a
+pinned synthetic font. The study compared visual and logical painting order
+for a Hebrew line, an Arabic line and two mixed Hebrew/Latin lines. Each
+single-direction label had two words, with one also occurring inside the other.
+Searches covered both the full line and individual words.
+
+On Windows and WSL Linux, MuPDF 1.26.7 found the expected horizontal ranges
+and copied the selected text in all six cases for Hebrew and all six for
+Arabic. A search could return several touching rectangles for a single word.
+The comparison took their union and checked it against Inkbolt's positioned
+advances to 0.02 points. For the mixed lines, copying the expected ranges
+returned the exact source in only three of eight cases with a left-to-right
+base and six of eight with a right-to-left base.
+
+A second experiment used the engine's own PDF exporter with its right-to-left
+fallback temporarily lifted. With each cluster in its own PDF text object,
+MuPDF copied the two words of plain Hebrew and Arabic labels in reverse order.
+Putting the glyphs for each label in one text object let MuPDF and PDFium find
+and copy the full source in all 16 plain cases on Windows and Linux. These
+covered two font formats, solid and gradient fills, and both painting orders.
+All 40 experimental pages kept the same rendered pixels in MuPDF at 288 dpi.
+
+Both readers still missed the full Hebrew label with a combining accent in
+the original painting order. Mixed-direction word selection also depended on
+the reader. The command-line text extractors added directional controls to the
+plain labels. At the time of that experiment all of these runs used outlines.
+Current source builds admit plain, single-direction lines after checking the
+shaped glyphs and their source ranges. Marked and mixed-direction lines still
+use the fallback. [Current text delivery contract](PDF.md#searchable-right-to-left-labels)
+
+## Vector PDF blend delivery
+
+The B14 page workflow and W6a.3 require artwork to survive PDF delivery.
+At `56b6124` a display-RGB rectangle with `blend:"multiply"` fails export.
+The acceptance fixture checks standard blend operators on paths and composed
+groups, transparent and opaque backdrops, partial opacity and a pass-through
+parent. Unsupported modes or blending spaces identify the item before
+publication. The original B14 scores describe the original unblended fixture.
+
+The emitted PDF applies each blend to the completed form. Four sheets cover
+all 16 standard modes, including normal, opaque and transparent backdrops,
+fill/stroke overlap and full or faded pass-through groups. Each sheet uses
+default device RGB or an explicitly assigned working sRGB profile. Windows
+and WSL Linux produced byte-identical PDFs and PNGs. MuPDF 1.26.12 rendered
+all 2,560 pixels per platform within three 8-bit channel levels of the
+Inkbolt preview composited onto white. All 138 independently calculated color
+samples per platform met the same tolerance. The exports contain paths and
+zero embedded image pixels.
+
+Poppler 26.07.0 matched 67 of the 69 default-RGB samples within this tolerance.
+At the two singular burn/dodge inputs it produced the older endpoint on one
+channel. Those exports use PDF 2.0 and include a reader-compatibility loss.
+
+A second test used 24 seeded RGBA pairs and four deliberately sensitive pairs
+for each of the 16 modes. Before the exporter preserved solid RGB operands as
+exact bytes, MuPDF rendered the red channel of an opaque dodge sample at 0
+instead of 255. The new output gives 255 in both readers. The table compares
+all 448 samples with the independent color formulas.
+
+| Rendering path | Samples within three 8-bit levels | Largest channel difference |
+| --- | ---: | ---: |
+| Inkbolt PNG on white | 448/448 | 1 |
+| Poppler 26.07.0, Windows | 448/448 | 2 |
+| Poppler 22.02.0, Ubuntu 22.04 | 417/448 | 97 |
+| MuPDF 1.26.12, Windows and WSL Linux | 440/448 | 69 |
+
+MuPDF differed by four to six levels on six translucent patches. On opaque
+near-neutral colors it differed by 69 levels for hue and 54 for saturation.
+An independent minimal PDF using the same exact RGB lookup bytes reproduced
+both near-neutral differences. The Ubuntu Poppler differences on the wider
+palette were all in hue or saturation. The test renders an independent PDF
+with directly painted patches to distinguish each reader's own color behavior
+from errors in Inkbolt's grouped paths. The receipt flags this variation. Across
+all 20 sheets, Windows and Linux produced identical PDFs, native preview pixels
+and MuPDF pixels. Workspace preflight, MCP create-only publication and CLI
+export cover the same forms. The fixtures, seed and independent checks are in
+[`test_pdf_blends_cli`](../tests/test_pdf_blends_cli.py).
+The extended page-exchange checkpoint remains open.
+
+## Marked vector print pages
+
+The B14 print benchmark already covers unmarked pages with native inks and
+asymmetric bleed. Its published scores apply to that task. A W6a.4 follow-up
+asks for printer's marks on the same kind of vector artwork. At `f6626e9`,
+even an empty vector page rejects `pdf_options.marks`. The existing prepress
+route can add marks after sampling the page into an image.
+
+The acceptance check is a marked page whose paths and named inks survive,
+whose artwork stays inside its bleed box, and whose marks have the requested
+physical dimensions outside that box. Compare the marked and unmarked artwork
+with an independent reader and renderer. Stop if adding marks changes the
+artwork, loses an ink or moves marks when the page uses a larger UserUnit.
+
+The independent PDF reader checks asymmetric bleed, vector forms, the named
+ink and its tint, plus a sheet whose margin doubles the UserUnit. The same
+crop strokes still measure six points. Two-page publication through MCP
+retains the document revision. Focused feedback with a rebuild and Clippy
+stayed within the three-minute budget on Windows and Linux under WSL.
+
+At 288 DPI, Poppler 26.07.0 reproduced every one of the 153,600 artwork pixels
+on four sheets covering display RGB and native inks, each with and without
+an RGB page profile. All four unmarked PDFs matched v0.84.0 byte for byte.
+With vector antialiasing enabled, each spot sheet had 120 tinted pixels in the
+first pixel column outside the bleed edge. With antialiasing disabled, all
+88,004 margin pixels matched the
+marks-only reference on each sheet.
+
+Ghostscript 9.55.0 exposed a defect in the first implementation. An RGB page
+group could convert registration ink to unequal process amounts. The writer
+now keeps RGB-only artwork in a clipped form. Native CMYK pages retain their
+page group. On calibrated spot pages, opaque knockout paints go directly on the
+sheet with their source profiles and the declared artwork profile retained.
+Translucent RGB fixtures matched visually but changed the process plates.
+Marked pages requiring RGB backdrop blending therefore fail explicitly.
+
+All 18 rendered plates matched their unmarked counterparts throughout the
+artwork. Every plate contained the same 1,440 fully inked mark pixels. The
+spot band's 75% tint appeared on its own plate. Six further opaque sheets with
+profiled inks and mixed spot alternates passed all 32 additional plate comparisons.
+
+The original B14 A4 artwork exercised fractional page dimensions and two
+embedded colour profiles. Windows and Linux produced identical
+marked PDFs. All 8,371,176 RGB artwork pixels and all five ink plates matched
+the unmarked delivery. Each plate carried the same 1,520 fully inked mark
+pixels. This is an artifact replay of the print fixture. The original model
+benchmark scores still apply to the unmarked task. The independent comparison in
+`tests/test_native_print_cli.py` runs when Ghostscript and Pillow are available.
+The original extended page-exchange checkpoint remains open.
+
+## W3c.4: editable curve output
+
+At `b0eff3e`, combining a cubic arch with a clipping rectangle produced only line
+commands. An agent editing its curvature must reconstruct the handles. Track
+the source curve of each boundary edge through intersection, selection and
+tracing, then emit editable cubics. Check clipped and reversed arcs against
+independent polynomial controls, area and filled coverage. An unsupported
+junction, ambiguous source or unverified error bound must prevent publication
+of that curve result. Polygon requests remain available for existing workflows.
+
+The opt-in implementation now retains source spans through the atomic edges of
+the arrangement. The baseline cut arch returned five line commands and a polygon
+area of 23.625. In exact curve mode the clipped boundary includes four cubic
+segments with integrated area 24 and zero displacement from their source.
+Independent tests reconstruct the expected control handles in both traversal
+directions, sample a cut with irrational intersections, and integrate a two-lobe
+curve whose node has irrational parameters. MCP session tests cover applying the
+edit, replaying its receipt and restoring the operands with undo.
+
+### Opt-in curve output acceptance
+
+At `83bb235`, the strict solver locates transverse intersections on the source
+curves. A horizontal clip that previously failed now meets its arch at
+`x = 6 ± 3√2`, enclosing area `12√2`. Two opposing arches intersect at
+`x = 6 ± 2√3`, enclosing area `32√3/3`. Both fixtures reproduce the expected
+rounded vertices from either operand order, with integral error below `1e-13`.
+
+Windows and Linux returned identical results for 16 crossing cases in two orientations
+and 20 ellipse combinations. Re-flattening the ellipse results gave zero
+mismatches in 103,854 off-boundary membership checks per platform. A separate
+set of 20 contact cases covered tangencies, self-intersections and algebraic
+nodes. Independent integration of the emitted paths matched all 20 area receipts exactly. The emitted
+curves and the polygon reference agreed at all 143,144 points sampled outside
+the declared error band per platform.
+
+| Fresh thorough verification | Stages passed | Rust tests | Python tests executed | Explicit skips |
+| --- | ---: | ---: | ---: | ---: |
+| Windows | 277 | 318 | 2,848 | 24 |
+| Linux under WSL | 277 | 284 | 2,821 | 51 |
+
+The `curve-output-01` evidence retains the source archive, both reports, all
+554 stage logs, comparison outputs and a historical polygon-session replay.
+The audit SHA-256 is
+`af255a66e1fe169ec95b6984562661556bd0f63f8fc6b0ab01ae13c9de6de875`.
+The opt-in milestone shipped in v0.83.0 with polygon output as its default.
+
+### Editable curves by default
+
+At `696dbf4`, new Boolean requests return editable curves by default. Both
+Windows and Linux reproduced 96 previously audited geometry and certificate
+responses. Each platform replayed eight original v0.83.0 session stores,
+including pending proposals with mixed output choices. The stored shapes and
+receipts matched their originals. A retry that changed the reviewed format
+was rejected.
+
+On the [fixture with two irrational tangencies](BOOLEANS.md#remaining-curved-path-work),
+the default produces eight cubic spans for difference and 34 for xor. Through
+MCP, both could be proposed, applied after restarting the client, exported,
+undone and redone. The PNG and SVG bytes matched across Windows and Linux.
+
+Independent winding checks matched at 199,516 points across all four operations
+on the original fixture and four variations. Another 205,236 points covered
+partly shared, reversed, identical, disjoint and self-crossing boundaries.
+The latter fixtures also matched analytic areas and the reported deviation
+bounds. Across ten explicit tolerances, difference succeeded at every setting.
+Xor succeeded down to 1/128 and refused at 1/256 and 1/512. The same limit
+appeared at default tolerance when the input coordinates grew by factors of
+32 and 64. Strict precision continues to refuse the irrational world contacts
+on this fixture.
+
+Fresh full verification at `696dbf4` passed all 277 stages on each platform.
+Windows ran 319 Rust and 2,852 Python tests, with 24 explicit Python skips.
+Linux under WSL ran 285 Rust and 2,825 Python tests, with 51 explicit skips.
+Rust 1.89 also checked all targets on both systems. The `curve-default-01`
+evidence includes both source archives, all 554 stage logs for this commit,
+and the independent geometry and session results. The audit SHA-256 is
+`fc03608acf52482a38fae98ba57a948f4143d0c9ff1e4eea88e812ffcaaf6044`.
+
+### Curved Boolean checkpoint evidence
+
+At `8b81bf5`, xor succeeds at both previously refused tolerances and on the
+same shapes enlarged 32× and 64× at default tolerance. The solver inserts two
+or three knots on the affected chords. Strict precision still reports the
+unresolved irrational contacts. [Editable curve contract](BOOLEANS.md#editable-curve-output)
+
+| Independent check on Windows and WSL Linux | Result on each platform |
+| --- | --- |
+| Two irrational tangencies | 185,542 point comparisons with the original filled regions and 185,542 with the reference polygons matched. The normalized xor area differed from the analytic area by less than 0.000075 square units. |
+| Editable handles | Reconstructing the selected source intervals reproduced all 746 emitted cubic spans across the four repaired cases and all reported displacement and rounding bounds. |
+| Coincidence, self-intersection and disconnected regions | Twenty shared, reversed, identical, disjoint and self-crossing cases matched analytic areas and 205,236 point checks. Eight partially overlapping subarch cases matched all four analytic areas across source subdivision and reversal. |
+| Additional arrangements | All 48 mixed two-operand and 16 three-operand cases matched their original operands' fill rules at 727,516 points outside the boundary band. |
+| SVG artwork | Twelve edits combined an imported rounded rectangle with circular SVG arcs. All 85,808 sampled pixels outside the boundary band matched the original analytic shapes. |
+| Agent delivery and compatibility | MCP proposal, restart, commit, retry, undo and redo produced matching SVG and tiled PNG files on both systems. All 17,028 sampled pixels matched the analytic fill. Each system reproduced 96 earlier Boolean responses and replayed eight v0.83.0 session stores. |
+
+The original advanced Boolean criterion is verified at `8b81bf5`. Each local
+full suite passed all 277 stages on the same source.
+Windows ran 321 Rust and 2,854 Python tests, with 24 explicit Python skips.
+WSL Linux ran 287 Rust and 2,827 Python tests, with 51 explicit Python skips.
+The retained audit binds both binaries, the source archive, 554 stage logs
+and the independent geometry checks.
+Audit SHA-256 `d1bb7ca11bdf1325f6822c40734d3515b299fa29b2b4391bac9bca6a57794495`.
+
+The independent geometry records match across both platforms. The
+[cross-platform regression run](https://github.com/skulitom/Inkbolt/actions/runs/44810182386)
+at `a1daf65` also checks the fixed path coordinates and source area on
+Windows, Linux and macOS. Model efficiency is tracked in the
+[benchmark results](BENCHMARK_RESULTS.md).
+
+## W3c.3: spatial evaluation hypothesis
+
+The required curve-combination and multi-region workloads still pay for distant
+edge pairs, normal-ray events and winding tests. Original probes of `415771d`
+take 14.68 seconds for 480 separated line edges and 7.53 seconds for four
+separated ellipses in tolerance mode on the Windows development build. The
+smaller 32/128/256-edge cases take 0.08/0.99/4.17 seconds. These are scripted
+measurements, not evidence of an agent-efficiency advantage.
+
+Use conservative rational bounding boxes to select potential intersections,
+normal-ray events and winding contributors. Keep exact predicates, closed-box
+contacts, deterministic geometry, rounding certificates and total work charging.
+Remeasure the same source requests against the retained preceding executable,
+including dense overlap, touching boundaries and curved input. Any geometry,
+area, membership or strict-refusal regression blocks acceptance. Measure both
+platforms and adversarial cases before re-deriving admission/work limits; a fast
+sparse case alone cannot justify raising them. Evidence is retained under
+`boolean-spatial-01`. Full W3c and original checkpoint credit remain open.
+
+The [matched measurements](BOOLEAN_PERFORMANCE.md) now pass five repetitions per
+build and workload on Windows and Linux, with every non-work response field
+identical to the preceding implementation. Independent capacity tests admit
+1,024 source/evaluated edges and sixteen ellipses while dense fixtures still
+refuse the unchanged atom/work ceilings. Both focused platform selections pass
+within the routine budget. Fresh full acceptance and the source/evidence audit
+now pass as recorded below.
+
+### Spatial evaluation acceptance
+
+W3c.3 is complete within the [measured contract](BOOLEAN_PERFORMANCE.md).
+Both platforms pass the complete suite fresh on the same 1,004-file candidate:
+
+| Platform | Fresh stages | Rust tests | Python executed | Explicit skips | Seconds |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Windows | 277 | 318 | 2,841 | 24 | 1982.2 |
+| Linux / WSL | 277 | 284 | 2,814 | 51 | 1357.8 |
+
+All 554 successful stage logs, both measured binaries, the source archive and
+the original measurement requests/responses are retained under
+`boolean-spatial-01`. Thirty repeated responses and five capacity responses
+match exactly between Windows and Linux, including charged work. The independent
+region, analytic ellipse and parabola checks pass alongside the unchanged
+precision, topology and durable-history tests. Scripted timings do not establish
+actual-model efficiency or a universal speedup.
+
+The first Windows full attempt used four workers and hit an existing 20-second
+tiled-PNG export deadline. Its completed logs are retained. The unchanged
+nine-test rendering module passed in isolation in 99.8 seconds overall; the
+successful full run then used two workers. Linux full acceptance also uses two
+workers, with platform runs sequential. No deadline or acceptance criterion was
+relaxed. Windows completed on 26 October 2026; Linux completed on 20 November
+after the unchanged source and measured executables were revalidated. Earlier
+focused and measurement-setup failures remain retained in the same evidence root.
+
+Source fingerprint:
+`6d650921270640d0097c428c50a6cfff3410bf5e6c5db470db8d05a6756aa8af`.
+Acceptance-audit SHA-256:
+`73c93ac032804d1d090f0e48c449dafcc16a28356909134141cb5d6f725171d1`.
+Only publication documentation is finalized after this snapshot; code, tests,
+limits and binaries retain the accepted content. Retained curve output (W3c.4),
+full W3c, model efficiency and the original advanced checkpoint remain open.
+The unchanged registry stays at 163/167.
+
+## W3c.1-2: ellipse admission and tolerance fallback hypothesis
+
+Original probes at `c0f1730` show that ellipse conversion alone is insufficient:
+16 of 20 contained, overlapping, nested, disjoint and tangent combinations fail
+at the existing contact-polynomial budget after explicit path conversion. The
+four disjoint cases pass. W3c.1 and W3c.2 must therefore deliver ellipse admission
+together with the owner's accepted automatic precision policy.
+
+Keep explicit `exact` behavior and add `auto` and `tolerance`. Reuse canonical
+curve normalization, shared multiplicities and rational winding. Bound chord
+error, snap to a documented dyadic grid and certify the final editable output;
+report topology changes and ellipse-conversion error explicitly. Preserve the
+total work/geometry limits and historical default edit-request fingerprints.
+Independent analytic area, dense membership, numerical bounds, pathological
+contacts, repeatability and session checks are required before acceptance.
+Any understated bound, source mutation or uncertified output blocks the claim.
+Full W3c still requires its performance and retained-curve output work; no
+original checkpoint credit is attached to this increment.
+
+### Ellipse and precision acceptance
+
+W3c.1-2 now admit analytic ellipses in automatic/tolerance mode, with a separate
+world-space quarter-cubic conversion bound. Automatic precision is the default;
+explicit exact precision retains the previous strict behavior. The fallback
+normalizes shared curves, bounds rational chord subdivision, snaps to one dyadic
+grid and checks the resulting exact line arrangement and editable f64 output.
+It declares possible topology changes and separate displacement bounds. The
+aggregate source/edge/atom/depth ceilings and shared total work budget remain in
+force; compound operands still fail explicitly. See [the contract](BOOLEANS.md).
+
+Independent checks cover all twenty original contained, overlapping, nested,
+disjoint and tangent combinations, analytic ellipse/lens areas and dense sampled
+membership outside the reported input-error bands. Rational Green integrals check
+cubic-area convergence. Tests also cover equivalent subdivisions and reversals,
+fill multiplicities, irrational tangencies, transformed/nested placement, explicit
+small-region collapse, resource refusals, proposals, retries and undo/redo. Strict
+legacy curve/contact/topology tests retain their original oracles.
+
+Seven retained fixtures repeat identically on each platform, and all
+29 captured responses match between Windows and Linux. These include
+an output-rounding refusal in strict mode and a declared empty approximation in
+automatic mode. A real session created by the preceding build replays under the
+new build with the identical historical receipt and document; the default new
+precision field does not change the old request fingerprint.
+
+Fresh full acceptance uses the same 1,001-file source candidate:
+
+| Platform | Fresh stages | Rust tests | Python executed | Explicit skips | Seconds |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Windows | 276 | 316 | 2,836 | 24 | 1272.6 |
+| Linux / WSL | 276 | 282 | 2,809 | 51 | 869.1 |
+
+The first Windows full attempt stopped after an existing source-edge test caught
+a changed diagnostic phrase. The original message was restored without changing
+the test; focused feedback passed in 79.1 seconds, followed by the fresh complete
+runs above. Earlier quick runs kept unfinished checks pending at the 180-second
+budget and resumed them separately. Both platforms retain all failures, skips
+and successful reports; these are scripted engine checks, not new model trials.
+
+Evidence under `boolean-ellipses-01` includes both builds, the complete source
+archive, all 552 successful stage logs, repeatability captures, the historical
+replay and the earlier failures/interrupted run. Source fingerprint:
+`41828204a727bde729f966890a28b7db7c741bf69217690ed84e52a2a5c6dc22`.
+Acceptance-audit SHA-256:
+`7ed1672f194e12bcc8fa86c24ec858cff4e8608c4013cfb4e790aac0a79344d0`.
+W3c.1-2 are complete within this declared contract; their performance follow-up
+is recorded above. Retained curve output, broader model efficiency and the
+original advanced checkpoint remain open; the unchanged registry stays at 163/167.
+
+## W3c.5: atomic boolean edit hypothesis
+
+The original frame-icon example computes a boolean result, transfers its geometry
+through the client, then submits another edit to add it and hide the sources.
+W3c.5 requires one operation for that workflow. Implement a typed `boolean` edit
+with explicit paint, a new root item ID and `keep`, `hide` or `remove` source
+handling. It must reuse the existing exact solver and its explicit refusals;
+empty results create no dummy item. Locks, atomic batches, proposals, revision
+checks, receipts and undo/redo retain their normal contracts.
+
+The expected improvement is one combination/materialization request instead of
+two, without transferring the intermediate geometry. Verify independent area
+and pixel occupancy, transforms, unrelated state, empty results, failures,
+CLI/MCP parity and a complete session workflow. Record the request-count scope
+separately from model efficiency: the existing B01/B02 prompts do not prove use
+of this operation and remain unchanged. Any geometry, source, lock or history
+discrepancy blocks acceptance. Fresh Windows/Linux thorough checks are required;
+this increment does not close curved topology, full W3c or an engine checkpoint.
+
+### Atomic edit acceptance
+
+The typed operation now computes and materializes on the private edit candidate,
+with explicit paint, source handling and ordinary history. Operand-count admission
+precedes lock/dependency traversal. An eighth focused schema example executes
+through both CLI and MCP. At that milestone the geometric solver and its refusals remained unchanged; the
+subsequent ellipse/precision increment above extends the shared solver.
+
+Eight focused tests independently check all four modes with exact area and every
+pixel, root placement under transforms, source/ancestor/component locks, work
+paths, curved-area convergence and certificates, empty results, invalid references,
+whole-batch rollback, revision conflicts, read-only proposals, retry receipts and
+undo/redo. The original frame-icon workflow now needs one combination/materialization
+request instead of two. Its 304-unit area and all 768 pixels match the independent
+oracle. Original/combined/restored PNGs match the preceding workflow; documents
+and PNGs also match byte-for-byte across Windows and Linux. The new result uses
+the default empty item name; source items retain their original data.
+
+Final focused feedback passed in 71.0 seconds on Windows and 50.1 seconds on Linux.
+Fresh full acceptance on the same 996-file candidate passed every stage:
+
+| Platform | Fresh stages | Rust tests | Python executed | Explicit skips | Seconds |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Windows | 274 | 312 | 2,829 | 24 | 1284.0 |
+| Linux / WSL | 274 | 278 | 2,802 | 51 | 757.8 |
+
+The earlier overlapping Linux run retained an image-import timeout and a temporary
+busy response in a concurrent-history check. Both passed an unchanged-source
+focused retry in 26.8 seconds, followed by the complete fresh Linux pass above
+without the Windows suite running. Original checks and timeouts remain intact.
+Initial fixture/audit errors and the interrupted run preceding the operand-bound
+correction are also retained, with no acceptance credit.
+
+Evidence under `boolean-edit-01` includes both builds, the source archive, complete
+reports, all 548 successful stage logs, earlier failures and workflow captures.
+Source fingerprint:
+`43b50c7c9aac22646cbbe82be69d9b28eb9ca025c54c8db0522fb8ef7cff5fab`.
+Acceptance-audit SHA-256:
+`59c92f53eedfa82d7f1f4b58e8fae03b4939047d192c825d0d2959eb2c3cb2f3`.
+W3c.5 is complete within this contract. The measured request reduction is for the
+scripted example; model efficiency, wider curve support, full W3c and the original
+advanced checkpoint remain open.
+
+## W5.4: focused CLI examples hypothesis
+
+The frozen `81e8830` B03/B16 evaluation shows mixed catalog results and repeated
+CLI schema/default lookups. This increment tests whether complete small examples
+reduce that discovery work: expose workspace default paths in CLI help, and
+attach explicitly scoped examples to existing schema lookups for font import,
+session creation/review, document/text content and text/transform operations.
+Examples must state required resources and target IDs and execute against
+original fixtures through the normal interface. They never execute during
+discovery. Keep each example within 2 KiB and CLI help within its existing 4 KiB
+check. Existing schema bodies, selectors, catalogs, defaults and edit semantics
+remain; no new command, inferred workspace or model choice is introduced.
+
+Before claiming efficiency, run fresh Windows/Linux acceptance, then five
+matched B16 engine/baseline attempts with the same external settings and fixed
+task/judge contracts. Retain failures and compare descriptively with the prior
+batch; sequential source changes cannot establish cause. Stop expansion if
+examples are unused, correctness falls or token/discovery work fails to improve.
+Coverage of every operation and full W5 acceptance remain required and open;
+this is the trace-motivated increment before any broader example campaign.
+
+### Implementation and retained checks, 26 October 2026
+
+The seven indexed examples now execute through CLI and MCP against original
+fixtures. Tests check font/source preservation, exact text and transform edits,
+unrelated artwork, read-only proposals, matching preview pixels and committed
+history. Alias and nested selections agree. CLI help reports workspace defaults
+from the same mapping used at execution; it remains read-only and requires no
+workspace selection. Complete schemas, all three tool catalogs and existing
+workspace defaults match the preceding build. Help is 1,717 envelope bytes;
+examples range from 256 to 847 bytes against the 2 KiB ceiling.
+
+Focused feedback passed in 52.0 seconds on Windows and 21.3 seconds on Linux.
+The fresh Windows thorough run passed all 273 stages: 312 Rust tests, 2,821 Python
+tests executed and 24 explicit skips, in 867.5 seconds. The Linux thorough run
+completed all stages with 271 passes and two failures: a large-render call's
+existing 20-second timeout and a cleanup-test procfs race. Both full runs shared
+the frozen source fingerprint
+`5f3cb8cfac5a3ce6009d17b45e5a9090ae7ffe3baf679920697f800c48f5bc70`.
+
+The cleanup test now accepts the specific process-disappeared error during a
+status read, preserving its requirement that no running child survives. An
+isolated Linux retry passed both failed modules in 69.9 seconds with unchanged
+timeouts and engine bytes. The test-only correction has source fingerprint
+`a6bca9621fdb6be462bb50eaa1d8792a0763f0ae96b39e16c6e965376774167c`.
+That retry was followed by fresh all-green Linux acceptance on published
+`d18ac62`: all 273 stages, 278 Rust tests, 2,794 Python tests executed and 51
+explicit skips in 812.7 seconds, with unchanged inputs and no reused passes.
+Its report SHA-256 is
+`402c44dd1515f3861a8388bb0ab65b0e772607962cef882271a5a216982541c6`;
+source fingerprint is
+`84e828761576d331826052f0da0bccb1544eeb13f5dcf76b3946cda91e554f24`.
+The Windows full pass above has identical engine sources; only this Linux test
+correction and acceptance notes differ from its candidate. It is not a fresh
+Windows full pass of every published source byte. Keep the normal worker limit:
+the eight-worker Windows experiment coincided with heavy host scanning and a Linux
+timeout and does not establish a faster, reliable configuration.
+
+Retained evidence under `cli-examples-01` through `cli-examples-03` includes
+the pre-implementation hypothesis, source archives, compatibility comparisons,
+all full-run logs, failures and the isolated retry. The first run also caught
+an overly broad new fixture inventory; using the existing external-workspace
+helper restored selective test invalidation without changing its guard.
+Windows executable SHA-256 is
+`1f2b2599ab780e0f55961eaabfa013182a2a08b4dd93990506609da7631e95a5`;
+Linux is `c783c6e089c36b8b1ff8a1cab8ddfd4e13b9923887b4a2256340900a98ce0d5c`.
+The [five matched B16 pairs](BENCHMARK_CLI_EXAMPLES.md) now pass every applicable
+check. Engine median tokens are 377,956, 35.8% below the prior essentials batch
+and 2.94x the fresh baseline. All five engine attempts received examples and
+used the CLI. The median count of shell events containing schema lookups did
+not fall; two attempts still missed workspace selection initially. Keep the
+bounded examples, with further work tied to demonstrated interaction failures.
+Acceptance, source/capture audits and all attempts are retained under
+`cli-examples-evaluation-01` and `cli-examples-evaluation-02`, including five
+earlier client-version setup failures before any model ran. This does not prove
+causation or general efficiency. Complete operation coverage, missing call/
+traffic metrics and full W5 acceptance remain open. No additional engine
+checkpoint or whole-goal credit is awarded.
+
+## W5.2: essentials catalog verified; model results mixed
+
+The recorded B03/B16 token ratios (4.62x/5.20x the baseline) and the separate
+large-B10 pilot motivate reducing repeated discovery context. The latter used
+CLI commands in its retained client transcript; an MCP-only recorder would not
+recover its missing complete engine traffic. No missing metrics are inferred.
+
+The new explicit `mcp --tools essentials` selects ten existing tools, including
+focused lookup and the complete dispatcher. Its 24 KiB tool-array budget applies
+with and without a workspace. Larger action, review and delivery option trees
+carry executable lookup selectors; complete input-reference alternatives,
+defaults and runtime validation remain. Shared workspace path guidance appears
+once per tool. Existing core/full modes and the no-option default retain their
+contracts. This is discovery work, with no new edit wrapper or engine credit.
+
+The acceptance gate requires catalog bytes, direct/routed parity,
+historical/retry behavior and fresh Windows/Linux checks, followed by at least
+five matched attempts with the same configured client/model/settings and
+prompts. Stop expanding catalog deferral if extra lookups erase the token/call
+benefit or correctness falls. Smaller bytes alone cannot establish W5 completion.
+Fresh full Windows/Linux acceptance passed all 273 stages per platform on
+26 October 2026, with no reuse, failure, pending check or omitted module:
+
+| Platform | Rust passed | Python executed | Explicit skips | Seconds |
+| --- | ---: | ---: | ---: | ---: |
+| Windows | 312 | 2,819 | 24 | 956.1 |
+| Linux / WSL | 278 | 2,792 | 51 | 674.2 |
+
+The last focused feedback took 100.0 seconds on Windows and 56.1 on Linux.
+Catalog measurements match across both platforms: core is 72,158 tool-array
+bytes and essentials is 23,516 (about 67% smaller). With a workspace, essentials
+is 24,351 bytes versus core's 85,969. Existing core/full tool definitions match
+the preceding build in both workspace modes. These are discovery-byte results,
+not model-token, latency or task-success results.
+
+The retained source archive, complete logs, executable copies and discovery
+reports are bound by source fingerprint
+`04d2f819f11a361aacdc810b6a77c5d487ab3403805beb757cf1ba7473401d23`
+and audit `6ec212297cadf7672c974f667f4358bd326d3fc10b2de15b24525478eeee8410`.
+The Windows executable is `493e8d588cff826782882fe836039737d0cedc1ec955ac49f7472ca6ec94ec18`;
+Linux is `1646a0dcc5442bc5f924e5ce3514b53cd1ebdcf26ccd9ca9cb7e70bdb9372ba1`.
+Only subsequent acceptance notes differ from that tested candidate.
+
+The [completed B03/B16 evaluation](BENCHMARK_ESSENTIALS.md) at `81e8830` retains
+30 repeated genuine attempts plus four separate pilots. Essentials, core and
+baseline each pass 5/5 applicable checks per task. Against core, essentials uses
+12.8% fewer median tokens for layout editing but 13.3% more for text repair.
+It still uses 4.28x/4.54x baseline tokens. All repeated engine attempts chose the
+CLI, so the result does not isolate MCP transport or initial catalog exposure.
+
+Pause further schema deferral. The focused-example follow-up above records
+the B16 remeasurement; it does not justify broad interface expansion.
+The optional catalog and its
+byte budget remain verified. General efficiency, missing traffic/call metrics
+and complete W5 acceptance remain open; no original checkpoint or overall-goal
+completion is awarded.
+
+## W4.6: larger native brush and retouch windows verified
+
+[The window contract](LARGE_EDIT_WINDOWS.md) admits 262,144-pixel brush windows
+and 131,072-pixel retouch regions on version-2 native layers, with unchanged
+128 MiB processing and local-work budgets. Replacement uses bounded block
+intersections without splitting brush semantics or the healing system.
+
+Fresh full Windows/Linux acceptance passed all 268 stages on matching inputs.
+Independent 50 MP workflows checked every original, edited, historical and TIFF
+sample, private proposals, failed batches and retries. Windows peak process
+commit was 37.285 MiB; Unix memory remains unverified. Focused Windows/Linux
+feedback took 114.2/112.3 seconds. The contract retains source identities,
+complete logs and compatibility evidence. Full W4, repeated scale-v2, larger
+layered files and the original four checkpoints remain open.
+
 ## W4.6: proxy selection with native boundary refinement verified
 
 [Proxy/refine selection](PROXY_SEGMENTATION.md) creates full-resolution native

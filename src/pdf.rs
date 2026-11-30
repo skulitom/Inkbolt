@@ -1,4 +1,4 @@
-//! Original PDF 1.7 appearance delivery using paths, transparency groups and images.
+//! Original PDF appearance delivery using paths, transparency groups and images.
 //! Snapshots remain the editable source; no external application or converter is used.
 use crate::{
     Error, ExportFormat, assets, boards, geometry, metadata, model::*, scene, sessions::Resources,
@@ -8,17 +8,27 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 
+mod artwork;
+mod backdrop;
 mod combined;
+mod ink_backdrop;
 mod inks;
+pub(crate) use inks::process_tint_program;
+mod knockout;
 mod marks;
+mod opacity;
+mod paper;
 mod prepress;
 mod print;
 mod recipe;
+mod searchable;
 pub use marks::Marks;
 pub use prepress::{PrepressOptions, SpotFallback};
 pub use print::PrintOptions;
 pub use recipe::InkOptions;
+pub use searchable::TextDelivery;
 
 pub use crate::limits::pdf::MAX_COMMANDS;
 pub use crate::limits::pdf::MAX_IMAGE_PIXELS;
@@ -30,6 +40,15 @@ pub struct Options {
     pub artboards: Option<boards::Selection>,
     pub include_bleed: bool,
     pub color: ColorDelivery,
+    /// Deliver searchable text with embedded fonts or retain the historical outlines.
+    #[serde(skip_serializing_if = "TextDelivery::is_outlines")]
+    pub text: TextDelivery,
+    /// Physical crop and registration marks for vector page delivery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marks: Option<Marks>,
+    /// Opaque sRGB paper behind the completed vector display artwork.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matte: Option<[u8; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub print: Option<PrintOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -44,6 +63,8 @@ pub enum ColorDelivery {
     #[default]
     Display,
     NativeInks,
+    /// Retain native ink operands without assigning a page blending space.
+    NativeInksUngrouped,
 }
 
 fn unsupported(message: &str) -> Error {
@@ -78,26 +99,129 @@ fn xml(value: &str) -> String {
 
 #[derive(Default)]
 struct Writer {
+    text: searchable::Registry,
     control: crate::control::Control,
     objects: Vec<Vec<u8>>,
     bytes: usize,
     commands: usize,
     pixels: u64,
+    grid_mask_samples: u64,
+    grid_masks: usize,
+    artwork_alpha_masks: usize,
+    artwork_luminance_masks: usize,
+    knockout_groups: usize,
+    knockout_field_masks: usize,
+    backdrop_groups: usize,
+    uses_backdrop_division: bool,
+    external_overprints: usize,
+    form_visits: Option<BTreeMap<usize, usize>>,
+    // On knockout pages, record the longest form/mask dependency chain for
+    // each reusable resource. Siblings on separate branches do not add depth.
+    form_depths: Option<BTreeMap<usize, usize>>,
     native_inks: bool,
+    ungrouped_page: bool,
     swatches: BTreeMap<String, crate::swatches::Swatch>,
     ink_spaces: BTreeMap<String, usize>,
+    process_overprint_spaces: BTreeMap<u8, usize>,
+    page_has_spot_paint: bool,
+    page_requires_backdrop: bool,
+    page_bbox: String,
+    gradient_opacity_masks: usize,
+    page_uses_blends: bool,
+    non_normal_modes: BTreeSet<&'static str>,
     device_profiles: BTreeMap<String, usize>,
+    profiled_paints: usize,
     blend_space: Option<String>,
+    device_blend_space: Option<crate::vector_canvas::ProcessSpace>,
     default_rgb: Option<usize>,
+    working_rgb_resource: Option<usize>,
+    registration_space: Option<usize>,
+    registration_paints: usize,
     explicit_black_point: bool,
+    reader_black_point: bool,
 }
 impl Writer {
+    fn use_rgb_blending(&mut self, profile: &crate::profiles::Profile) -> Result<bool, Error> {
+        let encoding = crate::profiles::rgb_blending_endpoint(profile)?;
+        let space = inks::device_space(self, &encoding)?;
+        let working_space = inks::device_space(self, &crate::swatches::device::display())?;
+        let working = space == working_space;
+        self.blend_space = Some(space);
+        if self.working_rgb_resource.is_none() {
+            self.working_rgb_resource = Some(self.add(working_space)?);
+        }
+        self.default_rgb = self.working_rgb_resource;
+        Ok(working)
+    }
+    fn isolated_form(&mut self, stream: &Stream) -> Result<usize, Error> {
+        let dictionary = format!(
+            "/Type /XObject /Subtype /Form /BBox [{}] /Group << /S /Transparency /I true /CS {} >> /Resources {}",
+            self.page_bbox,
+            self.group_space(),
+            stream.dictionary(None)
+        );
+        self.form(&dictionary, stream)
+    }
+    fn form(&mut self, dictionary: &str, stream: &Stream) -> Result<usize, Error> {
+        let id = self.content_stream(dictionary, stream.content.as_bytes())?;
+        self.record_form_depth(
+            id,
+            stream
+                .resources
+                .values()
+                .flatten()
+                .chain(&stream.repeated_uses),
+        )
+    }
+    fn mask_state(&mut self, dictionary: String, form: usize) -> Result<usize, Error> {
+        let id = self.add(dictionary)?;
+        self.record_form_depth(id, std::iter::once(&form))
+    }
+    fn record_form_depth<'a>(
+        &mut self,
+        id: usize,
+        references: impl Iterator<Item = &'a usize> + Clone,
+    ) -> Result<usize, Error> {
+        if let Some(visits) = &mut self.form_visits {
+            let count = references.clone().try_fold(1usize, |n, child| {
+                let total = n + visits.get(child).copied().unwrap_or(1);
+                (total <= crate::limits::pdf::MAX_BACKDROP_FORM_VISITS)
+                    .then_some(total)
+                    .ok_or_else(|| {
+                        limit("PDF backdrop composition exceeds the expanded form reference budget")
+                    })
+            })?;
+            visits.insert(id, count);
+        }
+        if let Some(depths) = &mut self.form_depths {
+            let depth = 1 + references
+                .filter_map(|child| depths.get(child))
+                .max()
+                .copied()
+                .unwrap_or(0);
+            if depth > crate::limits::pdf::MAX_KNOCKOUT_FORM_DEPTH {
+                return Err(limit(
+                    "PDF knockout page exceeds the supported form and soft-mask reference depth",
+                ));
+            }
+            depths.insert(id, depth);
+        }
+        Ok(id)
+    }
     fn group_space(&self) -> &str {
-        self.blend_space.as_deref().unwrap_or(if self.native_inks {
-            "/DeviceCMYK"
-        } else {
-            "/DeviceRGB"
-        })
+        use crate::vector_canvas::ProcessSpace;
+        self.blend_space
+            .as_deref()
+            .unwrap_or(match self.device_blend_space {
+                Some(ProcessSpace::Cmyk) => "/DeviceCMYK",
+                Some(ProcessSpace::Rgb) => "/DeviceRGB",
+                None if self.native_inks => "/DeviceCMYK",
+                None => "/DeviceRGB",
+            })
+    }
+    fn declared_group_space(&self) -> Option<&str> {
+        (!self.ungrouped_page || self.device_blend_space.is_some() || self.blend_space.is_some())
+            .then(|| self.group_space())
     }
     fn add(&mut self, data: impl Into<Vec<u8>>) -> Result<usize, Error> {
         self.control.check()?;
@@ -135,17 +259,58 @@ impl Writer {
         bytes.extend_from_slice(b"\nendstream");
         self.add(bytes)
     }
-    fn path(&mut self, output: &mut String, shape: &Geometry, matrix: Matrix) -> Result<(), Error> {
-        let Geometry::Path { commands } = crate::primitives::expand(shape)? else {
-            unreachable!()
-        };
-        self.commands += commands.len();
+    fn content_stream(&mut self, entries: &str, data: &[u8]) -> Result<usize, Error> {
+        const FILTER: &str = " /Filter /FlateDecode";
+        if self.bytes + data.len() > crate::publish::MAX_OUTPUT_BYTES {
+            return Err(limit(
+                "PDF content exceeds the output byte budget before compression",
+            ));
+        }
+        if data.len() < crate::limits::pdf::MIN_FLATE_CONTENT_BYTES {
+            return self.stream(entries, data);
+        }
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        let encode_error = |_| Error::new("EXPORT_ERROR", "Unable to compress PDF content");
+        for chunk in data.chunks(crate::limits::publish::IO_CHUNK_BYTES) {
+            self.control.check()?;
+            encoder.write_all(chunk).map_err(encode_error)?;
+        }
+        let encoded = encoder.finish().map_err(encode_error)?;
+        let plain_size = data.len() + data.len().to_string().len();
+        let filtered_size = encoded.len() + encoded.len().to_string().len() + FILTER.len();
+        if filtered_size >= plain_size {
+            return self.stream(entries, data);
+        }
+        // Charge the original object size even though fewer bytes are stored.
+        // This preserves the document-wide budget for decoded drawing commands.
+        self.bytes += plain_size - filtered_size;
+        self.stream(&format!("{entries}{FILTER}"), &encoded)
+    }
+    fn charge_commands(&mut self, count: usize) -> Result<(), Error> {
+        self.commands += count;
         if self.commands > MAX_COMMANDS {
             return Err(limit(&format!("PDF path commands exceed {MAX_COMMANDS}")));
         }
+        Ok(())
+    }
+    fn path(&mut self, output: &mut String, shape: &Geometry, matrix: Matrix) -> Result<(), Error> {
+        // Stored paths have already passed document validation. Generated
+        // outlines have their own larger budget; expanding them again would
+        // incorrectly apply the stored-path limit to the finished stroke.
+        let expanded;
+        let path = if matches!(shape, Geometry::Path { .. }) {
+            shape
+        } else {
+            expanded = crate::primitives::expand(shape)?;
+            &expanded
+        };
+        let Geometry::Path { commands } = path else {
+            unreachable!()
+        };
+        self.charge_commands(commands.len())?;
         for command in commands {
             self.control.check()?;
-            let (points, op) = match command {
+            let (points, op) = match *command {
                 PathCommand::Move { to } => (vec![to], "m"),
                 PathCommand::Line { to } => (vec![to], "l"),
                 PathCommand::Cubic {
@@ -170,12 +335,24 @@ impl Writer {
         }
         Ok(())
     }
-    fn finish(self, root: usize, info: usize) -> Result<Vec<u8>, Error> {
-        let mut bytes = if self.explicit_black_point {
-            b"%PDF-2.0\n%\xe2\xe3\xcf\xd3\n".to_vec()
+    fn corrected_blend_endpoints(&self) -> bool {
+        self.non_normal_modes.contains("ColorDodge") || self.non_normal_modes.contains("ColorBurn")
+    }
+    fn version(&self) -> &'static str {
+        if self.explicit_black_point
+            || self.corrected_blend_endpoints()
+            || self.uses_backdrop_division
+            || self.backdrop_groups > 0
+            || self.knockout_field_masks > 0
+        {
+            "2.0"
         } else {
-            b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".to_vec()
-        };
+            "1.7"
+        }
+    }
+    fn finish(self, root: usize, info: usize) -> Result<Vec<u8>, Error> {
+        let mut bytes = format!("%PDF-{}\n", self.version()).into_bytes();
+        bytes.extend_from_slice(b"%\xe2\xe3\xcf\xd3\n");
         let mut offsets = vec![0];
         self.control.check()?;
         for (i, object) in self.objects.iter().enumerate() {
@@ -203,18 +380,46 @@ impl Writer {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Stream {
     content: String,
     resources: BTreeMap<&'static str, BTreeSet<usize>>,
+    repeated_uses: Vec<usize>,
+    rgb8_solids: BTreeSet<String>,
     default_rgb: Option<usize>,
+    artwork_blend_space: Option<String>,
+    scalar_artwork: bool,
+    // Actual native artwork visible to a paint inside a pass-through knockout.
+    ink_entry: Option<ink_backdrop::Entry>,
+    path_commands: usize,
 }
 impl Stream {
+    fn path(&mut self, writer: &mut Writer, shape: &Geometry, matrix: Matrix) -> Result<(), Error> {
+        let before = writer.commands;
+        writer.path(&mut self.content, shape, matrix)?;
+        self.path_commands += writer.commands - before;
+        Ok(())
+    }
+    fn solid_color(&mut self, rgb: [f64; 3]) -> Result<(), Error> {
+        if self.scalar_artwork {
+            let [r, g, b] = rgb;
+            let gray = crate::artwork_masks::encoded_luminance(r, g, b);
+            self.content.push_str(&format!("{} g\n", number(gray)?));
+        } else {
+            self.content.push_str(&format!("{} rg\n", numbers(&rgb)?));
+        }
+        Ok(())
+    }
+
     fn use_resource(&mut self, category: &'static str, id: usize, op: &str) {
-        self.resources.entry(category).or_default().insert(id);
+        if !self.resources.entry(category).or_default().insert(id)
+            && matches!(category, "XObject" | "ExtGState")
+        {
+            self.repeated_uses.push(id);
+        }
         self.content.push_str(&format!("/R{id} {op}\n"));
     }
-    fn dictionary(&self) -> String {
+    fn dictionary(&self, marks: Option<usize>) -> String {
         let mut entries: BTreeMap<_, Vec<_>> = self
             .resources
             .iter()
@@ -225,11 +430,32 @@ impl Stream {
                 )
             })
             .collect();
+        if !self.rgb8_solids.is_empty() {
+            let base = self
+                .default_rgb
+                .map_or_else(|| "/DeviceRGB".into(), |id| format!("{id} 0 R"));
+            let spaces = entries.entry("ColorSpace").or_default();
+            for rgb in &self.rgb8_solids {
+                spaces.push(format!("/C{rgb} [/Indexed {base} 0 <{rgb}>]"));
+            }
+        }
         if let Some(id) = self.default_rgb {
             entries
                 .entry("ColorSpace")
                 .or_default()
                 .push(format!("/DefaultRGB {id} 0 R"));
+        }
+        if let Some(id) = marks {
+            entries
+                .entry("ColorSpace")
+                .or_default()
+                .push(format!("/Marks {id} 0 R"));
+        }
+        if let Some(space) = &self.artwork_blend_space {
+            entries
+                .entry("ColorSpace")
+                .or_default()
+                .push(format!("/ArtworkBlend {space}"));
         }
         let entries = entries
             .iter()
@@ -239,9 +465,42 @@ impl Stream {
         format!("<< {entries} >>")
     }
 }
-fn alpha(writer: &mut Writer, stream: &mut Stream, opacity: f64) -> Result<(), Error> {
+pub(crate) fn blend_name(mode: BlendMode) -> Option<&'static str> {
+    Some(match mode {
+        BlendMode::Normal => "Normal",
+        BlendMode::Multiply => "Multiply",
+        BlendMode::Screen => "Screen",
+        BlendMode::Darken => "Darken",
+        BlendMode::Lighten => "Lighten",
+        BlendMode::ColorBurn => "ColorBurn",
+        BlendMode::ColorDodge => "ColorDodge",
+        BlendMode::Overlay => "Overlay",
+        BlendMode::HardLight => "HardLight",
+        BlendMode::SoftLight => "SoftLight",
+        BlendMode::Difference => "Difference",
+        BlendMode::Exclusion => "Exclusion",
+        BlendMode::Hue => "Hue",
+        BlendMode::Saturation => "Saturation",
+        BlendMode::Color => "Color",
+        BlendMode::Luminosity => "Luminosity",
+        _ => return None,
+    })
+}
+
+fn graphics_state(
+    writer: &mut Writer,
+    stream: &mut Stream,
+    opacity: f64,
+    mode: BlendMode,
+) -> Result<(), Error> {
+    let name =
+        blend_name(mode).ok_or_else(|| unsupported("Blend mode has no standard PDF equivalent"))?;
+    if mode != BlendMode::Normal {
+        writer.non_normal_modes.insert(name);
+    }
+    writer.page_requires_backdrop |= opacity != 1.0 || mode != BlendMode::Normal;
     let id = writer.add(format!(
-        "<< /Type /ExtGState /ca {} /CA {} /BM /Normal /SMask /None /OP false /op false /OPM 0 >>",
+        "<< /Type /ExtGState /ca {} /CA {} /BM /{name} /SMask /None /OP false /op false /OPM 0 >>",
         number(opacity)?,
         number(opacity)?
     ))?;
@@ -255,7 +514,7 @@ fn clip(
     matrix: Matrix,
     rule: FillRule,
 ) -> Result<(), Error> {
-    writer.path(&mut stream.content, shape, matrix)?;
+    stream.path(writer, shape, matrix)?;
     stream.content.push_str(if rule == FillRule::EvenOdd {
         "W* n\n"
     } else {
@@ -264,7 +523,12 @@ fn clip(
     Ok(())
 }
 
-fn gradient(writer: &mut Writer, field: &crate::paint::Field) -> Result<(usize, u8), Error> {
+fn gradient(
+    writer: &mut Writer,
+    stream: &mut Stream,
+    field: &crate::paint::Field,
+    paint_matrix: Matrix,
+) -> Result<(), Error> {
     use crate::paint::{Field, Interpolation, Spread};
     let (kind, coordinates, stops, spread, space) = match field {
         Field::Linear {
@@ -313,12 +577,9 @@ fn gradient(writer: &mut Writer, field: &crate::paint::Field) -> Result<(usize, 
             ));
         }
     };
-    if *spread != Spread::Pad
-        || *space != Interpolation::Srgb
-        || stops.iter().any(|s| s.color[3] != stops[0].color[3])
-    {
+    if *spread != Spread::Pad || *space != Interpolation::Srgb {
         return Err(unsupported(
-            "PDF gradients require pad spread, encoded-sRGB interpolation and constant alpha",
+            "PDF gradients require pad spread and encoded-sRGB interpolation",
         ));
     }
     // Extend endpoint colors and retain duplicated-offset discontinuities by
@@ -336,6 +597,77 @@ fn gradient(writer: &mut Writer, field: &crate::paint::Field) -> Result<(usize, 
     // supplies padding even when offset 1 is a discontinuity. Doubling both the
     // shading extent and domain preserves the original gradient slope.
     positions.push(2.0);
+    let coords = numbers(&coordinates)?;
+    let transform = numbers(&geometry::multiply(paint_matrix, field.transform()))?;
+    let channels = if stream.scalar_artwork {
+        ShadingChannels::Luminance
+    } else {
+        ShadingChannels::Rgb
+    };
+    let color = gradient_shading(writer, kind, &coords, stops, &positions, channels)?;
+    let alpha = stops[0].color[3];
+    if stops.iter().all(|s| s.color[3] == alpha) {
+        graphics_state(writer, stream, f64::from(alpha) / 255.0, BlendMode::Normal)?;
+    } else {
+        let opacity = gradient_shading(
+            writer,
+            kind,
+            &coords,
+            stops,
+            &positions,
+            ShadingChannels::Alpha,
+        )?;
+        // The mask is established in the item's page coordinates. Apply the
+        // paint transform inside the mask, just as for the color shading below.
+        let mut mask_stream = Stream {
+            default_rgb: writer.default_rgb,
+            content: format!("{transform} cm\n"),
+            ..Stream::default()
+        };
+        mask_stream.use_resource("Shading", opacity, "sh");
+        let field = opacity::field(
+            writer,
+            mask_stream,
+            crate::artwork_masks::Mode::Luminance,
+            0.0,
+        )?;
+        graphics_state(writer, stream, 1.0, BlendMode::Normal)?;
+        let state = field.state(writer, 1.0)?;
+        stream.use_resource("ExtGState", state, "gs");
+        writer.page_requires_backdrop = true;
+        writer.gradient_opacity_masks += 1;
+    }
+    stream.content.push_str(&format!("{transform} cm\n"));
+    stream.use_resource("Shading", color, "sh");
+    Ok(())
+}
+
+enum ShadingChannels {
+    Rgb,
+    Luminance,
+    Alpha,
+}
+
+fn gradient_shading(
+    writer: &mut Writer,
+    kind: u8,
+    coords: &str,
+    stops: &[crate::paint::Stop],
+    positions: &[f64],
+    channels: ShadingChannels,
+) -> Result<usize, Error> {
+    let space = match channels {
+        ShadingChannels::Rgb => "DeviceRGB",
+        _ => "DeviceGray",
+    };
+    let components = |color: Color| {
+        let [r, g, b, a] = color.map(|v| f64::from(v) / 255.0);
+        match channels {
+            ShadingChannels::Rgb => numbers(&[r, g, b]),
+            ShadingChannels::Luminance => number(crate::artwork_masks::encoded_luminance(r, g, b)),
+            ShadingChannels::Alpha => number(a),
+        }
+    };
     let mut functions = Vec::new();
     for interval in positions.windows(2) {
         let lo = stops
@@ -347,18 +679,8 @@ fn gradient(writer: &mut Writer, field: &crate::paint::Field) -> Result<(usize, 
             .iter()
             .find(|s| s.offset >= interval[1])
             .unwrap_or(stops.last().unwrap());
-        let c0 = numbers(
-            &lo.color[..3]
-                .iter()
-                .map(|&v| v as f64 / 255.0)
-                .collect::<Vec<_>>(),
-        )?;
-        let c1 = numbers(
-            &hi.color[..3]
-                .iter()
-                .map(|&v| v as f64 / 255.0)
-                .collect::<Vec<_>>(),
-        )?;
+        let c0 = components(lo.color)?;
+        let c1 = components(hi.color)?;
         let f = writer.add(format!(
             "<< /FunctionType 2 /Domain [0 1] /C0 [{c0}] /C1 [{c1}] /N 1 >>"
         ))?;
@@ -370,8 +692,46 @@ fn gradient(writer: &mut Writer, field: &crate::paint::Field) -> Result<(usize, 
         functions.join(" "),
         vec!["0 1"; functions.len()].join(" ")
     ))?;
-    let shading = writer.add(format!("<< /ShadingType {kind} /ColorSpace /DeviceRGB /Domain [0 2] /Coords [{}] /Function {function} 0 R /Extend [true true] >>", numbers(&coordinates)?))?;
-    Ok((shading, stops[0].color[3]))
+    writer.add(format!("<< /ShadingType {kind} /ColorSpace /{space} /Domain [0 2] /Coords [{coords}] /Function {function} 0 R /Extend [true true] >>"))
+}
+
+fn flat_paint(writer: &mut Writer, stream: &mut Stream, paint: &Paint) -> Result<(), Error> {
+    match paint {
+        Paint::Solid(color) => {
+            graphics_state(writer, stream, color[3] as f64 / 255.0, BlendMode::Normal)?;
+            let [r, g, b, _] = *color;
+            if writer.page_uses_blends && !stream.scalar_artwork {
+                // A reader truncating a decimal RGB operand by one byte level
+                // can turn a near-neutral hue gray or reverse a dodge result.
+                // A single-entry Indexed space carries the source bytes exactly.
+                let rgb = format!("{r:02x}{g:02x}{b:02x}");
+                stream.content.push_str(&format!("/C{rgb} cs 0 scn\n"));
+                stream.rgb8_solids.insert(rgb);
+            } else {
+                stream.solid_color([r, g, b].map(|v| f64::from(v) / 255.0))?;
+            }
+        }
+        Paint::Precise(color) => {
+            graphics_state(writer, stream, color.rgba[3], BlendMode::Normal)?;
+            let [r, g, b, _] = color.rgba;
+            stream.solid_color([r, g, b])?;
+        }
+        Paint::Named(reference) => inks::paint(writer, stream, reference)?,
+        Paint::Registration(r) => {
+            if !writer.native_inks || stream.scalar_artwork {
+                return Err(unsupported(
+                    "Registration ink requires native-ink PDF artwork delivery",
+                ));
+            }
+            stream.use_resource("ColorSpace", marks::registration_space(writer)?, "cs");
+            writer.registration_paints += 1;
+            stream
+                .content
+                .push_str(&format!("{} scn\n", number(r.registration)?));
+        }
+        Paint::Field(_) => return Err(unsupported("A PDF text paint requires a uniform fill")),
+    }
+    Ok(())
 }
 
 fn paint(
@@ -383,60 +743,34 @@ fn paint(
     paint_matrix: Matrix,
     rule: FillRule,
 ) -> Result<(), Error> {
+    if let Some(entry) = stream.ink_entry.as_mut() {
+        if let Paint::Named(reference) = paint
+            && !reference.overprint.is_knockout()
+        {
+            return ink_backdrop::paint(writer, stream, shape, shape_matrix, rule, reference);
+        }
+        entry.invalidate();
+    }
     stream.content.push_str("q\n");
-    match paint {
-        Paint::Solid(color) => {
-            alpha(writer, stream, color[3] as f64 / 255.0)?;
-            stream.content.push_str(&format!(
-                "{} rg\n",
-                numbers(
-                    &color[..3]
-                        .iter()
-                        .map(|&v| v as f64 / 255.0)
-                        .collect::<Vec<_>>()
-                )?
-            ));
-            writer.path(&mut stream.content, shape, shape_matrix)?;
-            stream.content.push_str(if rule == FillRule::EvenOdd {
-                "f*\n"
-            } else {
-                "f\n"
-            });
-        }
-        Paint::Field(field) => {
-            let (shading, opacity) = gradient(writer, field)?;
-            clip(writer, stream, shape, shape_matrix, rule)?;
-            alpha(writer, stream, opacity as f64 / 255.0)?;
-            stream.content.push_str(&format!(
-                "{} cm\n",
-                numbers(&geometry::multiply(paint_matrix, field.transform()))?
-            ));
-            stream.use_resource("Shading", shading, "sh");
-        }
-        Paint::Precise(color) => {
-            alpha(writer, stream, color.rgba[3])?;
-            stream
-                .content
-                .push_str(&format!("{} rg\n", numbers(&color.rgba[..3])?));
-            writer.path(&mut stream.content, shape, shape_matrix)?;
-            stream.content.push_str(if rule == FillRule::EvenOdd {
-                "f*\n"
-            } else {
-                "f\n"
-            });
-        }
-        Paint::Named(reference) => {
-            inks::paint(writer, stream, reference)?;
-            writer.path(&mut stream.content, shape, shape_matrix)?;
-            stream.content.push_str(if rule == FillRule::EvenOdd {
-                "f*\n"
-            } else {
-                "f\n"
-            });
-        }
+    if let Paint::Field(field) = paint {
+        clip(writer, stream, shape, shape_matrix, rule)?;
+        gradient(writer, stream, field, paint_matrix)?;
+    } else {
+        flat_paint(writer, stream, paint)?;
+        stream.path(writer, shape, shape_matrix)?;
+        stream.content.push_str(if rule == FillRule::EvenOdd {
+            "f*\n"
+        } else {
+            "f\n"
+        });
     }
     stream.content.push_str("Q\n");
     Ok(())
+}
+
+fn image_matrix(world: Matrix, [width, height]: Point) -> Matrix {
+    // The first image sample row is at the top of the PDF unit square.
+    geometry::multiply(world, [width, 0., 0., -height, 0., height])
 }
 
 fn image(
@@ -449,9 +783,9 @@ fn image(
 ) -> Result<(), Error> {
     let [width, height] = dimensions;
     writer.pixels += width as u64 * height as u64;
-    if writer.pixels > MAX_IMAGE_PIXELS {
+    if writer.pixels + writer.grid_mask_samples > MAX_IMAGE_PIXELS {
         return Err(limit(&format!(
-            "PDF embedded image copies exceed {MAX_IMAGE_PIXELS} pixels"
+            "PDF image copies and opacity grids exceed {MAX_IMAGE_PIXELS} samples"
         )));
     }
     let mut rgb = Vec::with_capacity(rgba.len() / 4 * 3);
@@ -461,6 +795,7 @@ fn image(
         gray.push(pixel[3]);
     }
     let mask = if gray.iter().any(|&a| a != 255) {
+        writer.page_requires_backdrop = true;
         let id = writer.stream(&format!("/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Interpolate false"), &gray)?;
         format!("/SMask {id} 0 R")
     } else {
@@ -468,8 +803,7 @@ fn image(
     };
     let id = writer.stream(&format!("/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Interpolate false {mask}"), &rgb)?;
     stream.content.push_str("q\n");
-    // PDF images map the first sample row to the top of their unit square.
-    let matrix = geometry::multiply(world, [size[0], 0.0, 0.0, -size[1], 0.0, size[1]]);
+    let matrix = image_matrix(world, size);
     stream
         .content
         .push_str(&format!("{} cm\n", numbers(&matrix)?));
@@ -478,21 +812,55 @@ fn image(
     Ok(())
 }
 
-fn preflight(document: &Document) -> Result<(), Error> {
+fn preflight(document: &Document, display_blends: bool, native_cmyk: bool) -> Result<(), Error> {
     let mut stroke_commands = 0;
+    // Validate each page's inputs here, including hidden items. The writer
+    // charges only painted copies to the cumulative delivery budget.
     let mut pixels = 0;
+    let has_declared_blending = document.items.iter().any(Item::has_pdf_blending_space);
     for (i, item) in document.items.iter().enumerate() {
-        if item.blend != BlendMode::Normal
-            || item.content.is_knockout()
-            || !item.effects.is_empty()
+        if has_declared_blending
+            && (item.has_pdf_blending_space() || item.content.is_knockout())
+            && scene::ancestors(document, i)?.iter().any(|&p| {
+                item.has_pdf_blending_space() && document.items[p].content.is_knockout()
+                    || item.content.is_knockout() && document.items[p].has_pdf_blending_space()
+            })
+        {
+            return Err(unsupported(
+                "Native PDF knockout across an explicitly declared group blending space is unsupported",
+            )
+            .at_item(&item.id));
+        }
+        if !item.knockout_target.is_none() {
+            return Err(unsupported("Vector PDF pages cannot preserve per-layer knockout targets. Use layered delivery to retain the edit or PNG to retain its appearance.").at_item(&item.id));
+        }
+        if blend_name(item.blend).is_none() {
+            return Err(unsupported("Blend mode has no standard PDF equivalent").at_item(&item.id));
+        }
+        if item.blend != BlendMode::Normal && !display_blends {
+            return Err(unsupported("Non-normal vector PDF blending requires display color with the working RGB blending space").at_item(&item.id));
+        }
+        if item.content.is_knockout() && !(display_blends || native_cmyk) {
+            return Err(unsupported("Vector PDF knockout groups require working-RGB display or native CMYK page blending").at_item(&item.id));
+        }
+        if !item.effects.is_empty()
             || !item.filters.is_empty()
             || !item.coverage.is_smooth()
             || item.pixel_warp.is_some()
             || item.clip_to.is_some()
-            || item.mask.as_ref().is_some_and(|m| m.enabled)
-            || item.artwork_mask.as_ref().is_some_and(|m| m.enabled)
         {
-            return Err(unsupported("PDF does not preserve non-normal blends, knockout, effects, filters, dissolve, pixel warps, layer clipping or active opacity/artwork masks").at_item(&item.id));
+            return Err(unsupported(
+                "PDF does not preserve effects, filters, dissolve, pixel warps or layer clipping",
+            )
+            .at_item(&item.id));
+        }
+        if let Some(mask) = item
+            .mask
+            .as_ref()
+            .filter(|m| m.enabled && !m.constant && m.density != 0.0)
+        {
+            let [w, h] = mask.prepared_size();
+            pixels += u64::from(w) * u64::from(h);
         }
         match &item.content {
             Content::Object { .. } => return Err(unsupported("PDF does not retain editable object sources; deliver an explicit image or snapshot").at_item(&item.id)),
@@ -530,11 +898,274 @@ fn preflight(document: &Document) -> Result<(), Error> {
             }
             _ => {}
         }
+        if pixels > MAX_IMAGE_PIXELS {
+            return Err(limit(&format!(
+                "PDF image copies and opacity grids exceed {MAX_IMAGE_PIXELS} samples"
+            ))
+            .at_item(&item.id));
+        }
     }
-    if stroke_commands > MAX_COMMANDS as u64 || pixels > MAX_IMAGE_PIXELS {
-        return Err(limit(
-            "PDF scene exceeds generated-path or image-copy budget",
-        ));
+    if stroke_commands > MAX_COMMANDS as u64 {
+        return Err(limit("PDF scene exceeds generated-path budget"));
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct PageResources {
+    fonts: crate::fonts::Cache,
+    text: TextDelivery,
+    pixels: BTreeMap<String, assets::Pixels>,
+    layouts: BTreeMap<String, crate::text::Layout>,
+    masks: crate::masks::PreparedDocument,
+    artwork_masks: BTreeMap<String, opacity::States>,
+    footprint_unions: BTreeSet<usize>,
+    ink_entries: BTreeSet<usize>,
+}
+
+fn checked_layouts(
+    document: &Document,
+    fonts: &crate::fonts::Cache,
+) -> Result<BTreeMap<String, crate::text::Layout>, Error> {
+    let layouts = crate::text::prepare(document, fonts)?;
+    for (id, layout) in &layouts {
+        let world = scene::world_transform(document, scene::index(document, id)?)?;
+        for path in &layout.paths {
+            validate_world_geometry(&path.geometry, world)?;
+        }
+    }
+    Ok(layouts)
+}
+
+fn item_clip(
+    writer: &mut Writer,
+    stream: &mut Stream,
+    item: &Item,
+    world: Matrix,
+    use_form_box: bool,
+) -> Result<(), Error> {
+    let frame = matches!(item.content, Content::Frame { .. });
+    if let Some(c) = item
+        .clip
+        .as_ref()
+        .filter(|c| c.enabled && (frame || !use_form_box))
+    {
+        clip(
+            writer,
+            stream,
+            &c.geometry,
+            geometry::multiply(world, c.transform),
+            c.fill_rule,
+        )?;
+    }
+    if !use_form_box && let Content::Frame { frame } = &item.content {
+        clip(writer, stream, &frame.geometry(), world, FillRule::Nonzero)?;
+    }
+    Ok(())
+}
+
+fn process_form_box(item: &Item, world: Matrix, page: &Document) -> Result<Option<String>, Error> {
+    if item.pdf_device_blending_space != Some(crate::vector_canvas::ProcessSpace::Cmyk) {
+        return Ok(None);
+    }
+    let (points, matrix) = match &item.content {
+        Content::Frame { frame } => {
+            let [w, h] = frame.size();
+            ([[0., 0.], [w, 0.], [w, h], [0., h]], world)
+        }
+        Content::Group { .. } => {
+            let Some(c) = item.clip.as_ref().filter(|c| c.enabled && c.pdf_form_box) else {
+                return Ok(None);
+            };
+            let Geometry::Polygon { points } = &c.geometry else {
+                return Ok(None);
+            };
+            let Ok(corners) = points.as_slice().try_into() else {
+                return Ok(None);
+            };
+            (corners, geometry::multiply(world, c.transform))
+        }
+        _ => return Ok(None),
+    };
+    let Some([left, top, right, bottom]) =
+        geometry::axis_aligned_box(points.map(|p| geometry::map(matrix, p)))
+    else {
+        return Ok(None);
+    };
+    let bounds = [
+        left.max(0.),
+        top.max(0.),
+        right.min(f64::from(page.width)),
+        bottom.min(f64::from(page.height)),
+    ];
+    (bounds[0] < bounds[2] && bounds[1] < bounds[3])
+        .then(|| numbers(&bounds))
+        .transpose()
+}
+
+fn item_paint(
+    writer: &mut Writer,
+    stream: &mut Stream,
+    document: &Document,
+    item: &Item,
+    world: Matrix,
+    resources: &PageResources,
+) -> Result<(), Error> {
+    match &item.content {
+        Content::Text { .. } | Content::StoryFrame { .. } => {
+            if let Some(geometry) =
+                crate::text::clip_geometry(&item.content, &resources.layouts[&item.id])
+            {
+                clip(writer, stream, &geometry, world, FillRule::Nonzero)?;
+            }
+            if !resources.text.is_outlines()
+                && searchable::paint_text(writer, stream, document, item, world, resources)?
+            {
+                return Ok(());
+            }
+            for path in &resources.layouts[&item.id].paths {
+                paint(
+                    writer,
+                    stream,
+                    &path.geometry,
+                    world,
+                    &path.fill,
+                    world,
+                    FillRule::Nonzero,
+                )?;
+            }
+        }
+        Content::Group { .. } => {}
+        Content::Frame { frame } => {
+            if let Some(color) = frame.background {
+                paint(
+                    writer,
+                    stream,
+                    &frame.geometry(),
+                    world,
+                    &Paint::Solid(color),
+                    world,
+                    FillRule::Nonzero,
+                )?;
+            }
+        }
+        Content::Vector {
+            geometry,
+            fill,
+            stroke,
+            fill_rule,
+        } => {
+            if let Some(fill) = fill {
+                paint(writer, stream, geometry, world, fill, world, *fill_rule)?;
+            }
+            if let Some(stroke) = stroke
+                && let Paint::Registration(r) = &stroke.color
+                && stroke.scaling.is_object()
+                && stroke.brush.is_none()
+                && stroke.dash.is_none()
+                && stroke.width_profile.is_empty()
+                && stroke.start_arrow.is_none()
+                && stroke.end_arrow.is_none()
+            {
+                if !writer.native_inks || stream.scalar_artwork {
+                    return Err(unsupported(
+                        "Registration strokes require native-ink PDF artwork delivery",
+                    ));
+                }
+                stream.content.push_str("q\n");
+                if let Some(entry) = &mut stream.ink_entry {
+                    entry.invalidate();
+                }
+                stream.use_resource("ColorSpace", marks::registration_space(writer)?, "CS");
+                writer.registration_paints += 1;
+                let cap = match stroke.cap {
+                    Cap::Butt => 0,
+                    Cap::Round => 1,
+                    Cap::Square => 2,
+                };
+                let join = match stroke.join {
+                    Join::Miter => 0,
+                    Join::Round => 1,
+                    Join::Bevel => 2,
+                };
+                stream.content.push_str(&format!(
+                    "{} SCN\n{} cm\n{} w\n{cap} J\n{join} j\n{} M\n",
+                    number(r.registration)?,
+                    numbers(&world)?,
+                    number(stroke.width)?,
+                    number(stroke.miter_limit)?
+                ));
+                stream.path(writer, geometry, identity())?;
+                stream.content.push_str("S\nQ\n");
+            } else if let Some(stroke) = stroke
+                && let Some(outline) = crate::strokes::generate_placed(geometry, stroke, world)?
+            {
+                paint(
+                    writer,
+                    stream,
+                    &outline,
+                    stroke.scaling.matrix(world),
+                    &stroke.color,
+                    world,
+                    FillRule::Nonzero,
+                )?;
+            }
+        }
+        Content::Image {
+            asset_id,
+            width,
+            height,
+            crop,
+            ..
+        } => {
+            let pixels = &resources.pixels[asset_id];
+            let crop = assets::crop(pixels.width, pixels.height, *crop)?;
+            image(
+                writer,
+                stream,
+                [crop.width, crop.height],
+                &pixels.cropped(crop),
+                [*width, *height],
+                world,
+            )?;
+        }
+        Content::Raster {
+            width,
+            height,
+            rgba_hex,
+            ..
+        } => image(
+            writer,
+            stream,
+            [*width, *height],
+            &crate::render::unhex(rgba_hex),
+            [*width as f64, *height as f64],
+            world,
+        )?,
+        Content::Fill {
+            width,
+            height,
+            paint: fill,
+            ..
+        } => paint(
+            writer,
+            stream,
+            &Geometry::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: *width as f64,
+                height: *height as f64,
+            },
+            world,
+            fill,
+            world,
+            FillRule::Nonzero,
+        )?,
+        _ => {
+            return Err(
+                unsupported("PDF encountered unevaluated or unsupported content").at_item(&item.id),
+            );
+        }
     }
     Ok(())
 }
@@ -543,177 +1174,147 @@ fn items(
     writer: &mut Writer,
     output: &mut Stream,
     document: &Document,
-    parent: Option<&str>,
-    pixels: &BTreeMap<String, assets::Pixels>,
-    layouts: &BTreeMap<String, crate::text::Layout>,
+    parent: Option<&Item>,
+    resources: &PageResources,
+    mut union: Option<&mut Stream>,
+    entry: Option<usize>,
 ) -> Result<(), Error> {
-    for i in scene::children(document, parent) {
+    let mut knockout_group = if let Some(group) = parent.filter(|p| p.content.is_knockout()) {
+        let depth = scene::ancestors(document, scene::index(document, &group.id)?)?.len();
+        Some(knockout::Group::new(writer, depth))
+    } else {
+        None
+    };
+    // Definitions are top-level resources even when the only painted item is
+    // a placed page. Count the same children we will actually emit.
+    let mut children = scene::children(document, parent.map(|p| p.id.as_str()));
+    children.retain(|&i| {
+        let item = &document.items[i];
+        item.visible
+            && !matches!(
+                item.content,
+                Content::WorkPath { .. } | Content::MaskSource {} | Content::ComponentSource {}
+            )
+    });
+    let calibrated_inks = writer.native_inks
+        && writer.blend_space.is_some()
+        && !output.scalar_artwork
+        && writer.form_depths.is_none()
+        && writer.form_visits.is_none();
+    let sole_ink_root = writer.native_inks
+        && !writer.ungrouped_page
+        && !output.scalar_artwork
+        && writer.form_depths.is_none()
+        && writer.form_visits.is_none()
+        && parent.is_none()
+        && children.len() == 1
+        && crate::backgrounds::visible_matte(document).is_none();
+    for i in children {
         writer.control.check()?;
         let item = &document.items[i];
-        if !item.visible
-            || matches!(
-                item.content,
-                Content::WorkPath { .. } | Content::MaskSource {} | Content::ComponentSource { .. }
-            )
-        {
-            continue;
-        }
         let world = scene::world_transform(document, i)?;
+        let mut different_space = false;
+        let enclosing = if item.has_pdf_blending_space() {
+            if (item.pdf_blending_profile.is_some() && !writer.native_inks) || output.scalar_artwork
+            {
+                return Err(unsupported(
+                    "A retained PDF group blending profile requires native_inks vector delivery",
+                )
+                .at_item(&item.id));
+            }
+            let inherited = writer.declared_group_space().map(str::to_owned);
+            let previous = (
+                writer.blend_space.take(),
+                writer.default_rgb.take(),
+                writer.device_blend_space,
+            );
+            writer.device_blend_space = item.pdf_device_blending_space;
+            if let Some(profile) = &item.pdf_blending_profile {
+                writer.use_rgb_blending(profile)?;
+            }
+            different_space = inherited.as_deref() != writer.declared_group_space();
+            Some(previous)
+        } else {
+            None
+        };
         let mut stream = Stream {
             default_rgb: writer.default_rgb,
+            scalar_artwork: output.scalar_artwork,
             ..Stream::default()
         };
-        if let Some(c) = item.clip.as_ref().filter(|c| c.enabled) {
-            clip(
-                writer,
-                &mut stream,
-                &c.geometry,
-                geometry::multiply(world, c.transform),
-                c.fill_rule,
-            )?;
-        }
-        match &item.content {
-            Content::Text { .. } | Content::StoryFrame { .. } => {
-                if let Some(geometry) =
-                    crate::text::clip_geometry(&item.content, &layouts[&item.id])
-                {
-                    clip(writer, &mut stream, &geometry, world, FillRule::Nonzero)?;
-                }
-                for path in &layouts[&item.id].paths {
-                    paint(
-                        writer,
-                        &mut stream,
-                        &path.geometry,
-                        world,
-                        &path.fill,
-                        world,
-                        FillRule::Nonzero,
-                    )?;
-                }
+        let item_entry = if resources.ink_entries.contains(&i) {
+            if knockout_group.is_some() {
+                // Direct siblings all see the same initial artwork, including
+                // transparent at the entrance of an isolated knockout.
+                Some(match entry {
+                    Some(form) => form,
+                    None => writer.isolated_form(&Stream::default())?,
+                })
+            } else {
+                Some(ink_backdrop::snapshot(writer, entry, output)?)
             }
-            Content::Group { .. } => items(
+        } else {
+            None
+        };
+        stream.ink_entry = item_entry.map(ink_backdrop::Entry::new);
+        let profiled_paints_before = writer.profiled_paints;
+        // A placed CMYK page is a form with its own crop. For a rectangular
+        // crop in sheet coordinates, let the form's BBox clip it exactly once.
+        // Knockout footprint streams and the sole-page fast path keep their clips.
+        let form_box = if writer.native_inks
+            && !stream.scalar_artwork
+            && !(sole_ink_root && matches!(item.content, Content::Frame { .. }))
+            && writer.form_depths.is_none()
+            && writer.form_visits.is_none()
+        {
+            process_form_box(item, world, document)?
+        } else {
+            None
+        };
+        item_clip(writer, &mut stream, item, world, form_box.is_some())?;
+        item_paint(writer, &mut stream, document, item, world, resources)
+            .map_err(|e| e.at_item(&item.id))?;
+        // Both streams start with the same geometric clip and frame background.
+        // Their children share paint resources even when coverage and color differ.
+        let mut child_union = None;
+        if item.content.is_container() {
+            if resources.footprint_unions.contains(&i) {
+                writer
+                    .charge_commands(stream.path_commands)
+                    .map_err(|e| e.at_item(&item.id))?;
+                child_union = Some(stream.clone());
+            }
+            items(
                 writer,
                 &mut stream,
                 document,
-                Some(&item.id),
-                pixels,
-                layouts,
-            )?,
-            Content::Frame { frame } => {
-                clip(
-                    writer,
-                    &mut stream,
-                    &frame.geometry(),
-                    world,
-                    FillRule::Nonzero,
-                )?;
-                if let Some(color) = frame.background {
-                    paint(
-                        writer,
-                        &mut stream,
-                        &frame.geometry(),
-                        world,
-                        &Paint::Solid(color),
-                        world,
-                        FillRule::Nonzero,
-                    )?;
-                }
-                items(
-                    writer,
-                    &mut stream,
-                    document,
-                    Some(&item.id),
-                    pixels,
-                    layouts,
-                )?;
+                Some(item),
+                resources,
+                child_union.as_mut(),
+                item_entry,
+            )?;
+        }
+        let owner_opacity = item.opacity * item.fill_opacity;
+        let mut opacity = if knockout_group.is_some() {
+            1.0
+        } else {
+            owner_opacity
+        };
+        let mut mask_state = resources.artwork_masks.get(&item.id).copied();
+        let mut mask_scalar = 1.0;
+        if let Some(prepared) = resources.masks.items.get(&item.id) {
+            let mask = item.mask.as_deref().expect("prepared item mask");
+            writer.grid_masks += 1;
+            mask_state =
+                opacity::grid_state(writer, mask, prepared, world, opacity, union.is_some())
+                    .map_err(|e| e.at_item(&item.id))?;
+            if mask_state.is_none() {
+                mask_scalar = prepared.outside;
+                opacity *= mask_scalar;
             }
-            Content::Vector {
-                geometry,
-                fill,
-                stroke,
-                fill_rule,
-            } => {
-                if let Some(fill) = fill {
-                    paint(
-                        writer,
-                        &mut stream,
-                        geometry,
-                        world,
-                        fill,
-                        world,
-                        *fill_rule,
-                    )?;
-                }
-                if let Some(stroke) = stroke
-                    && let Some(outline) = crate::strokes::generate_placed(geometry, stroke, world)?
-                {
-                    paint(
-                        writer,
-                        &mut stream,
-                        &outline,
-                        stroke.scaling.matrix(world),
-                        &stroke.color,
-                        world,
-                        FillRule::Nonzero,
-                    )?;
-                }
-            }
-            Content::Image {
-                asset_id,
-                width,
-                height,
-                crop,
-                ..
-            } => {
-                let pixels = &pixels[asset_id];
-                let crop = assets::crop(pixels.width, pixels.height, *crop)?;
-                image(
-                    writer,
-                    &mut stream,
-                    [crop.width, crop.height],
-                    &pixels.cropped(crop),
-                    [*width, *height],
-                    world,
-                )?;
-            }
-            Content::Raster {
-                width,
-                height,
-                rgba_hex,
-                ..
-            } => image(
-                writer,
-                &mut stream,
-                [*width, *height],
-                &crate::render::unhex(rgba_hex),
-                [*width as f64, *height as f64],
-                world,
-            )?,
-            Content::Fill {
-                width,
-                height,
-                paint: fill,
-                ..
-            } => paint(
-                writer,
-                &mut stream,
-                &Geometry::Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: *width as f64,
-                    height: *height as f64,
-                },
-                world,
-                fill,
-                world,
-                FillRule::Nonzero,
-            )?,
-            _ => {
-                return Err(
-                    unsupported("PDF encountered unevaluated or unsupported content")
-                        .at_item(&item.id),
-                );
-            }
+        }
+        if mask_state.is_some() {
+            opacity = 1.0;
         }
         let isolated = !matches!(
             item.content,
@@ -722,38 +1323,117 @@ fn items(
                 ..
             }
         );
-        let group = if writer.native_inks && !item.content.is_container() {
+        let native_ink_leaf = writer.native_inks
+            && !stream.scalar_artwork
+            && !item.content.is_container()
+            && knockout_group.is_none();
+        let group = if stream.scalar_artwork {
+            "/I true /CS /DeviceGray".into()
+        } else if native_ink_leaf {
             "/I false".into()
-        } else if isolated {
-            format!("/I true /CS {}", writer.group_space())
+        } else if isolated || knockout_group.is_some() {
+            if writer.declared_group_space().is_none() {
+                "/I true".into()
+            } else {
+                format!("/I true /CS {}", writer.group_space())
+            }
         } else {
             "/I false".into()
         };
         // A unit-opacity leaf must paint directly into its ink backdrop. An
         // artificial isolated leaf group would erase overprint interaction.
-        // Real containers retain their declared isolation; item opacity still
-        // applies once to a composed fill/stroke through a transparency group.
-        let group = if writer.native_inks
-            && !item.content.is_container()
-            && item.opacity * item.fill_opacity == 1.0
-        {
-            String::new()
-        } else {
-            format!("/Group << /S /Transparency {group} /K false >>")
-        };
-        let id = writer.stream(
-            &format!(
-                "/Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 {} {}] /Resources {} {group}",
-                document.width,
-                document.height,
-                stream.dictionary()
-            ),
-            stream.content.as_bytes(),
-        )?;
+        // Knockout members supply a separate intrinsic footprint. For ordinary
+        // containers the PDF group retains the declared isolation.
+        // Keep the clip of a top-level frame around opaque calibrated paints.
+        // An extra transparency buffer here can add a fringe at the edge of a
+        // path even when the frame and its children have full opacity.
+        let opaque_profile_frame = parent.is_none()
+            && matches!(item.content, Content::Frame { .. })
+            && writer.native_inks
+            && writer.profiled_paints > profiled_paints_before
+            && writer.blend_space.is_none()
+            && writer.form_depths.is_none()
+            && !writer.page_requires_backdrop;
+        // A sole frame already has an isolated page beneath it. Keep the clip
+        // without compositing its edges through a second transparency buffer.
+        let matching_page_frame = sole_ink_root
+            && (calibrated_inks || item.pdf_device_blending_space.is_some())
+            && matches!(item.content, Content::Frame { .. });
+        // Preserve the host's existing colorants across a placed, ungrouped
+        // page and its plain form clips. An extra buffer rounds edge coverage.
+        let direct_ink = writer.native_inks
+            && !stream.scalar_artwork
+            && writer.form_depths.is_none()
+            && writer.form_visits.is_none()
+            && (matches!(&item.content, Content::Frame { frame } if frame.pdf_pass_through)
+                || (!isolated && item.clip.is_some()));
+        let plain_container = ((writer.ungrouped_page || calibrated_inks) && !isolated
+            || direct_ink
+            || opaque_profile_frame
+            || matching_page_frame)
+            && !different_space
+            && knockout_group.is_none()
+            && item.blend == BlendMode::Normal;
+        let group =
+            if (native_ink_leaf || plain_container) && opacity == 1.0 && mask_state.is_none() {
+                String::new()
+            } else {
+                format!("/Group << /S /Transparency {group} /K false >>")
+            };
+        let id = writer
+            .form(
+                &format!(
+                    "/Type /XObject /Subtype /Form /FormType 1 /BBox [{}] /Resources {} {group}",
+                    form_box.as_deref().unwrap_or(&writer.page_bbox),
+                    stream.dictionary(None)
+                ),
+                &stream,
+            )
+            .map_err(|e| e.at_item(&item.id))?;
+        let separate = child_union
+            .as_ref()
+            .map(|s| writer.isolated_form(s))
+            .transpose()?;
+        if let Some((space, default, device)) = enclosing {
+            writer.blend_space = space;
+            writer.default_rgb = default;
+            writer.device_blend_space = device;
+        }
+        let intrinsic_mask = mask_state.map(|state| state.shape);
+        if let Some(coverage) = union.as_deref_mut() {
+            let footprint = separate.unwrap_or(id);
+            if writer.native_inks && intrinsic_mask.is_some() {
+                // A nested spot or process field can itself change the soft
+                // mask. Close that invocation before accumulating its shape.
+                let masked = knockout::masked_form(writer, footprint, mask_scalar, intrinsic_mask)?;
+                knockout::draw(writer, coverage, masked, 1.0, None)?;
+            } else {
+                knockout::draw(writer, coverage, footprint, mask_scalar, intrinsic_mask)?;
+            }
+        }
+        if let Some(group) = &mut knockout_group {
+            let paint = knockout::masked_form(writer, id, mask_scalar, intrinsic_mask)?;
+            let shape = separate
+                .map(|f| knockout::masked_form(writer, f, mask_scalar, intrinsic_mask))
+                .transpose()?;
+            group
+                .add(writer, paint, shape, owner_opacity)
+                .map_err(|e| e.at_item(&item.id))?;
+            continue;
+        }
         output.content.push_str("q\n");
-        alpha(writer, output, item.opacity * item.fill_opacity)?;
+        graphics_state(writer, output, opacity, item.blend)?;
+        if let Some(state) = mask_state {
+            output.use_resource("ExtGState", state.paint, "gs");
+            writer.page_requires_backdrop = true;
+        }
         output.use_resource("XObject", id, "Do");
         output.content.push_str("Q\n");
+    }
+    if let (Some(group), Some(owner)) = (knockout_group, parent) {
+        group
+            .finish(writer, output)
+            .map_err(|e| e.at_item(&owner.id))?;
     }
     Ok(())
 }
@@ -777,6 +1457,17 @@ pub fn export_controlled(
         document,
         control.unwrap_or(&crate::control::Control::default()),
     )?;
+    if options.matte.is_some()
+        && (options.color != ColorDelivery::Display
+            || options.print.is_some()
+            || options.prepress.is_some()
+            || options.ink_recipe.is_some())
+    {
+        return Err(Error::new(
+            "INVALID_REQUEST",
+            "pdf_options.matte applies to vector display delivery. A flattened CMYK print request takes its own print.matte.",
+        ));
+    }
     if [
         options.print.is_some(),
         options.ink_recipe.is_some(),
@@ -790,6 +1481,22 @@ pub fn export_controlled(
         return Err(Error::new(
             "INVALID_REQUEST",
             "Choose one PDF preparation mode: print, ink_recipe or prepress",
+        ));
+    }
+    if options.marks.is_some()
+        && (options.print.is_some() || options.ink_recipe.is_some() || options.prepress.is_some())
+    {
+        return Err(Error::new(
+            "INVALID_REQUEST",
+            "pdf_options.marks requires vector page delivery. For native flattened plates use prepress.marks.",
+        ));
+    }
+    if !options.text.is_outlines()
+        && (options.print.is_some() || options.prepress.is_some() || options.ink_recipe.is_some())
+    {
+        return Err(Error::new(
+            "INVALID_REQUEST",
+            "Searchable PDF text requires vector page delivery",
         ));
     }
     if let Some(prepress) = &options.prepress {
@@ -817,14 +1524,20 @@ pub fn export_controlled(
     }
     crate::hdr::reject_page(document)?;
     let source = document;
-    let native_inks = options.color == ColorDelivery::NativeInks;
+    let native_inks = options.color != ColorDelivery::Display;
+    let ungrouped_page = options.color == ColorDelivery::NativeInksUngrouped;
+    if ungrouped_page && (options.marks.is_some() || document.output_profile.is_some()) {
+        return Err(unsupported(
+            "Ungrouped native PDF delivery requires an unmarked page without an output blending profile",
+        ));
+    }
     if !native_inks || document.output_profile.is_some() {
         crate::vector_canvas::reject_rgb_page(document)?;
     }
     let colors = if native_inks {
         None
     } else {
-        crate::swatches::vector_export(document)?;
+        crate::swatches::vector_export(document, ExportFormat::Pdf)?;
         crate::swatches::evaluate(document)?
     };
     let document = colors.as_ref().unwrap_or(document);
@@ -863,30 +1576,22 @@ pub fn export_controlled(
     let mut writer = Writer {
         control: control.cloned().unwrap_or_default(),
         native_inks,
+        ungrouped_page,
         swatches: document.swatches.clone(),
         ..Writer::default()
     };
-    let color_profile = if let Some(profile) = &document.output_profile {
-        let encoding = crate::profiles::device::Endpoint {
-            space: crate::profiles::device::Space::Rgb,
-            profile: Some(profile.clone()),
-            untagged: crate::profiles::device::Untagged::Reject,
-        };
-        // A blending space requires conversion both to and from its PCS.
-        crate::profiles::device::Connection::new(
-            &encoding,
-            &encoding,
-            crate::profiles::Intent::RelativeColorimetric,
-        )?;
-        writer.blend_space = Some(inks::device_space(&mut writer, &encoding)?);
-        let source_space = inks::device_space(&mut writer, &crate::swatches::device::display())?;
-        writer.default_rgb = Some(writer.add(source_space)?);
-        let bytes = encoding.bytes()?;
-        Some(
-            json!({"icc_sha256":assets::sha256(&bytes),"icc_bytes":bytes.len(),"profile_embedded":true,"role":"ICCBased_RGB_page_and_isolated_group_blending","untagged_RGB":"explicit_builtin_srgb_DefaultRGB_in_every_resource_scope","rendering_intent":"retained_device_paint_intent;otherwise_relative_colorimetric","source_components_changed":false}),
+    let (color_profile, working_blend_space) = if let Some(profile) = &document.output_profile {
+        let working = writer.use_rgb_blending(profile)?;
+        writer.explicit_black_point = true;
+        let (bytes, _) = crate::profiles::resolve(profile)?;
+        (
+            Some(
+                json!({"icc_sha256":assets::sha256(&bytes),"icc_bytes":bytes.len(),"profile_embedded":true,"role":"ICCBased_RGB_page_and_isolated_group_blending","untagged_RGB":"explicit_builtin_srgb_DefaultRGB_in_every_resource_scope","rendering_intent":"retained_device_paint_intent;otherwise_relative_colorimetric","source_components_changed":false}),
+            ),
+            working,
         )
     } else {
-        None
+        (None, true)
     };
     let catalog = writer.add(Vec::new())?;
     let tree = writer.add(Vec::new())?;
@@ -902,33 +1607,85 @@ pub fn export_controlled(
         let page = scoped.as_ref().unwrap_or(document);
         let packet = metadata::packet(page, ExportFormat::Pdf, 1, policy.unwrap_or_default())?;
         let logical = crate::vector_canvas::logical_size(page);
+        writer.page_bbox = format!("0 0 {} {}", page.width, page.height);
         let viewport = page
             .vector_canvas
             .map(|c| crate::vector_canvas::translated(page, c.origin_px.map(|v| -v)))
             .transpose()?;
         let page = viewport.as_ref().unwrap_or(page);
-        preflight(page)?;
+        preflight(
+            page,
+            !native_inks && working_blend_space,
+            native_inks && !ungrouped_page && writer.blend_space.is_none(),
+        )?;
+        let external = backdrop::needed(page)?;
+        writer.form_visits = external.then(BTreeMap::new);
+        writer.form_depths = page
+            .items
+            .iter()
+            .any(|i| i.content.is_knockout())
+            .then(BTreeMap::new);
+        writer.page_uses_blends = page
+            .items
+            .iter()
+            .any(|item| item.visible && item.blend != BlendMode::Normal);
         if native_inks {
             ink_pages.push(crate::swatches::ink_diagnostics(page)?);
         }
         let fonts = crate::fonts::resolve(page, resources.font_root.as_deref())?;
-        let layouts = crate::text::prepare(page, &fonts)?;
+        let layouts = checked_layouts(page, &fonts)?;
         glyphs += layouts.values().map(|l| l.glyphs.len()).sum::<usize>();
-        // Glyph paths are an evaluated delivery surface, not editable vector
-        // items inserted into a raster snapshot. Keep the source scene intact.
-        for (id, layout) in &layouts {
-            let world = scene::world_transform(page, scene::index(page, id)?)?;
-            for path in &layout.paths {
-                crate::model::validate_world_geometry(&path.geometry, world)?;
-            }
+        let ink_entries = if native_inks && writer.form_depths.is_some() {
+            ink_backdrop::entries(page, &layouts, &writer.control)?
+        } else {
+            BTreeSet::new()
+        };
+        let native_external = !ink_entries.is_empty();
+        if native_external {
+            writer.form_visits = Some(BTreeMap::new());
         }
         let pixels = assets::resolve(page, resources.asset_root.as_deref())?;
+        let masks =
+            crate::masks::prepare_document(page, resources.asset_root.as_deref(), &writer.control)?;
+        let footprint_unions = knockout::footprint_unions(page, &writer.control)?;
+        let artwork_masks =
+            artwork::prepare(&mut writer, page, &fonts, &footprint_unions, external)?;
+        let page_resources = PageResources {
+            fonts,
+            text: options.text,
+            pixels,
+            layouts,
+            masks,
+            artwork_masks,
+            footprint_unions,
+            ink_entries,
+        };
         let ppi = page.resolution_ppi;
         let physical = 72.0 / ppi;
-        let user_unit = (logical[0].max(logical[1]) * physical
-            / crate::limits::pdf::MAX_PAGE_COORDINATE)
-            .ceil()
-            .max(1.0);
+        let bleed = if options.include_bleed {
+            selection
+                .map(|i| {
+                    let Content::Frame { frame } = &document.items[i].content else {
+                        unreachable!()
+                    };
+                    frame.bleed
+                })
+                .unwrap_or_default()
+        } else {
+            boards::Insets::default()
+        };
+        let marked = options
+            .marks
+            .map(|settings| marks::Layout::new(logical, ppi, bleed, Some(settings)))
+            .transpose()?;
+        let user_unit = marked.as_ref().map_or_else(
+            || {
+                (logical[0].max(logical[1]) * physical / crate::limits::pdf::MAX_PAGE_COORDINATE)
+                    .ceil()
+                    .max(1.0)
+            },
+            |layout| layout.user_unit,
+        );
         if user_unit > f64::from(crate::limits::pdf::MAX_USER_UNIT) {
             return Err(limit("PDF page exceeds the supported physical size"));
         }
@@ -950,10 +1707,22 @@ pub fn export_controlled(
                 .add("<< /Type /ExtGState /RI /RelativeColorimetric /UseBlackPtComp /OFF >>")?;
             stream.use_resource("ExtGState", state, "gs");
         }
+        writer.page_has_spot_paint = false;
+        writer.page_requires_backdrop = false;
+        let mut logical_art = Stream {
+            default_rgb: writer.default_rgb,
+            ..Stream::default()
+        };
+        let separate_artwork = external || native_external || options.matte.is_some();
+        let artwork = if separate_artwork {
+            &mut logical_art
+        } else {
+            &mut stream
+        };
         if let Some([r, g, b]) = crate::backgrounds::visible_matte(page) {
             paint(
                 &mut writer,
-                &mut stream,
+                artwork,
                 &Geometry::Rect {
                     x: 0.0,
                     y: 0.0,
@@ -966,33 +1735,160 @@ pub fn export_controlled(
                 FillRule::Nonzero,
             )?;
         }
-        items(&mut writer, &mut stream, page, None, &pixels, &layouts)?;
-        stream.content.push_str("Q\n");
-        let content = writer.stream("", stream.content.as_bytes())?;
-        let bleed = if options.include_bleed {
-            selection
-                .map(|i| {
-                    let Content::Frame { frame } = &document.items[i].content else {
-                        unreachable!()
-                    };
-                    frame.bleed
-                })
-                .unwrap_or_default()
+        let mut coverage = None;
+        if external {
+            let paper = paper::coverage(page, logical, &page_resources.pixels, &writer.control)?;
+            backdrop::render(&mut writer, artwork, page, &page_resources, &paper)?;
+            coverage = Some(paper);
         } else {
-            boards::Insets::default()
+            items(
+                &mut writer,
+                artwork,
+                page,
+                None,
+                &page_resources,
+                None,
+                None,
+            )?;
+        }
+        if separate_artwork {
+            let id = if native_external {
+                // Keep the page's original separation and overprint context.
+                let dictionary = format!(
+                    "/Type /XObject /Subtype /Form /BBox [{}] /Resources {}",
+                    writer.page_bbox,
+                    artwork.dictionary(None)
+                );
+                writer.form(&dictionary, artwork)?
+            } else {
+                writer.isolated_form(artwork)?
+            };
+            if let Some([r, g, b]) = options.matte {
+                // The paper sits behind the finished artwork. It must never
+                // become the entry backdrop of an authored blend or knockout.
+                paint(
+                    &mut writer,
+                    &mut stream,
+                    &Geometry::Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: logical[0],
+                        height: logical[1],
+                    },
+                    identity(),
+                    &Paint::Solid([r, g, b, 255]),
+                    identity(),
+                    FillRule::Nonzero,
+                )?;
+            }
+            stream.use_resource("XObject", id, "Do");
+        }
+        stream.content.push_str("Q\n");
+        let mut page_group = format!(
+            " /Group << /Type /Group /S /Transparency /CS {} /I true /K false >>",
+            writer.group_space()
+        );
+        if ungrouped_page {
+            page_group.clear();
+        }
+        let mut opaque_source = None;
+        let (media, bounds, trim, mark_space) = if let Some(layout) = &marked {
+            if writer.page_requires_backdrop && (!native_inks || writer.blend_space.is_some()) {
+                if native_inks {
+                    return Err(unsupported(
+                        "Marked native inks with an RGB page profile require opaque knockout paints. Use an unmarked vector page or flattened prepress marks.",
+                    ));
+                }
+                opaque_source = if options.matte.is_some() {
+                    Some(json!({"source":"export_matte"}))
+                } else {
+                    match &coverage {
+                        Some(paper) => paper.receipt(),
+                        None => {
+                            paper::coverage(page, logical, &page_resources.pixels, &writer.control)?
+                                .receipt()
+                        }
+                    }
+                };
+                if opaque_source.is_none() {
+                    return Err(unsupported(
+                        "Marked RGB pages need opaque knockout paints or opaque paper across the bleed area. Choose pdf_options.matte or use an unmarked vector page.",
+                    ));
+                }
+            }
+            let bounds = layout.coordinates(layout.bleed);
+            let placement = format!(
+                "q\n1 0 0 1 {} {} cm\n0 0 {} {} re W n\n",
+                number(bounds[0])?,
+                number(bounds[1])?,
+                number(width)?,
+                number(height)?
+            );
+            if native_inks && (writer.blend_space.is_none() || writer.page_has_spot_paint) {
+                // Isolating native separations in another form can change
+                // process plate values. Opaque spot paints need no page blend.
+                if writer.blend_space.is_some() {
+                    stream.artwork_blend_space.clone_from(&writer.blend_space);
+                    page_group.clear();
+                }
+                stream.content.insert_str(0, &placement);
+            } else {
+                // Keep RGB blending and explicit source-profile conversions on
+                // the artwork. Passing All through them can erase spot marks.
+                let form = writer.form(&format!("/Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 {} {}] /Resources {}{page_group}",
+                    number(width)?, number(height)?, stream.dictionary(None)), &stream)?;
+                page_group.clear();
+                stream = Stream {
+                    content: placement,
+                    ..Stream::default()
+                };
+                stream.use_resource("XObject", form, "Do");
+            }
+            stream.content.push_str("Q\n");
+            let mark_space = layout.emit(&mut writer, &mut stream.content)?;
+            (
+                layout.coordinates(layout.media),
+                bounds,
+                layout.coordinates(layout.trim),
+                mark_space,
+            )
+        } else {
+            let media = [0.0, 0.0, width, height];
+            (
+                media,
+                media,
+                [
+                    bleed.left as f64 * factor,
+                    bleed.bottom as f64 * factor,
+                    width - bleed.right as f64 * factor,
+                    height - bleed.top as f64 * factor,
+                ],
+                None,
+            )
         };
-        let media = [0.0, 0.0, width, height];
-        let trim = [
-            bleed.left as f64 * factor,
-            bleed.bottom as f64 * factor,
-            width - bleed.right as f64 * factor,
-            height - bleed.top as f64 * factor,
-        ];
-        let group_space = writer.group_space();
-        let id=writer.add(format!("<< /Type /Page /Parent {tree} 0 R /MediaBox [{}] /CropBox [{}] /BleedBox [{}] /TrimBox [{}] /UserUnit {} /Resources {} /Contents {content} 0 R /Group << /Type /Group /S /Transparency /CS {group_space} /I true /K false >> >>",numbers(&media)?,numbers(&media)?,numbers(&media)?,numbers(&trim)?,number(user_unit)?,stream.dictionary()))?;
+        let content = writer.content_stream("", stream.content.as_bytes())?;
+        let id=writer.add(format!("<< /Type /Page /Parent {tree} 0 R /MediaBox [{}] /CropBox [{}] /BleedBox [{}] /TrimBox [{}] /UserUnit {} /Resources {} /Contents {content} 0 R{page_group} >>",numbers(&media)?,numbers(&media)?,numbers(&bounds)?,numbers(&trim)?,number(user_unit)?,stream.dictionary(mark_space)))?;
+        searchable::finish_page(&mut writer, page, &page_resources.fonts)?;
         references.push(format!("{id} 0 R"));
         let artboard_id = selection.map(|i| &document.items[i].id);
-        receipts.push(json!({"index":receipts.len(),"artboard_id":artboard_id,"logical_size":logical,"physical_points":[logical[0]*physical,logical[1]*physical],"resolution_ppi":ppi,"media_box":media,"trim_box":trim,"user_unit":user_unit,"coordinates":"pdf_bottom_left_in_user_units"}));
+        let mut receipt = json!({"index":receipts.len(),"artboard_id":artboard_id,"logical_size":logical,"physical_points":[logical[0]*physical,logical[1]*physical],"resolution_ppi":ppi,"media_box":media,"trim_box":trim,"user_unit":user_unit,"coordinates":"pdf_bottom_left_in_user_units"});
+        if let Some(matte) = options.matte {
+            receipt["matte"] = json!(matte);
+        }
+        if let Some(source) = opaque_source {
+            receipt["opaque_rgb_paper"] = source;
+        }
+        if let Some(layout) = &marked {
+            receipt["artwork_physical_points"] = receipt["physical_points"].clone();
+            receipt["physical_points"] = json!([layout.media[2], layout.media[3]]);
+            receipt["bleed_box"] = json!(bounds);
+            receipt["marks"] = layout.receipt();
+            if stream.artwork_blend_space.is_some() {
+                receipt["artwork_blending"] =
+                    json!("opaque_knockout_paints;declared_RGB_profile_retained_in_ArtworkBlend");
+            }
+        }
+        receipts.push(receipt);
         envelopes.push(json!({"artboard_id":artboard_id,"packet":packet.map(|s|serde_json::from_str::<Value>(&s).unwrap())}));
     }
     let packet = if envelopes.iter().any(|v| !v["packet"].is_null()) {
@@ -1029,50 +1925,194 @@ pub fn export_controlled(
     )?;
     let info = writer.add("<< /Producer (Inkbolt) >>".to_string())?;
     let commands = writer.commands;
+    let registration_paints = writer.registration_paints;
     let image_pixels = writer.pixels;
-    let version = if writer.explicit_black_point {
-        "2.0"
-    } else {
-        "1.7"
-    };
+    let grid_masks = writer.grid_masks;
+    let artwork_alpha_masks = writer.artwork_alpha_masks;
+    let artwork_luminance_masks = writer.artwork_luminance_masks;
+    let backdrop_groups = writer.backdrop_groups;
+    let knockout_groups = writer.knockout_groups;
+    let knockout_field_masks = writer.knockout_field_masks;
+    let grid_mask_samples = writer.grid_mask_samples;
+    let version = writer.version();
+    let black_point = writer.explicit_black_point;
+    let reader_black_point = writer.reader_black_point;
+    let corrected_endpoints = writer.corrected_blend_endpoints();
+    let blend_modes = writer.non_normal_modes.clone();
+    let gradient_opacity_masks = writer.gradient_opacity_masks;
+    let external_overprints = writer.external_overprints;
+    let text_receipt = writer.text.receipt(options.text);
     let bytes = writer.finish(catalog, info)?;
-    let mut result = json!({"media_type":"application/pdf","encoding":"base64","data":STANDARD.encode(&bytes),"pages":receipts,"pdf":{"version":"1.7","include_bleed":options.include_bleed,"artboards":options.artboards,"path_commands":commands,"image_pixels":image_pixels,"text_glyphs":glyphs,"color":"DeviceRGB_encoded_working_samples_consumer_color_management","text":"vector_outlines","editable_source":"snapshot","deterministic":true},"losses":["Text is delivered as glyph outlines, without searchable text, embedded fonts or semantic tagging; retain the snapshot and pinned resources for editing.","Vector geometry remains paths. Ellipses use four cubic segments; complex strokes use the shared bounded outline evaluator.","DeviceRGB consumer color management, edge antialiasing and image sampling can differ from Inkbolt previews; this is not a print-profile or exact-pixel guarantee.","PDF does not carry the editable document model, guides, selections, channels or font controls. PDF reimport is not implemented."]});
+    let mut result = json!({"media_type":"application/pdf","encoding":"base64","data":STANDARD.encode(&bytes),"pages":receipts,"pdf":{"version":"1.7","include_bleed":options.include_bleed,"artboards":options.artboards,"path_commands":commands,"image_pixels":image_pixels,"text_glyphs":glyphs,"color":"DeviceRGB_encoded_working_samples_consumer_color_management","text":"vector_outlines","editable_source":"snapshot","deterministic":true},"losses":["Text is delivered as glyph outlines, without searchable text, embedded fonts or semantic tagging; retain the snapshot and pinned resources for editing.","Vector geometry remains paths. Ellipses use four cubic segments; complex strokes use the shared bounded outline evaluator.","DeviceRGB consumer color management, edge antialiasing and image sampling can differ from Inkbolt previews; this is not a print-profile or exact-pixel guarantee.","Keep the snapshot for the full editable document model, guides, selections, channels and font controls. Use pdf.import to recover supported page artwork."]});
     metadata::annotate(&mut result, packet.as_deref(), policy, false);
+    if let Some((delivered, receipt)) = text_receipt {
+        result["pdf"]["text"] = json!(delivered);
+        result["pdf"]["text_delivery"] = receipt;
+        result["losses"][0] = json!(
+            "Searchable text retains positioned glyphs and Unicode mappings. The text delivery receipt counts any outlined items and their reasons. Keep the snapshot and pinned fonts for editing."
+        );
+    }
     result["pdf"]["version"] = json!(version);
-    if version == "2.0" {
-        result["pdf"]["black_point_compensation"] =
-            json!("explicit_OFF_for_managed_paints_and_calibrated_page_sources");
-        result["losses"].as_array_mut().unwrap().push(json!("Managed color uses PDF 2.0 UseBlackPtComp OFF to preserve the declared conversion policy. Older consumers may ignore this setting. Lookup interpolation and legacy v2 perceptual black normalization can differ across color engines."));
+    if registration_paints != 0 {
+        result["pdf"]["registration_paints"] = json!(registration_paints);
+    }
+    if external_overprints != 0 {
+        result["pdf"]["external_overprint_paints"] = json!(external_overprints);
+    }
+    if options.matte.is_some() {
+        result["losses"].as_array_mut().unwrap().push(json!("The selected sRGB matte fills transparent areas behind the completed vector artwork. The PDF page is opaque throughout the artwork box."));
+    }
+    if backdrop_groups > 0 {
+        result["pdf"]["knockout_backdrop_groups"] = json!(backdrop_groups);
+        result["losses"].as_array_mut().unwrap().push(json!("Backdrop-dependent knockout blends use PDF 2.0 transparency fields. Reader blending and intermediate mask precision can affect delivered colors."));
+    }
+    if knockout_field_masks > 0 {
+        result["pdf"]["knockout_field_masks"] = json!(knockout_field_masks);
+        result["losses"].as_array_mut().unwrap().push(json!("Independently faded knockout members use a PDF 2.0 grayscale blend to combine footprint and paint alpha. Readers can differ in mask rounding."));
+    }
+    if knockout_groups > 0 {
+        result["pdf"]["knockout_groups"] = json!(knockout_groups);
+        result["losses"].as_array_mut().unwrap().push(json!("Knockout appearance is delivered as vector transparency forms. The snapshot retains the editable knockout group and its child footprint controls."));
+    }
+    if artwork_alpha_masks + artwork_luminance_masks > 0 {
+        result["pdf"]["artwork_masks"] =
+            json!({"alpha":artwork_alpha_masks,"luminance":artwork_luminance_masks});
+        result["losses"].as_array_mut().unwrap().push(json!("Artwork mask sources are delivered as placed vector soft masks. Keep the snapshot to edit a shared source or change its links. Reader antialiasing can differ from the PNG proof."));
+    }
+    if grid_masks != 0 {
+        result["pdf"]["grid_masks"] = json!(grid_masks);
+        result["pdf"]["grid_mask_samples"] = json!(grid_mask_samples);
+        if grid_mask_samples != 0 {
+            result["losses"].as_array_mut().unwrap().push(json!("PDF stores sampled opacity grids at 16-bit precision. Readers can soften fine checkerboards and stripes or shift a cell edge. Use a PNG proof for exact preview pixels and keep the snapshot to edit the mask."));
+        }
+    }
+    if gradient_opacity_masks > 0 {
+        result["pdf"]["gradient_opacity_masks"] = json!(gradient_opacity_masks);
+        result["losses"].as_array_mut().unwrap().push(json!("Gradient opacity is retained as a vector shading. At a hard stop, a PDF reader can sample both sides of the transition within one pixel and display a different edge color from the Inkbolt preview."));
+    }
+    if !blend_modes.is_empty() {
+        result["pdf"]["blend_modes"] = json!(blend_modes);
+        result["losses"].as_array_mut().unwrap().push(json!("The PDF reader computes the native blends. Readers can differ on translucent colors and produce visible hue or saturation shifts, especially near gray. Use a PNG proof when the exact rendered pixels matter."));
+    }
+    if corrected_endpoints {
+        result["losses"].as_array_mut().unwrap().push(json!("ColorBurn and ColorDodge use PDF 2.0 endpoint rules. Readers using the earlier formulas can render a white backdrop channel burned with black as black, or a black backdrop channel dodged with white as white."));
+    }
+    if black_point || reader_black_point {
+        if reader_black_point {
+            result["pdf"]["black_point_compensation"] = json!("per_paint_inherited_Default_or_OFF");
+            result["losses"].as_array_mut().unwrap().push(json!("Managed fills with the PDF default black-point policy follow the reader's conversion settings. The Inkbolt display preview uses its own profile conversion without black-point compensation."));
+        } else {
+            result["pdf"]["black_point_compensation"] =
+                json!("explicit_OFF_for_managed_paints_and_calibrated_page_sources");
+            result["losses"].as_array_mut().unwrap().push(json!("Managed color uses PDF 2.0 UseBlackPtComp OFF to preserve the declared conversion policy. Older consumers may ignore this setting. Lookup interpolation and legacy v2 perceptual black normalization can differ across color engines."));
+        }
     }
     if volume.is_some() {
         result["losses"].as_array_mut().unwrap().push(json!("Dimensional artwork is delivered as projected painted vector faces. Retain the snapshot for editable profiles, extrusion, rotation, camera and material controls."));
     }
     if native_inks {
-        result["pdf"]["color"] = json!(
+        result["pdf"]["color"] = json!(if ungrouped_page {
+            "native_named_inks;no_page_blending_group"
+        } else {
             "native_named_inks;DeviceCMYK_blending;consumer_process_conversion_without_output_profile"
-        );
+        });
         result["pdf"]["color_delivery"] = json!(options.color);
         result["losses"][2] = json!(
             "Native PDF color conversion, edge antialiasing and image sampling depend on the consumer; this is not an output-profile proof or exact-pixel guarantee."
         );
-        result["swatches"] = json!({"native_ink_preservation":true,"ink_identity":"Inkbolt.<base_swatch_id>","editable_source":"snapshot","pages":ink_pages,"overprint":"explicit_OP_op_OPM;native_PDF_consumers_required","separations":"declared_spot_and_process_instructions;no_plate_raster_or_output_profile_proof"});
+        let ink_identity = if document.swatches.values().any(|s| s.pdf_colorant.is_some()) {
+            "explicit_pdf_colorant_or_Inkbolt.<base_swatch_id>"
+        } else {
+            "Inkbolt.<base_swatch_id>"
+        };
+        result["swatches"] = json!({"native_ink_preservation":true,"ink_identity":ink_identity,"editable_source":"snapshot","pages":ink_pages,"overprint":"explicit_OP_op_OPM;native_PDF_consumers_required","separations":"declared_spot_and_process_instructions;no_plate_raster_or_output_profile_proof"});
         result["losses"].as_array_mut().unwrap().push(json!("Native ink output retains spot identity, exact tints, CMYK/Lab declarations and overprint instructions. Display colors and unnamed RGB paints may require consumer conversion. This is not a profile-driven print proof or a plate-coverage report."));
     } else {
         crate::swatches::annotate(source, &mut result)?;
     }
-    if let Some(profile) = color_profile {
+    if let Some(mut profile) = color_profile {
+        if options.marks.is_some() {
+            profile["role"] =
+                json!("RGB_artwork_blending;opaque_spot_pages_retain_profile_in_ArtworkBlend");
+        }
         result["color_profile"] = profile;
         result["pdf"]["color"] =
             json!("calibrated_ICCBased_RGB_blending;retained_source_profiles_and_spot_identities");
         result["losses"][2] = json!(
             "The declared RGB profile calibrates page and isolated-group blending. Device RGB sources explicitly use sRGB; profiled paints retain their source profiles and intents. Consumer rounding, antialiasing and profile interpretation may differ; this is not a print proof or exact-pixel guarantee."
         );
+        if options.marks.is_some() {
+            result["losses"][2] = json!(
+                "RGB artwork groups use the declared blending profile. Opaque calibrated spot pages retain that profile in ArtworkBlend and paint directly on the sheet. Device RGB uses sRGB and profiled paints retain their source profiles and intents. Rasterization and colour conversion depend on the consumer."
+            );
+        }
     }
     Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn content_compression_preserves_the_unfiltered_object_budget() {
+        use super::*;
+        let drawing = b"0 0 m 2 1 l 1 2 l h f\n".repeat(512);
+        let mut plain = Writer::default();
+        plain.stream("/Subtype /Form", &drawing).unwrap();
+        let mut compact = Writer::default();
+        compact.content_stream("/Subtype /Form", &drawing).unwrap();
+        assert!(compact.objects[0].len() < plain.objects[0].len() / 2);
+        assert_eq!(compact.bytes, plain.bytes);
+        for spare in [0, 1] {
+            let mut writer = Writer {
+                bytes: crate::publish::MAX_OUTPUT_BYTES - plain.bytes + spare,
+                ..Writer::default()
+            };
+            let result = writer.content_stream("/Subtype /Form", &drawing);
+            if spare == 0 {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(result.unwrap_err().code, "RESOURCE_LIMIT");
+            }
+        }
+    }
+
+    #[test]
+    fn opacity_grid_and_image_copies_share_one_export_budget() {
+        use super::*;
+        let mask: crate::masks::Mask = serde_json::from_value(json!({
+            "width": 1, "height": 1, "gray_hex":"80"
+        }))
+        .unwrap();
+        let plane = crate::masks::prepare(&mask, identity()).unwrap();
+        let mut writer = Writer {
+            pixels: MAX_IMAGE_PIXELS - 9,
+            page_bbox: "0 0 1 1".into(),
+            ..Writer::default()
+        };
+        assert!(
+            opacity::grid_state(&mut writer, &mask, &plane, identity(), 1.0, false)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(writer.grid_mask_samples, 9);
+        assert_eq!(
+            opacity::grid_state(&mut writer, &mask, &plane, identity(), 1.0, false)
+                .unwrap_err()
+                .code,
+            "RESOURCE_LIMIT"
+        );
+        let error = image(
+            &mut writer,
+            &mut Stream::default(),
+            [1, 1],
+            &[255; 4],
+            [1.0; 2],
+            identity(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "RESOURCE_LIMIT");
+    }
+
     #[test]
     fn decimal_numbers_roundtrip_without_pdf_forbidden_exponents() {
         for value in [

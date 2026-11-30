@@ -161,7 +161,7 @@ pub(super) fn export(
             number(image_height)?,
             number(height - image_height)?
         );
-        let content = writer.stream("", content.as_bytes())?;
+        let content = writer.content_stream("", content.as_bytes())?;
         let bleed = if options.include_bleed {
             selection
                 .map(|i| {
@@ -249,7 +249,7 @@ pub(super) fn export(
     if let Some(c) = control {
         c.check()?;
     }
-    let mut result = json!({"media_type":"application/pdf","encoding":"base64","data":STANDARD.encode(bytes),"pages":receipts,"color_profile":converter.receipt(),"pdf":{"version":"1.7","include_bleed":options.include_bleed,"artboards":options.artboards,"path_commands":0,"image_pixels":pixels,"text_glyphs":0,"color":"ICCBased_CMYK8","color_delivery":"flattened_print","matte":print.matte,"raster_scale":print.raster_scale,"editable_source":"snapshot","deterministic":true,"conformance":"PDF_1.7;no_PDF_X_or_press_certification"},"losses":["The selected pages are flattened to display RGB8 at the declared raster density, then composited on the explicit encoded-sRGB matte before CMYK conversion. Source layers, text, native precision and transparency require the retained snapshot.","CMYK separation follows the supplied profile and selected intent without black-point compensation or endpoint fixups. Finite lookup precision and byte quantization are irreversible; this is not a gamut proof or a calibrated press certification.","Named ink display previews become process CMYK. Spot channels and overprint are not simulated; unsupported overprint fails unless the caller explicitly bakes display artwork first.","PDF consumers may reconvert calibrated colors for a different output device; use the matching printing condition to preserve CMYK numbers. No print job is sent, and PDF reimport is not implemented."]});
+    let mut result = json!({"media_type":"application/pdf","encoding":"base64","data":STANDARD.encode(bytes),"pages":receipts,"color_profile":converter.receipt(),"pdf":{"version":"1.7","include_bleed":options.include_bleed,"artboards":options.artboards,"path_commands":0,"image_pixels":pixels,"text_glyphs":0,"color":"ICCBased_CMYK8","color_delivery":"flattened_print","matte":print.matte,"raster_scale":print.raster_scale,"editable_source":"snapshot","deterministic":true,"conformance":"PDF_1.7;no_PDF_X_or_press_certification"},"losses":["The selected pages are flattened to display RGB8 at the declared raster density, then composited on the explicit encoded-sRGB matte before CMYK conversion. Source layers, text, native precision and transparency require the retained snapshot.","CMYK separation follows the supplied profile and selected intent without black-point compensation or endpoint fixups. Finite lookup precision and byte quantization are irreversible; this is not a gamut proof or a calibrated press certification.","Named ink display previews become process CMYK. Spot channels and overprint are not simulated; unsupported overprint fails unless the caller explicitly bakes display artwork first.","PDF consumers may reconvert calibrated colors for a different output device; use the matching printing condition to preserve CMYK numbers. Keep the snapshot to edit the artwork behind this flattened print page."]});
     metadata::annotate(&mut result, packet.as_deref(), policy, false);
     if let Some(inks) = combined_receipt {
         result["inks"] = inks;

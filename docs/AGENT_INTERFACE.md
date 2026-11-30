@@ -1,5 +1,9 @@
 # Agent interface
 
+Use `pdf.import` to recover editable filled paths, groups and placed images from a selected
+PDF page. The receipt identifies the original file, page and source operators.
+[Reopen a page for editing](PDF.md#reopen-a-page-for-editing)
+
 Use `vector.import` with a local source and explicit `color_policy:"encoded_srgb"`
 for the admitted native vector subset: editable flat layers, closed paths and
 shared artboards. The source is unchanged; retain the loss receipt. Native
@@ -26,7 +30,7 @@ Snapshot file references require a path and exact byte hash from create-only pub
 
 Use `document.inspect.page` for content-bound pages of selected fields, resource inventories and path anchors. MCP `response_format:"preview"` sends image bytes once with explicit references and preserves all metadata. See [inspection and preview delivery](AGENT_INSPECTION.md).
 
-Use `session.dry_run` to predict any session action without writing the store. `session.apply_proposal` checks its revision, action and before/after state hashes again inside the writer transaction before committing. See [session proposals](SESSION_PROPOSALS.md).
+Use `session.dry_run` to predict any session action without writing the store. Set `review_output` to save the complete result to a new JSON file and receive a short change summary. `session.apply_proposal` checks the revision, action and before/after state hashes inside the writer transaction before committing. [Session proposals](SESSION_PROPOSALS.md)
 
 Use `document.preview` to review a region, object selection or standalone artboard with explicit world/pixel coordinates. `document.contact_sheet` combines bounded views of one document with exact per-tile maps. See [focused previews](FOCUSED_PREVIEWS.md).
 
@@ -40,7 +44,7 @@ Native layered exchange now maps nested normal/pass-through folders to explicit 
 
 Use `format:"layered_large"` for explicit version-two native publication with `.psb`; `layered.import` detects either supported container version. Discover both formats and current axis/storage limits through `capabilities.layered_interchange`. This partial extension does not complete the extended checkpoint.
 
-Native pixel interchange: `layered.import` accepts a local source path, optional SHA-256 and explicit colour policy. `document.export` and create-only publication accept `format:"layered"`; supported ordinary RGB8 layers remain separate and editable. The basic native layered interchange checkpoint is verified; extended structures remain in scope. Read [LAYERED.md](LAYERED.md) for exact bounds, cache transparency, unsupported semantics and metadata rules.
+Native pixel interchange: `layered.import` accepts a local source path, optional SHA-256 and explicit colour policy. Optional `storage` retains RGB8 pixel layers in native blocks; `resource_profile:"large_raster"` also admits larger canvases. See [native layered import](LAYERED_NATIVE_IMPORT.md) for separate budgets and remaining format limits. `document.export` and create-only publication accept `format:"layered"`; supported ordinary RGB8 layers remain separate and editable. The basic native layered interchange checkpoint is verified; extended structures remain in scope. Read [LAYERED.md](LAYERED.md) for exact bounds, cache transparency, unsupported semantics and metadata rules.
 
 Inspect native artwork process/spot planes, including retained-profile image sources with `document.prepress`; deliver those exact planes with `pdf_options.prepress`, an explicit CMYK `profile` and optional physical `marks`. Spots require `spot_fallback:"multiplicative_declared"`. Ordered artboards, asymmetric bleed, public/stripped metadata and create-only publication share the same preparation. Shared artwork masks and raster clipping stacks retain native ink values and return `coverage_sources` in plane and page receipts. All 26 native blend modes, knockout, filters and retained source objects expose their ink and coverage rules in receipts. Explicit HDR views follow NATIVE_CONTEXTS.md. Adjustment layers require `adjustment_policy:"profiled_process_preserve_spots"`; see NATIVE_ADJUSTMENTS.md. Discover `capabilities.native_prepress` and complete-checkpoint status through `implementation.status`. See [VECTOR_PLATES.md](VECTOR_PLATES.md).
 
@@ -154,6 +158,12 @@ Colors are `[r,g,b,a]`, integer bytes 0..255. Fill is a paint or null. Stroke is
 Raster content is `{type:"raster", width, height, rgba_hex, sampling}`. Sampling defaults to nearest; bilinear uses premultiplied color in encoded sRGB, including subpixel movement. Hex is row-major straight RGBA8, exactly eight ASCII hexadecimal characters per pixel; mixed case is accepted. Layer extent may differ from the document and can be translated off-canvas. This raw inline format is for small editable pixel buffers. Placed images use immutable assets in an external store or encoded resources retained inside the snapshot; see [image storage and decoding](IMAGE_IO.md).
 
 ## Paints and editable fill layers
+
+On a source build from `main`, recolor an existing vector shape with
+`{"op":"fill","id":"badge","paint":[220,90,30,255]}` in a document or
+session edit. This sets the fill and keeps the path, stroke and fill rule.
+The same operation changes a procedural fill layer's paint. The
+`ordered4x4` dithering option applies only to procedural fill layers.
 
 A paint is a solid `[r,g,b,a]` byte array or a tagged field. Vector `fill` and stroke `color` both accept paints; existing solid JSON remains valid. All fields accept an optional affine `transform` (identity), applied in item-local coordinates before the item's world transform. Sampling is at output-pixel centers. Bounds still describe geometry, independent of paint extent.
 

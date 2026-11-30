@@ -1,13 +1,25 @@
 //! Original native named-ink PDF operands and resource emission.
 use super::*;
-use crate::swatches::{Overprint, Process, Reference};
+use crate::swatches::{Overprint, PdfBlackPoint, Process, Reference};
+
+pub(super) fn pdf_name(value: &str) -> String {
+    use std::fmt::Write;
+    let mut result = String::from("/");
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || b"._-".contains(&b) {
+            result.push(char::from(b));
+        } else {
+            write!(result, "#{b:02X}").expect("writing to a string");
+        }
+    }
+    result
+}
 
 pub(super) fn device_space(
     writer: &mut Writer,
     encoding: &crate::profiles::device::Endpoint,
 ) -> Result<String, Error> {
     use crate::profiles::device::Space;
-    writer.explicit_black_point = true;
     if encoding.space == Space::Lab {
         return Ok("[/Lab << /WhitePoint [0.9642 1 0.8249] /Range [-128 127 -128 127] >>]".into());
     }
@@ -52,6 +64,77 @@ fn alternate(writer: &mut Writer, color: &Process) -> Result<(String, Vec<f64>, 
     })
 }
 
+pub(crate) fn process_tint_program(mask: u8) -> String {
+    // The alternate inserts a zero at each omitted CMYK component, from
+    // the last component backwards so the supplied tints keep their order.
+    let mut program = String::from("{ ");
+    if mask == 0 {
+        program.push_str("pop ");
+    }
+    for i in (0..4).rev() {
+        if mask & (1 << i) == 0 {
+            program.push_str("0 ");
+            if i < 3 {
+                program.push_str(&format!("{} 1 roll ", 4 - i));
+            }
+        }
+    }
+    program.push('}');
+    program
+}
+
+/// Name the process plates explicitly inside knockout page forms. Converting
+/// a DeviceCMYK paint into the group's color space can otherwise erase a spot
+/// even when overprint is set. DeviceN addresses exactly the listed plates.
+fn overprint_process(
+    writer: &mut Writer,
+    stream: &mut Stream,
+    values: &[f64],
+    policy: Overprint,
+) -> Result<(), Error> {
+    let mut mask = 0u8;
+    let mut names = Vec::new();
+    let mut tints = Vec::new();
+    for (i, (&name, &v)) in ["/Cyan", "/Magenta", "/Yellow", "/Black"]
+        .iter()
+        .zip(values)
+        .enumerate()
+    {
+        if policy.addresses_process(i, v) {
+            mask |= 1 << i;
+            names.push(name);
+            tints.push(v);
+        }
+    }
+    if mask == 0 {
+        names.push("/None");
+        tints.push(0.0);
+    }
+    let space = if let Some(&id) = writer.process_overprint_spaces.get(&mask) {
+        id
+    } else {
+        let program = process_tint_program(mask);
+        let function = writer.stream(
+            &format!(
+                "/FunctionType 4 /Domain [{}] /Range [0 1 0 1 0 1 0 1]",
+                vec!["0 1"; names.len()].join(" ")
+            ),
+            program.as_bytes(),
+        )?;
+        let id = writer.add(format!(
+            "[/DeviceN [{}] /DeviceCMYK {function} 0 R]",
+            names.join(" ")
+        ))?;
+        writer.process_overprint_spaces.insert(mask, id);
+        id
+    };
+    stream.use_resource("ColorSpace", space, "cs");
+    stream
+        .content
+        .push_str(&format!("{} scn\n", numbers(&tints)?));
+    Ok(())
+}
+
 pub(super) fn paint(
     writer: &mut Writer,
     stream: &mut Stream,
@@ -77,6 +160,7 @@ pub(super) fn paint(
         ));
     }
     let overprint = !p.overprint.is_knockout();
+    writer.page_requires_backdrop |= p.opacity != 1.0 || overprint;
     let mode = usize::from(p.overprint == Overprint::PreserveNonzero);
     let intent = match &p.color {
         Process::Device { intent, .. } => match intent {
@@ -87,28 +171,37 @@ pub(super) fn paint(
         },
         _ => "",
     };
-    let black_point = if matches!(p.color, Process::Device { .. }) {
-        " /UseBlackPtComp /OFF"
-    } else {
-        ""
+    let black_point = match p.color {
+        Process::Device {
+            pdf_black_point, ..
+        } => {
+            writer.profiled_paints += 1;
+            writer.reader_black_point |= pdf_black_point != PdfBlackPoint::Off;
+            writer.explicit_black_point |= pdf_black_point != PdfBlackPoint::Inherited;
+            match pdf_black_point {
+                PdfBlackPoint::Inherited => "",
+                PdfBlackPoint::ReaderDefault => " /UseBlackPtComp /Default",
+                PdfBlackPoint::Off => " /UseBlackPtComp /OFF",
+            }
+        }
+        _ => "",
     };
     let gs = writer.add(format!("<< /Type /ExtGState /ca {} /CA {} /BM /Normal /SMask /None /OP {overprint} /op {overprint} /OPM {mode}{intent}{black_point} >>", number(p.opacity)?, number(p.opacity)?))?;
     stream.use_resource("ExtGState", gs, "gs");
     let (space, white, components) = alternate(writer, &p.color)?;
     if let Some(id) = &p.spot_id {
+        writer.page_has_spot_paint = true;
         let resource = if let Some(&resource) = writer.ink_spaces.get(id) {
             resource
         } else {
-            // IDs contain only portable ASCII characters. The owned prefix also
-            // prevents reserved colorant names such as All, None and Cyan.
+            let colorant = pdf_name(&writer.swatches[id].pdf_name(id));
             let function = writer.add(format!(
                 "<< /FunctionType 2 /Domain [0 1] /C0 [{}] /C1 [{}] /N 1 >>",
                 numbers(&white)?,
                 numbers(&components)?
             ))?;
-            let resource = writer.add(format!(
-                "[/Separation /Inkbolt.{id} {space} {function} 0 R]"
-            ))?;
+            let resource =
+                writer.add(format!("[/Separation {colorant} {space} {function} 0 R]"))?;
             writer.ink_spaces.insert(id.clone(), resource);
             resource
         };
@@ -132,6 +225,12 @@ pub(super) fn paint(
             Process::Srgb { .. } | Process::Gray { .. } => stream
                 .content
                 .push_str(&format!("{} rg\n", numbers(&values)?)),
+            Process::Cmyk { .. }
+                if matches!(p.overprint, Overprint::ProcessPlates(_))
+                    || overprint && writer.form_depths.is_some() =>
+            {
+                overprint_process(writer, stream, &values, p.overprint)?;
+            }
             Process::Cmyk { .. } => stream
                 .content
                 .push_str(&format!("{} k\n", numbers(&values)?)),

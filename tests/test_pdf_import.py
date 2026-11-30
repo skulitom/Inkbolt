@@ -1,0 +1,773 @@
+"""Editable PDF page graphics, located refusals and immutable sources."""
+import base64
+from contextlib import closing
+import hashlib
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+import zlib
+
+from native_vector_fixture import pdf
+import test_boards_cli as boards
+from test_mcp import Client
+
+
+def stream(data, fields=b'', compress=False):
+    if compress:
+        data = zlib.compress(data)
+        fields += b' /Filter /FlateDecode'
+    return b'<< ' + fields + b' /Length %d >>\nstream\n' % len(data) + data + b'\nendstream'
+
+
+def page_objects(contents, *, fields=b'', resources=b'<< >>'):
+    return {
+        1: b'<< /Type /Catalog /Pages 2 0 R >>',
+        2: b'<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 48 40] /Resources ' + resources + b' >>',
+        3: b'<< /Type /Page /Parent 2 0 R /Contents 4 0 R ' + fields + b' >>',
+        4: stream(contents),
+    }
+
+
+def masked_page(subtype=b'Alpha', color=b'1 0 0 rg', transfer=b'', *, group=True):
+    # The mask is established at x=4. Moving the painted object afterward
+    # leaves its mask fixed. The mask form itself translates by two points.
+    states = b'<< /Mask << /SMask << /S /'+subtype+b' /G 5 0 R '+transfer+b' >> >> /Clear << /SMask /None >> >>'
+    objects = page_objects(
+        b'q 1 0 0 1 4 0 cm /Mask gs 1 0 0 1 2 0 cm /Paint Do '
+        b'q /Clear gs 0 0 1 rg 22 0 2 2 re f Q 0 1 0 rg 28 0 2 2 re f Q '
+        b'1 0 0 rg 32 0 2 2 re f',
+        resources=b'<< /ExtGState '+states+b' /XObject << /Paint 6 0 R >> >>')
+    objects[5] = stream(b'/Half gs '+color+b' 0 0 14 12 re f', b'/Subtype /Form /BBox [0 0 10 12] '
+                        b'/Matrix [1 0 0 1 2 0] /Group << /S /Transparency /CS /DeviceGray /I true >> '
+                        b'/Resources << /ExtGState << /Half << /ca .5 >> >> >>', compress=True)
+    objects[6] = stream(b'1 0 0 rg 0 0 18 12 re f 0 1 0 rg 5 0 13 12 re f',
+                        b'/Subtype /Form /BBox [0 0 20 14] ' +
+                        (b'/Group << /S /Transparency /I true >>' if group else b''))
+    return objects
+
+
+class EditablePdfPage(unittest.TestCase):
+    invoke = boards.BoardCliTests.invoke
+    edit = boards.BoardCliTests.edit
+    rectangle = boards.BoardCliTests.rectangle
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.source = Path(temp.name) / 'artwork.pdf'
+
+    def read(self, data, expected=0, **changes):
+        self.source.write_bytes(data)
+        request = dict(command='pdf.import', id='reopened', source_path=str(self.source), color_policy='encoded_srgb')
+        result = self.invoke({**request, **changes}, expected)
+        self.assertEqual(self.source.read_bytes(), data)
+        if expected == 0:
+            self.assertEqual(result['source']['sha256'], hashlib.sha256(data).hexdigest())
+        return result
+
+    def rgba(self, doc, scale=1):
+        return bytes.fromhex(self.invoke(dict(command='document.render', document=doc, scale=scale))['data'])
+
+    def test_vector_soft_mask_scope_transfer_and_group_opacity(self):
+        for mode, color, tr, alpha in (
+                (b'Alpha', b'1 0 0 rg', b'', 128),
+                (b'Luminosity', b'.5 g', b'/BC [0] /TR /Identity', 64),
+                (b'Alpha', b'0 1 0 0 k', b'/TR << /FunctionType 2 /Domain [0 1] /C1 [.5] /N 1 >>', 64)):
+            with self.subTest(mode=mode, tr=tr):
+                result = self.read(pdf(masked_page(mode, color, tr)), as_placement=True)
+                doc = result['document']
+                source, = [i for i in doc['items'] if i['content']['type'] == 'mask_source']
+                self.assertIsNone(source.get('parent'))
+                group, = [i for i in doc['items'] if i['content']['type'] == 'group' and i.get('artwork_mask')]
+                self.assertEqual(group['artwork_mask']['source'], source['id'])
+                self.assertFalse(any(i.get('artwork_mask') for i in doc['items'] if i.get('parent') == group['id']))
+                dst = self.invoke(dict(command='document.create', id='sheet', kind='vector', width=48, height=40))
+                dst['resolution_ppi'] = 72
+                root = result['placement']['item_id']
+                moved = self.edit(dst, [dict(op='transfer', transfer=dict(source=doc, ids=[root], prefix='copy')),
+                                        dict(op='transform', id='copy-'+root, matrix=[1,0,0,1,3,-2])])
+                for target, dx, dy in [(doc, 0, 0), (moved, 3, -2)]:
+                    pixels = self.rgba(target)
+                    def pixel(x, y):
+                        i = ((39-y+dy)*48+x+dx)*4
+                        return tuple(pixels[i:i+4])
+                    self.assertEqual(pixel(5, 5)[3], 0)
+                    self.assertEqual(pixel(8, 5), (255, 0, 0, alpha))
+                    self.assertEqual(pixel(13, 5), (0, 255, 0, alpha))
+                    self.assertEqual(pixel(16, 5)[3], 0)
+                    self.assertEqual(pixel(28, 1), (0, 0, 255, 255))
+                    self.assertEqual(pixel(34, 1)[3], 0)
+                    self.assertEqual(pixel(33, 1), (255, 0, 0, 255))
+
+        plain = self.read(pdf(masked_page(group=False)))['document']
+        colored = self.rgba(plain)
+        overlap = (34*48+13)*4
+        self.assertEqual(colored[overlap+3], 191)
+        self.assertTrue(all(i['content']['type'] == 'vector' for i in plain['items'] if i.get('artwork_mask')))
+
+    def test_soft_mask_unsupported_content_is_located(self):
+        controls = [
+            masked_page(b'Luminosity', b'1 0 0 rg'),
+            masked_page(transfer=b'/TR << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>'),
+            masked_page(b'Alpha', b'.5 g', b'/BC [.25]'),
+        ]
+        nested = masked_page()
+        nested[5] = stream(b'/Cycle Do', b'/Subtype /Form /BBox [0 0 10 10] '
+                           b'/Group << /S /Transparency >> /Resources << /XObject << /Cycle 5 0 R >> >>')
+        controls.append(nested)
+        inherited = masked_page(b'Luminosity', b'')
+        inherited[4] = stream(b'1 g /Mask gs 0 g 0 0 48 40 re f')
+        controls.append(inherited)
+        for objects in controls:
+            with self.subTest(mask=objects[5]):
+                result = self.read(pdf(objects), 1, as_placement=True)
+                self.assertIn(result['code'], ('RESOURCE_LIMIT', 'UNSUPPORTED'))
+                self.assertIn(result['details']['object'], (4, 5))
+                self.assertNotIn('document', result)
+
+    def test_luminosity_backdrop_inside_outside_and_after_transfer(self):
+        ramp = b'/TR << /FunctionType 2 /Domain [0 1] /C1 [.5] /N 1 >>'
+        for backdrop in (.25, 1):
+            with self.subTest(backdrop=backdrop):
+                src = pdf(masked_page(b'Luminosity', b'0 g', b'/BC [%g] ' % backdrop + ramp))
+                doc = self.read(src, as_placement=True)['document']
+                group, = [i for i in doc['items'] if i.get('artwork_mask') and i['content']['type'] == 'group']
+                mask = group['artwork_mask']
+                self.assertEqual(mask['pdf_form'], dict(scale=.5, backdrop_gray=backdrop))
+                # A half-opaque black fill hides half the gray backdrop. The
+                # transfer halves the result both inside and outside the form.
+                rgba = self.rgba(doc)
+                def alpha(x):
+                    return rgba[(34*48+x)*4+3]
+                self.assertEqual(alpha(13), int(backdrop*.25*255+.5))
+                self.assertEqual(alpha(20), int(backdrop*.5*255+.5))
+                result = self.invoke(dict(command='document.export', format='pdf', document=doc))
+                delivered = base64.b64decode(result['data'])
+                self.assertIn(b'/BC [%g]' % backdrop, delivered)
+                reopened = self.read(delivered)['document']
+                self.assertEqual(self.rgba(reopened), rgba)
+                svg = self.invoke(dict(command='document.export', format='svg', document=doc), 1)
+                self.assertEqual(svg['code'], 'UNSUPPORTED')
+                mask['region'][2] = 0
+                self.assertEqual(self.rgba(doc)[(34*48+13)*4+3], alpha(20))
+
+        for value in (b'[-.1]', b'[2]', b'[0 1]'):
+            malformed = pdf(masked_page(b'Luminosity', b'0 g', b'/BC '+value))
+            err = self.read(malformed, 1)
+            self.assertEqual(err['details']['object'], 4)
+            self.assertNotIn('document', err)
+
+    def test_backdrop_survival_transfer_including_exterior_and_opaque_endpoint(self):
+        expression = b'{dup 1 ge {pop 0} {dup 1 exch sub exch .5 mul 1 exch sub div} ifelse .75 mul}'
+        fields = b'/FunctionType 4 /Domain [0 1] /Range [0 1]'
+        objects = masked_page(transfer=b'/TR 7 0 R')
+        objects[7] = stream(expression, fields, compress=True)
+        result = self.read(pdf(objects), as_placement=True)
+        doc = result['document']
+        group, = [i for i in doc['items'] if i.get('artwork_mask') and i['content']['type']=='group']
+        self.assertEqual(group['artwork_mask']['pdf_form'], dict(scale=.75, survival_opacity=.5))
+        rgba = self.rgba(doc)
+        at = (34*48)*4
+        self.assertEqual(rgba[at+8*4+3], 128)  # .75 * (1-.5)/(1-.5*.5)
+        self.assertEqual(rgba[at+20*4+3], 191)  # .75 outside the form
+        group['opacity'] = .5
+        delivered = self.invoke(dict(command='document.export', format='pdf', document=doc))
+        self.assertIn(b'ifelse 0.375 mul', base64.b64decode(delivered['data']))
+        for opacity, expected in ((0, 191), (1, 0)):
+            objects[5] = stream(b'/Half gs 0 0 10 12 re f', b'/Subtype /Form /BBox [0 0 10 12] '
+                                b'/Matrix [1 0 0 1 2 0] /Group << /S /Transparency /I true >> '
+                                b'/Resources << /ExtGState << /Half << /ca %d >> >> >>' % opacity)
+            self.assertEqual(self.rgba(self.read(pdf(objects))['document'])[at+8*4+3], expected)
+        for rejected in (expression.replace(b' div', b' mul'), expression.replace(b'.5 mul', b'2 mul'),
+                         expression.replace(b'.75 mul', b'.75 mul .5 mul')):
+            objects[7] = stream(rejected, fields)
+            self.assertEqual(self.read(pdf(objects), 1)['code'], 'UNSUPPORTED')
+
+    @unittest.skipUnless(shutil.which('pdftoppm'), 'Native PDF separation preview requires pdftoppm')
+    def test_transferred_print_page_with_survival_masks_matches_original_in_poppler(self):
+        from test_pdf_knockout_inks import sheet
+        from test_pdf_blends_cli import poppler_rgb
+        for isolated in (False, True):
+            with self.subTest(isolated=isolated):
+                original = self.invoke(dict(command='document.export', format='pdf', document=sheet(isolated),
+                                            pdf_options=dict(color='native_inks')))
+                data = base64.b64decode(original['data'])
+                result = self.read(data, as_placement=True)
+                doc, root = result['document'], result['placement']['item_id']
+                sources = [i for i in doc['items'] if i['content']['type'] == 'mask_source']
+                self.assertGreater(len(sources), 1)
+                self.assertTrue(all(i.get('parent') is None for i in sources))
+                self.assertTrue(any(i.get('artwork_mask', {}).get('pdf_form', {}).get('survival_opacity') == .36
+                                    for i in doc['items']))
+                dst = self.invoke(dict(command='document.create', id='sheet', kind='vector', width=48, height=36))
+                dst['resolution_ppi'] = 72
+                placed = self.edit(dst, [dict(op='transfer', transfer=dict(source=doc, ids=[root], prefix='copy'))])
+                delivery = self.invoke(dict(command='document.export', format='pdf', document=placed,
+                                            pdf_options=result['page']['pdf_options']))
+                self.assertEqual(poppler_rgb(data, 144, 96, 72),
+                                 poppler_rgb(base64.b64decode(delivery['data']), 144, 96, 72))
+
+    def test_device_fill_color_before_paint_and_after_path_construction(self):
+        for color in (b'.75 g', b'.125 .5 1 rg', b'0 .25 .5 1 k'):
+            with self.subTest(color=color):
+                early = self.read(pdf(page_objects(color + b' 0 0 m 12 0 l 12 8 l h f 12 0 3 4 re f')))
+                late = self.read(pdf(page_objects(b'0 0 m 12 0 l ' + color + b' 12 8 l h f 12 0 3 4 re f')))
+                self.assertNotIn('device_fill_color_in_path', early['page'])
+                self.assertTrue(late['page']['device_fill_color_in_path'])
+                self.assertEqual(early['document'], late['document'])
+                self.assertEqual(early['color_policy'], late['color_policy'])
+        writer = self.read(pdf(page_objects(b'1 2 3 4 re h h .5 g f')))
+        usual = self.read(pdf(page_objects(b'.5 g 1 2 3 4 re f')))
+        self.assertEqual(writer['document'], usual['document'])
+        for suffix in (b'1 0 rg f', b'2 g f', b'W 1 0 0 rg n', b'q f Q', b'1 0 0 1 1 0 cm f'):
+            with self.subTest(suffix=suffix):
+                result = self.read(pdf(page_objects(b'1 1 4 4 re ' + suffix)), 1)
+                self.assertEqual(result['details']['object'], 4)
+
+    def test_catalog_producer_is_source_metadata(self):
+        objects = page_objects(b'1 0 0 rg 2 3 8 5 re f')
+        catalog = objects[1][:-2]
+        expected = self.read(pdf(objects))['document']
+        for info in (b'<< /Producer (Fixture writer) >>', b'null', b'5 0 R'):
+            with self.subTest(info=info):
+                objects[1] = catalog + b' /Info ' + info + b' >>'
+                objects[5] = b'<< /Producer <616263> >>'
+                receipt = self.read(pdf(objects))
+                self.assertEqual(expected, receipt['document'])
+                self.assertTrue(any('Metadata' in loss for loss in receipt['losses']))
+        for info in (b'<< /Producer 12 >>', b'<< /Other (unexpected) >>'):
+            objects[1] = catalog + b' /Info ' + info + b' >>'
+            self.assertIn(self.read(pdf(objects), 1)['code'], ('INVALID_PDF', 'UNSUPPORTED'))
+
+    def test_print_fills_survive_edits_and_native_delivery(self):
+        ramp = b'<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [.25 .5 0 .125] /N 1 >>'
+        plate = b'Ink#20#23#2F#C3#A9'
+        objects = page_objects(
+            b'/Process cs 0 0 2 2 re f q .25 .5 0 .125 k 2 0 2 2 re f '
+            b'/Color cs 4 0 2 2 re f q .625 scn 6 0 2 2 re f Q 8 0 2 2 re f Q 10 0 2 2 re f',
+            resources=b'<< /ColorSpace << /Process /DeviceCMYK /Color [/Separation /'+plate+b' /DeviceCMYK 5 0 R] >> >>',
+            fields=b'/Group << /S /Transparency /CS /DeviceCMYK /I true /K false >>')
+        objects[5] = ramp
+        for function in (ramp, stream(b'{dup .25 mul exch dup .5 mul exch 0 exch .125 mul}',
+                                      b'/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]', compress=True)):
+            with self.subTest(function=function[:30]):
+                objects[5] = function
+                result = self.read(pdf(objects))
+                self.assertEqual(result['color_policy'], 'native_cmyk_and_spot_no_display_conversion')
+                doc = result['document']
+                self.assertEqual(doc['vector_canvas']['process_space'], 'cmyk')
+                shapes = [i for i in doc['items'] if i['content']['type'] == 'vector']
+                paints = [i['content']['fill'] for i in shapes]
+                black, process, spot = (p['swatch'] for p in paints[:3])
+                self.assertEqual([p['swatch'] for p in paints], [black, process, spot, spot, spot, black])
+                self.assertEqual([p['tint'] for p in paints], [1, 1, 1, .625, 1, 1])
+                values = dict(space='cmyk', components=[.25, .5, 0, .125])
+                self.assertEqual(doc['swatches'][black]['definition']['color']['components'], [0, 0, 0, 1])
+                self.assertEqual(doc['swatches'][process]['definition']['color'], values)
+                self.assertEqual(doc['swatches'][spot]['definition']['alternate'], values)
+                self.assertEqual(doc['swatches'][spot]['pdf_colorant'], 'Ink #/é')
+                revised = self.edit(doc, [dict(op='fill', id=shapes[3]['id'], paint=dict(swatch=spot, tint=.375))])
+                artifact = self.invoke(dict(command='document.export', format='pdf', document=revised,
+                                            pdf_options=dict(color='native_inks')))
+                self.assertEqual(artifact['swatches']['pages'][0]['spots'][0]['pdf_name'], 'Ink #/é')
+                raw = base64.b64decode(artifact['data'])
+                self.assertIn(b'/Separation /'+plate, raw)
+                saved = self.read(raw)['document']
+                self.assertEqual(saved['swatches'], doc['swatches'])
+                self.assertEqual([i['content']['fill']['tint'] for i in saved['items']
+                                  if i['content']['type'] == 'vector'], [1, 1, 1, .375, 1, 1])
+
+    def test_native_path_overprint_inherits_modes_in_plain_forms_and_survives_edits(self):
+        state = (b'/ExtGState << /Mode << /OPM 1 >> /Enable << /OP true >> '
+                 b'/Zero << /OPM 0 >> /Off << /OP true /op false >> /On << /OP false /op true >> >>')
+        colors = b'/ColorSpace << /Ink [/Separation /Marine /DeviceCMYK 5 0 R] >>'
+        res = b'<< ' + state + b' ' + colors + b' /XObject << /Art 6 0 R >> >>'
+        program = (b'0 1 0 0 k 0 0 20 16 re f q /Mode gs /Enable gs /Art Do Q '
+                   b'/Ink cs .5 scn 12 0 4 4 re f')
+        objects = page_objects(program, resources=res)
+        objects[5] = b'<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 .25 0 0] /N 1 >>'
+        objects[6] = stream(b'1 0 0 0 k 0 0 4 4 re f /Zero gs 4 0 4 4 re f '
+                            b'q /Off gs 8 0 4 4 re f Q /Mode gs /On gs /Ink cs .75 scn 12 0 4 4 re f',
+                            b'/Subtype /Form /BBox [1 1 15 4] /Resources << '+state+b' '+colors+b' >>')
+        def paths(doc):
+            return [i for i in doc['items'] if i['content']['type']=='vector']
+        def policies(doc):
+            return [i['content']['fill'].get('overprint','knockout') for i in paths(doc)]
+        doc = self.read(pdf(objects))['document']
+        self.assertEqual(policies(doc), ['knockout','preserve_nonzero','preserve','knockout','preserve_nonzero','knockout'])
+        path = paths(doc)[1]
+        paint = dict(path['content']['fill'], overprint='knockout')
+        changed = self.edit(doc, [dict(op='fill', id=path['id'], paint=paint)])
+        result = self.invoke(dict(command='document.export', document=changed, format='pdf', pdf_options=dict(color='native_inks')))
+        self.assertEqual(result['swatches']['pages'][0]['spots'][0]['pdf_name'], 'Marine')
+        reopened = self.read(base64.b64decode(result['data']))['document']
+        self.assertEqual(policies(reopened), policies(changed))
+        self.assertEqual([i['content']['fill']['tint'] for i in paths(reopened)], [1,1,1,1,.75,.5])
+
+    def test_explicit_process_plates_keep_zero_tints_and_unaddressed_inks(self):
+        from test_vector_plates_cli import VectorPlateTests
+        base = [.25, .375, .5, .75]
+        fields = b'/Group << /S /Transparency /CS /DeviceCMYK /I true >>'
+        cases = [
+            (b'/Black', b'{0 2 1 roll 0 3 1 roll 0 4 1 roll}', [0], [3]),
+            (b'/Cyan /Yellow', b'{0 0 3 1 roll}', [.875, 0], [0, 2]),
+            (b'/Cyan /Magenta /Black', b'{0 2 1 roll}', [.5, 0, .25], [0, 1, 3]),
+            (b'/Cyan /Magenta /Yellow /Black', b'{}', [0, .5, .25, 0], [0, 1, 2, 3]),
+        ]
+        for names, projection, tints, addressed in cases:
+            for mode in (0, 1):
+                with self.subTest(names=names, mode=mode):
+                    resources = (b'<< /ColorSpace << /P [/DeviceN ['+names+b'] /DeviceCMYK 5 0 R] >> '
+                                 b'/ExtGState << /On << /op true /ca .5 /OPM %d >> >> >>' % mode)
+                    program = (b'.25 .375 .5 .75 k 0 0 48 40 re f /On gs /P cs ' +
+                               b' '.join(str(x).encode() for x in tints) + b' scn 0 0 24 40 re f')
+                    obj = page_objects(program, resources=resources, fields=fields)
+                    obj[5] = stream(projection, b'/FunctionType 4 /Domain ['+b'0 1 '*len(tints)+
+                                    b'] /Range [0 1 0 1 0 1 0 1]', compress=True)
+                    result = self.read(pdf(obj), as_placement=True)
+                    doc = result['document']
+                    path = [i for i in doc['items'] if i['content']['type'] == 'vector'][-1]
+                    paint = path['content']['fill']
+                    self.assertEqual(paint['overprint'], {'process_plates': [c in addressed for c in range(4)]})
+                    expected = base.copy()
+                    for channel, tint in zip(addressed, tints):
+                        expected[channel] = (expected[channel]+tint)/2
+                    probe = VectorPlateTests.plates(self, doc, samples=[[2, 2]])['samples'][0]['ink_fractions']
+                    for actual, target in zip(probe, expected, strict=True):
+                        self.assertAlmostEqual(actual, target, places=5)
+                    delivered = self.invoke(dict(command='document.export', format='pdf', document=doc,
+                                                 pdf_options=result['page']['pdf_options']))
+                    saved = self.read(base64.b64decode(delivered['data']))['document']
+                    self.assertEqual([i['content']['fill']['overprint'] for i in saved['items']
+                                      if i['content'].get('fill', {}).get('overprint')], [paint['overprint']])
+                    obj[5] = stream(projection.replace(b'}', b' 0 mul}'), b'/FunctionType 4 /Domain ['+
+                                    b'0 1 '*len(tints)+b'] /Range [0 1 0 1 0 1 0 1]')
+                    self.assertEqual(self.read(pdf(obj), 1)['code'], 'UNSUPPORTED')
+                    if len(tints) == 1:
+                        obj[5] = b'<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>'
+                        self.assertEqual(self.read(pdf(obj), 1)['code'], 'UNSUPPORTED')
+
+    def test_nested_form_programs_reach_the_reader_depth_boundary(self):
+        for depth in (32, 33):
+            objects = page_objects(b'/Child Do', resources=b'<< /XObject << /Child 5 0 R >> >>')
+            for i in range(5, 5+depth):
+                fields = b'/Subtype /Form /BBox [0 0 48 40]'
+                last = i == 4+depth
+                if not last:
+                    fields += b' /Resources << /XObject << /Child %d 0 R >> >>' % (i+1)
+                objects[i] = stream(b'1 g 0 0 2 2 re f' if last else b'/Child Do', fields)
+            if depth == 32:
+                doc = self.read(pdf(objects))['document']
+                self.assertEqual(len(doc['items']), 1)
+            else:
+                self.assertEqual(self.read(pdf(objects), 1)['code'], 'RESOURCE_LIMIT')
+
+    def test_unrepresented_overprint_is_refused_at_the_drawing_operation(self):
+        active = b'/ExtGState << /On << /op true /OPM 1 >> >>'
+        for state, paint in [(b'/op 1',b'0 g'),(b'/OPM 2',b'1 0 0 0 k'),
+                             (b'/OP true',b'1 0 0 rg'),(b'/op true /ca .5',b'1 0 0 0 k'),
+                             (b'/op true /BM /Multiply',b'1 0 0 0 k')]:
+            with self.subTest(state=state, paint=paint):
+                obj = page_objects(b'/G gs '+paint+b' 0 0 2 2 re f',resources=b'<< /ExtGState << /G << '+state+b' >> >> >>')
+                err = self.read(pdf(obj),1)
+                self.assertIn(err['code'], ('UNSUPPORTED','INVALID_PDF'))
+                self.assertEqual(err['details']['object'],4)
+        res = b'<< '+active+b' /XObject << /Art 5 0 R >> >>'
+        group = b'/Subtype /Form /BBox [0 0 2 2] /Group << /S /Transparency /CS /DeviceCMYK /I true >>'
+        for before, content, fields in [(b'/On gs ', b'1 0 0 0 k 0 0 2 2 re f', group),
+                                        (b'', b'/On gs 1 0 0 0 k 0 0 2 2 re f', group),
+                                        (b'/On gs ', bytes([128]), b'/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray')]:
+            obj = page_objects(before+b'/Art Do',resources=res)
+            obj[5] = stream(content,fields)
+            self.assertEqual(self.read(pdf(obj),1)['code'],'UNSUPPORTED')
+        faded = res.replace(b'/On <<', b'/Fade << /ca .5 >> /On <<')
+        obj = page_objects(b'/Fade gs /Art Do', resources=faded,
+                           fields=b'/Group << /S /Transparency /CS /DeviceCMYK >>')
+        obj[5] = stream(b'/On gs 1 0 0 0 k 0 0 2 2 re f', group.replace(b'/I true', b'/I false'))
+        err = self.read(pdf(obj),1)
+        self.assertEqual(err['code'],'UNSUPPORTED')
+        self.assertIn('overprint',err['message'])
+        self.assertEqual(err['details']['object'],5)
+
+    def test_print_color_refusals_do_not_relabel_plates_or_approximate_tints(self):
+        ramp = b'<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [.25 .5 0 .125] /N 1 >>'
+        calc = b'/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]'
+        resources = b'<< /ColorSpace << /P [/Separation /Violet /DeviceCMYK 5 0 R] >> >>'
+        for bad in (ramp.replace(b'/N 1', b'/N 2'), ramp.replace(b'/Domain [0 1]', b'/Domain [0 .5]'),
+                    ramp.replace(b'/C0 [0', b'/C0 [.1'), stream(b'{dup mul dup dup dup}', calc),
+                    stream(b'{pop .2 .3 .4 .5}', calc), stream(b'{dup dup exch}', calc),
+                    stream(b'{dup dup dup if}', calc), stream(b'{' + b' '*4096 + b'}', calc)):
+            objects = page_objects(b'/P cs .5 scn 0 0 4 4 re f', resources=resources)
+            objects[5] = bad
+            err = self.read(pdf(objects), 1)
+            self.assertIn(err['code'], ('UNSUPPORTED', 'RESOURCE_LIMIT'))
+            self.assertEqual(err['details']['object'], 4)
+        for name in (b'All', b'None', b'Cyan', b'Magenta', b'Yellow', b'Black', b'Bad#FF'):
+            objects = page_objects(b'/P cs', resources=resources.replace(b'Violet', name))
+            objects[5] = ramp
+            self.assertEqual(self.read(pdf(objects), 1)['code'], 'UNSUPPORTED')
+        other = b'/Q [/Separation /Violet /DeviceCMYK 6 0 R]'
+        objects = page_objects(b'/P cs 0 0 1 1 re f /Q cs 1 0 1 1 re f',
+                               resources=resources.replace(b' >> >>', b' '+other+b' >> >>'))
+        objects[5] = objects[6] = ramp
+        self.assertEqual(len(self.read(pdf(objects))['document']['swatches']), 1)
+        objects[6] = ramp.replace(b'.25', b'.75')
+        self.assertEqual(self.read(pdf(objects), 1)['code'], 'UNSUPPORTED')
+        for body, extra in [(b'1 0 0 rg 2 0 1 1 re f', b''), (b'/G gs 1 0 0 0 k 2 0 1 1 re f', b''),
+                            (b'', b'/Group << /S /Transparency /CS /DeviceRGB >>')]:
+            objects = page_objects(b'0 1 0 0 k 0 0 1 1 re f '+body, fields=extra,
+                                   resources=b'<< /ExtGState << /G << /ca .5 >> >> >>')
+            self.assertEqual(self.read(pdf(objects), 1)['code'], 'UNSUPPORTED')
+        objects = page_objects(b'/P cs 0 g 0 0 1 1 re f', resources=resources)
+        objects[5] = ramp
+        display = self.read(pdf(objects))
+        self.assertNotIn('swatches', display['document'])
+        self.assertEqual(display['color_policy'], 'caller_declared_encoded_srgb')
+
+    def test_process_and_spot_fill_alpha_follow_the_page_blending_space(self):
+        state = b'<< /G << /Type /ExtGState /ca .375 /CA .875 >> >>'
+        res = b'<< /ExtGState '+state+b' /ColorSpace << /Ink [/Separation /Marine /DeviceCMYK 5 0 R] >> >>'
+        program = (b'0 1 0 0 k 1 1 20 12 re f q /G gs /Ink cs .625 scn 2 2 8 9 re f '
+                   b'1 0 0 0 k 4 4 9 8 re f Q 18 2 2 2 re f')
+        group = b'/Group << /S /Transparency /CS /DeviceCMYK /I true >>'
+        ramp = b'<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 .25 0 0] /N 1 >>'
+        objects = page_objects(program, fields=group, resources=res)
+        objects[5] = ramp
+        opened = self.read(pdf(objects))['document']
+        def fills(document):
+            return [i['content']['fill'] for i in document['items'] if i['content']['type']=='vector']
+        paints = fills(opened)
+        self.assertEqual([p['opacity'] for p in paints], [1,.375,.375,1])
+        self.assertEqual(paints[1]['tint'],.625)
+        target = next(i for i in opened['items'] if i['content'].get('fill') == paints[1])
+        revised = self.edit(opened,[dict(op='fill',id=target['id'],paint=dict(paints[1],opacity=.75))])
+        output = self.invoke(dict(command='document.export',document=revised,format='pdf',
+                                  pdf_options=dict(color='native_inks')))
+        self.assertEqual(output['swatches']['pages'][0]['spots'][0]['pdf_name'],'Marine')
+        reopened = self.read(base64.b64decode(output['data']))['document']
+        self.assertEqual(fills(reopened),fills(revised))
+        # A form's declaration does not establish the outer page blending space.
+        objects = page_objects(b'/Artwork Do',resources=b'<< /XObject << /Artwork 6 0 R >> >>')
+        objects[5] = ramp
+        objects[6] = stream(program,b'/Subtype /Form /BBox [0 0 48 40] '+group+b' /Resources '+res)
+        missing = self.read(pdf(objects),1)
+        self.assertEqual(missing['code'],'UNSUPPORTED')
+        self.assertEqual(missing['details']['object'],6)
+
+    def test_native_form_opacity_stays_on_the_group_when_its_children_overlap(self):
+        page_group = b'/Group << /S /Transparency /I true /CS /DeviceCMYK >>'
+        resources = b'<< /XObject << /Art 5 0 R >> /ExtGState << /Fade << /ca .375 /CA .75 >> >> >>'
+        inside = b'1 0 0 0 k 1 1 12 10 re f /Child gs 0 1 0 0 k 5 5 12 10 re f'
+        program = b'0 0 1 0 k 0 0 40 30 re f q /Fade gs /Art Do Q 2 2 4 5 re f'
+        for isolated in (True, False):
+            with self.subTest(isolated=isolated):
+                group = b'/I true /CS /DeviceCMYK' if isolated else b'/I false'
+                fields = (b'/Subtype /Form /BBox [2 2 16 15] /Group << /S /Transparency '+group+
+                          b' >> /Resources << /ExtGState << /Child << /ca .625 >> >> >>')
+                objects = page_objects(program, fields=page_group, resources=resources)
+                objects[5] = stream(inside, fields)
+                doc = self.read(pdf(objects))['document']
+                owner, = (item for item in doc['items'] if item['content']['type']=='group')
+                self.assertEqual(owner['content']['isolated'], isolated)
+                self.assertEqual(owner['opacity'], .375)
+                self.assertIsNotNone(owner['clip'])
+                children = [item for item in doc['items'] if item.get('parent')==owner['id']]
+                self.assertEqual([i['content']['fill']['opacity'] for i in children], [1,.625])
+                self.assertEqual(doc['items'][-1]['content']['fill']['opacity'], 1)
+                revised = self.edit(doc,[dict(op='properties',id=owner['id'],opacity=.5)])
+                output = self.invoke(dict(command='document.export',document=revised,format='pdf',
+                                          pdf_options=dict(color='native_inks')))
+                reopened = self.read(base64.b64decode(output['data']))['document']
+                recovered, = (i for i in reopened['items'] if i['content']['type']=='group' and i['opacity']==.5)
+                self.assertEqual(recovered['content']['isolated'], isolated)
+                self.assertEqual([i['content']['fill']['opacity'] for i in reopened['items']
+                                  if i['content']['type']=='vector'], [1,1,.625,1])
+                objects[3] = page_objects(program,resources=resources)[3]
+                self.assertEqual(self.read(pdf(objects),1)['code'], 'UNSUPPORTED')
+
+    def test_unpainted_text_and_wrapped_content_preserve_editable_form_and_stream_location(self):
+        resources = b'<< /Font << /Heading 7 0 R >> /XObject << /Box 6 0 R >> >>'
+        objects = page_objects(b'', fields=b'/Trans 8 0 R', resources=resources)
+        objects[3] = objects[3].replace(b'4 0 R', b'[4 0 R 5 0 R]')
+        objects[7] = b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
+        objects[8] = b'<< >>'
+        path = b'0.5 g 2 3 5 7 re f'
+        plain = self.read(pdf(page_objects(path)))['document']
+        objects[4] = stream(base64.a85encode(b'BT /Hea#64ing') + b'~>', b'/Filter /ASCII85Decode')
+        objects[5] = stream(base64.a85encode(zlib.compress(b'12 Tf 14.4 TL ET /Box Do')) + b'~>',
+                            b'/Filter [/ASCII85Decode /FlateDecode] /DecodeParms [null << >>]')
+        objects[6] = stream(base64.a85encode(zlib.compress(path)) + b'~>',
+                            b'/Subtype /Form /BBox [0 0 48 40] /Filter [/ASCII85Decode /FlateDecode]')
+        result = self.read(pdf(objects))
+        self.assertEqual(result['document']['items'], plain['items'])
+        self.assertEqual(result['mapping'][-1], dict(item_id='pdf-1', object=6, generation=0,
+                                                     decoded_byte_offset=path.index(b'f')))
+        self.assertTrue(any('transition' in s for s in result['losses']))
+        self.assertTrue(any('Unpainted' in s for s in result['losses']))
+        objects[5] = stream(b'')
+        for program in [b'BT /Missing 10 Tf ET', b'BT 1 Tf ET', b'BT /Heading 10 Tf ET BT (x) Tj ET',
+                        b'BT 12 TL', b'BT BT ET ET', b'ET', b'BT 1 2 3 4 re f ET']:
+            with self.subTest(program=program):
+                objects[4] = stream(program)
+                self.assertEqual(self.read(pdf(objects), 1)['details']['object'], 4)
+        for transition in [b'/Trans null', b'/Trans << /S /Dissolve >>']:
+            ok = transition.endswith(b'null')
+            result = self.read(pdf(page_objects(path, fields=transition)), 0 if ok else 1)
+            if ok:
+                self.assertEqual(result['document'], plain)
+            else:
+                self.assertEqual(result['details']['object'], 3)
+
+    def test_exported_rgb_blends_reopen_with_editable_colors_and_matching_pixels(self):
+        original = self.invoke(dict(command='document.create', id='colors', kind='vector', width=24, height=16))
+        original['resolution_ppi'] = 72
+        back = self.rectangle('paper', None, 'vector', 0, 0, 24, 16, [143, 82, 173, 255])
+        front = self.rectangle('ink', None, 'vector', 3, 4, 12, 8, [29, 168, 105, 255])
+        original['items'] = [back, front]
+        modes = ('multiply', 'screen', 'darken', 'lighten', 'color_burn', 'color_dodge',
+                 'overlay', 'hard_light', 'soft_light', 'difference', 'exclusion',
+                 'hue', 'saturation', 'color', 'luminosity')
+        caps = self.invoke(dict(command='capabilities'))['pdf']['editable_import']
+        self.assertEqual(len(caps['blend_modes']), len(modes) + 1)
+        self.assertEqual(caps['indexed_fills']['entries'], 256)
+        self.assertIn('ASCII85Decode+FlateDecode', caps['content_filters'])
+        self.assertIn('ASCII85Decode+DCTDecode', caps['images']['filters'])
+        for mode in modes:
+            with self.subTest(mode=mode):
+                front['blend'] = mode
+                data = base64.b64decode(self.invoke(dict(command='document.export', document=original, format='pdf'))['data'])
+                self.assertIn(b'/Indexed /DeviceRGB', data)
+                result = self.read(data)
+                doc = result['document']
+                shapes = [i for i in doc['items'] if i['content']['type'] == 'vector']
+                self.assertEqual([i['content']['fill'] for i in shapes],
+                                 [back['content']['fill'], front['content']['fill']])
+                by_id = {i['id']: i for i in doc['items']}
+                foreground_group = by_id[shapes[1]['parent']]
+                self.assertTrue(foreground_group['content']['isolated'])
+                self.assertEqual(foreground_group['blend'], mode)
+                self.assertEqual(shapes[1]['blend'], 'normal')
+                self.assertEqual(self.rgba(doc), self.rgba(original))
+                self.assertTrue(any('palette' in loss for loss in result['losses']))
+                revised = self.edit(doc, [dict(op='fill', id=shapes[1]['id'], paint=[10, 13, 210, 255])])
+                output = self.invoke(dict(command='document.export', document=revised, format='pdf'))
+                reopened = self.read(base64.b64decode(output['data']))['document']
+                self.assertEqual(self.rgba(reopened), self.rgba(revised))
+
+    def test_indexed_fill_tables_and_saved_color_state(self):
+        lookup = bytes([41, 92, 10, 13, 128, 255])
+        for table in (b'<295C0A0D80FF>', br'(\)\\\n\r\200\377)', b'8 0 R', b'9 0 R', b'10 0 R'):
+            with self.subTest(table=table):
+                objects = page_objects(b'/P cs 0 0 1 1 re f q 1 scn 1 0 1 1 re f Q 2 0 1 1 re f '
+                                       b'8 sc 3 0 1 1 re f /G cs .6 sc 4 0 1 1 re f',
+                                       resources=b'<< /ColorSpace << /P 5 0 R /G [/Indexed /DeviceGray 1 <0F8>] >> >>')
+                objects[5] = b'[/Indexed /DeviceRGB 1 ' + table + b']'
+                objects[8] = stream(lookup, compress=True)
+                objects[9] = b'<295c0a0d80ff>'
+                objects[10] = stream(base64.a85encode(zlib.compress(lookup))+b'~>',
+                                     b'/Filter [/ASCII85Decode /FlateDecode]')
+                doc = self.read(pdf(objects))['document']
+                self.assertEqual([i['content']['fill'] for i in doc['items']],
+                                 [[41,92,10,255], [13,128,255,255], [41,92,10,255],
+                                  [13,128,255,255], [128,128,128,255]])
+        for palette in (b'[/Indexed /DeviceRGB 256 <>]', b'[/Indexed /DeviceRGB 1 <0102>]',
+                        b'[/Indexed /DeviceCMYK 0 <00000000>]', b'[/Indexed /DeviceGray 1 9]'):
+            objects = page_objects(b'/P cs 1 sc 0 0 48 40 re f', resources=b'<< /ColorSpace << /P '+palette+b' >> >>')
+            self.assertEqual(self.read(pdf(objects), 1)['details']['object'], 4)
+        objects = page_objects(b'/P cs 255 sc 0 0 48 40 re f', resources=b'<< /ColorSpace << /P [/Indexed /DeviceGray 255 5 0 R] >> >>')
+        objects[5] = stream(bytes(range(256)))
+        self.assertEqual(self.read(pdf(objects))['document']['items'][0]['content']['fill'], [255]*4)
+
+    def test_transparency_form_owns_invocation_blend_and_alpha(self):
+        resources = b'<< /ExtGState << /Mix << /BM /Multiply /ca .5 >> >> /XObject << /F 5 0 R >> >>'
+        objects = page_objects(b'1 0 0 rg 0 0 48 40 re f q /Mix gs /F Do Q', resources=resources)
+        body = b'0 1 0 rg 0 0 12 10 re f 0 0 1 rg 6 0 6 10 re f'
+        fields = b'/Subtype /Form /BBox [0 0 48 40] /Group << /S /Transparency /I true >>'
+        objects[5] = stream(body, fields)
+        doc = self.read(pdf(objects))['document']
+        group, = [i for i in doc['items'] if i['content']['type'] == 'group']
+        self.assertEqual((group['blend'], group['opacity']), ('multiply', .5))
+        children = [i for i in doc['items'] if i.get('parent') == group['id']]
+        self.assertEqual(len(children), 2)
+        self.assertTrue(all(i['blend'] == 'normal' for i in children))
+        pixels = self.rgba(doc)
+        for x in (2, 8):
+            offset = 4 * (48 * 35 + x)
+            self.assertIn(pixels[offset:offset+4], (bytes([127,0,0,255]), bytes([128,0,0,255])))
+        objects[5] = stream(body, fields.replace(b'/I true', b'/I false'))
+        error = self.read(pdf(objects), 1)
+        self.assertEqual(error['code'], 'UNSUPPORTED')
+        self.assertIn('object', error['details'])
+
+    def test_burn_and_dodge_require_the_correct_endpoint_rules(self):
+        for mode, back, front in [(b'ColorBurn', 1, 0), (b'ColorDodge', 0, 1)]:
+            contents = f'{back} g 0 0 48 40 re f /G gs {front} g 0 0 48 40 re f'.encode()
+            objects = page_objects(contents, resources=b'<< /ExtGState << /G << /BM /'+mode+b' >> >> >>')
+            original = pdf(objects)
+            self.assertEqual(self.read(original, 1)['code'], 'UNSUPPORTED')
+            objects[1] = objects[1].replace(b'/Catalog', b'/Catalog /Version /2.0')
+            for source in (pdf(objects), original.replace(b'%PDF-1.7', b'%PDF-2.0', 1)):
+                doc = self.read(source)['document']
+                self.assertEqual(self.rgba(doc), bytes([back*255]*3+[255]) * (48*40))
+
+    def test_published_curves_opacity_and_an_edit_recover_all_samples(self):
+        original = self.invoke(dict(command='document.create', id='paths', kind='vector', width=64, height=48))
+        original['resolution_ppi'] = 72
+        first = self.rectangle('rectangle', None, 'vector', 4, 8, 20, 18, [217,42,81,255])
+        last = dict(id='curve', transform=[1,.25,-.5,1,25,7], content=dict(type='vector',fill=[24,145,212,128],
+                    fill_rule='even_odd', geometry=dict(shape='path',commands=[dict(verb='move',to=[0,0]),
+                    dict(verb='cubic',control1=[2,12],control2=[16,9],to=[15,2]),dict(verb='line',to=[10,18]),dict(verb='close')])))
+        original['items'] = [first, last]
+        data = base64.b64decode(self.invoke(dict(command='document.export', document=original, format='pdf'))['data'])
+        result = self.read(data)
+        doc = result['document']
+        shapes = [i for i in doc['items'] if i['content']['type']=='vector']
+        self.assertEqual(len(shapes), 2)
+        self.assertEqual(shapes[1]['content']['geometry']['commands'][1],
+                         dict(verb='cubic', control1=[21,19.5], control2=[36.5,20], to=[39,12.75]))
+        self.assertEqual(shapes[1]['content']['fill_rule'], 'even_odd')
+        self.assertEqual({m['item_id'] for m in result['mapping']}, {i['id'] for i in doc['items']})
+        self.assertTrue(result['losses'])
+        for scale in [1,2]:
+            self.assertEqual(self.rgba(doc, scale), self.rgba(original, scale))
+        edited = self.edit(doc,[dict(op='fill', id=shapes[1]['id'], paint=[200,63,12,240])])
+        last['content']['fill'] = [200,63,12,240]
+        self.assertEqual(self.rgba(edited,2), self.rgba(original,2))
+        self.assertNotEqual(self.rgba(doc), self.rgba(edited))
+
+    def test_independent_page_program_form_clips_resource_scope_and_stack(self):
+        # Opaque blue paper and two fills inside one half-opacity isolated group.
+        # Group opacity applies once across the overlap. Its BBox clips each side.
+        objects = page_objects(b'0 0 1 rg 0 0 48 40 re f q /Fade gs 1 0 0 1 4 5 cm /A Do Q',
+                               resources=b'<< /ExtGState << /Fade 6 0 R >> /XObject << /A 5 0 R >> >>')
+        objects[5] = stream(b'1 0 0 rg -10 -10 40 40 re f 0 1 0 rg 10 0 20 10 re f',
+                            b'/Type /XObject /Subtype /Form /BBox [0 0 20 10] /Resources << >> '
+                            b'/Group << /S /Transparency /I true /CS /DeviceRGB >>', True)
+        objects[6] = b'<< /ca .5 >>'
+        result = self.read(pdf(objects))
+        rgba = self.rgba(result['document'])
+        pixel = lambda x,y: tuple(rgba[4*(48*y+x):4*(48*y+x+1)])
+        self.assertEqual(pixel(2,30), (0,0,255,255))
+        self.assertEqual(pixel(26,30), (0,0,255,255))
+        for x, channels in [(7,(128,0,127)),(18,(0,128,127))]:
+            self.assertTrue(all(abs(a-b)<=1 for a,b in zip(pixel(x,30),channels)),pixel(x,30))
+        objects[4] = stream(b'q 4 4 6 8 re W n 0 g 0 0 48 40 re f Q 1 g 1 1 1 1 re f')
+        clipped = self.rgba(self.read(pdf(objects))['document'])
+        opaque = {(i%48,i//48) for i,x in enumerate(clipped[3::4]) if x}
+        self.assertEqual(opaque, {(x,y) for x in range(4,10) for y in range(28,36)}|{(1,38)})
+
+    def test_repeated_forms_charge_intermediate_and_final_filter_output(self):
+        program = b' ' * (128*1024)
+        compressed = zlib.compress(program, level=0)
+        fields = b'/Subtype /Form /BBox [0 0 48 40] '
+        objects = page_objects(b'/Box Do '*65, resources=b'<< /XObject << /Box 5 0 R >> >>')
+        objects[5] = stream(compressed, fields+b'/Filter /FlateDecode')
+        self.assertEqual(self.read(pdf(objects))['document']['items'], [])
+        objects[5] = stream(base64.a85encode(compressed)+b'~>', fields+b'/Filter [/ASCII85Decode /FlateDecode]')
+        error = self.read(pdf(objects), 1)
+        self.assertEqual((error['code'], error['details']['object']), ('RESOURCE_LIMIT',5))
+
+    def test_rotated_second_page_inherited_crop_units_and_content_array(self):
+        objects=page_objects(b'BT')
+        objects[2]=b'<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 /MediaBox [10 20 40 50] /Resources << >> >>'
+        objects[5]=b'<< /Type /Page /Parent 2 0 R /CropBox [12 22 24 42] /Rotate 90 /UserUnit 2 /Contents 8 0 R >>'
+        objects[6]=stream(b'q % joined state\n 0.25 g 12 22 m 16 22 l')
+        objects[7]=stream(b'16 25 l 12 25 l h f Q',compress=True)
+        objects[8]=b'[6 0 R 7 0 R]'
+        data=pdf(objects)
+        result=self.read(data,page_index=1)
+        self.assertEqual(result['source']['pages'],2)
+        self.assertEqual(result['page']['source_to_document'],[0,2,2,0,-44,-24])
+        doc=result['document']
+        self.assertEqual((doc['width'],doc['height']),(40,24))
+        rgba=self.rgba(doc)
+        self.assertEqual(sum(v!=0 for v in rgba[3::4]),6*8)
+        self.assertEqual(rgba[:4],bytes([64,64,64,255]))
+        self.assertEqual(result['mapping'][-1]['object'],7)
+        self.assertEqual(self.read(data,1,page_index=2)['code'],'INVALID_REQUEST')
+
+    def test_refusals_identify_page_stream_and_decoded_offset(self):
+        for suffix in [b'BT',b'/Missing Do',b'Q',b'1 2 m S',b'0 1 0 0 K',b'notAnOperator']:
+            with self.subTest(suffix=suffix):
+                data=pdf(page_objects(b'0 g 1 2 3 4 re f '+suffix))
+                error=self.read(data,1)
+                self.assertEqual(error['details']['page_index'],0)
+                self.assertEqual(error['details']['object'],4)
+                self.assertGreaterEqual(error['details']['decoded_byte_offset'],16)
+        for fields in [b'/Annots [9 0 R]', b'/Rotate 45']:
+            self.assertEqual(self.read(pdf(page_objects(b'', fields=fields)),1)['details']['object'],3)
+        objects=page_objects(b'/Loop Do',resources=b'<< /XObject << /Loop 5 0 R >> >>')
+        objects[5]=stream(b'/Loop Do',b'/Subtype /Form /BBox [0 0 5 5]')
+        self.assertEqual(self.read(pdf(objects),1)['code'],'RESOURCE_LIMIT')
+
+    def test_fractional_crop_persists_across_canvas_pixel_rounding(self):
+        for use_form in (False, True):
+            contents = b'0 0 4.5 5 re W n 0 0 4.5 5 re W n 0 g 0 0 48 40 re f'
+            objects = page_objects(b'/A Do' if use_form else contents,
+                                   fields=b'/CropBox [0 0 4.5 5]',
+                                   resources=b'<< /XObject << /A 5 0 R >> >>' if use_form else b'<< >>')
+            if use_form:
+                objects[5] = stream(contents, b'/Subtype /Form /BBox [0 0 4.5 5]')
+            doc = self.read(pdf(objects))['document']
+            self.assertEqual(doc['vector_canvas']['size_px'], [4.5,5])
+            pixels = self.rgba(doc)
+            for y in range(5):
+                self.assertEqual(pixels[4*5*y+3:4*5*(y+1):4], bytes([255]*4+[128]))
+            self.assertEqual(self.rgba(doc,2)[3::4], bytes([255])*(9*10))
+            placed = self.read(pdf(objects), as_placement=True)['document']
+            self.assertEqual(self.rgba(placed), pixels)
+            self.assertEqual(self.rgba(placed,2), self.rgba(doc,2))
+
+    def test_reused_form_resolves_each_invocations_color_and_resources(self):
+        objects = page_objects(b'q /A Do Q 1 0 0 1 12 0 cm /B Do',
+                               resources=b'<< /XObject << /A 5 0 R /B 6 0 R >> >>')
+        for object_id, state_id, color in [(5,8,b'1 0 0'), (6,9,b'0 0 1')]:
+            fields = b'/Subtype /Form /BBox [0 0 10 10] /Resources << /ExtGState << /Fade %d 0 R >> /XObject << /Mark 7 0 R >> >>' % state_id
+            objects[object_id] = stream(color+b' rg /Mark Do',fields)
+        objects[7] = stream(b'/Fade gs 0 0 10 10 re f', b'/Subtype /Form /BBox [0 0 10 10]')
+        objects[8], objects[9] = b'<< /ca .25 >>', b'<< /ca .75 >>'
+        result = self.read(pdf(objects))
+        pixels = self.rgba(result['document'])
+        def at(x):
+            i = 4*(48*36+x)
+            return tuple(pixels[i:i+4])
+        self.assertEqual(at(5), (255,0,0,64))
+        self.assertEqual(at(16), (0,0,255,191))
+        occurrences = [m for m in result['mapping'] if m['object']==7]
+        self.assertEqual(len({m['item_id'] for m in occurrences}),2)
+
+    def test_session_retry_undo_and_new_pdf_publication(self):
+        data=pdf(page_objects(b'1 0 0 rg 1 2 3 4 re f'))
+        result=self.read(data)
+        original=result['document']
+        item=result['mapping'][-1]['item_id']
+        session=dict(session_root=str(self.source.parent/'sessions'),session_id='page')
+        self.invoke(dict(command='session.create',request_id='open',document=original,**session))
+        request=dict(command='session.apply',request_id='color',expected_revision=0,**session,
+                     action=dict(type='edit',operations=[dict(op='fill',id=item,paint=[0,0,160,255])]))
+        edited=self.invoke(request)['document']
+        self.assertTrue(self.invoke(request)['replayed'])
+        publish=dict(command='document.publish',document=edited,output=dict(
+            output_root=str(self.source.parent),file_name='edited.pdf',format='pdf'))
+        saved=Path(self.invoke(publish)['path']).read_bytes()
+        self.assertEqual(self.invoke(publish,1)['code'],'OUTPUT_EXISTS')
+        self.assertEqual(self.source.read_bytes(),data)
+        again=self.invoke(dict(command='pdf.import',id='again',source_path=str(self.source.parent/'edited.pdf'),
+                               color_policy='encoded_srgb'))['document']
+        self.assertEqual(self.rgba(again),self.rgba(edited))
+        undo=self.invoke(dict(command='session.apply',request_id='undo',expected_revision=1,
+                              action=dict(type='undo'),**session))['document']
+        self.assertEqual(self.rgba(undo),self.rgba(original))
+        self.assertNotEqual(self.rgba(undo),self.rgba(edited))
+        self.assertEqual((self.source.parent/'edited.pdf').read_bytes(),saved)
+
+    def test_cli_and_mcp_reopen_the_same_workspace_file(self):
+        result=self.read(pdf(page_objects(b'1 0 0 rg 1 2 3 4 re f')))
+        with closing(Client(('--tools','essentials'),workspace=self.source.parent)) as client:
+            client.initialize()
+            schema=client.success('schema.lookup',name='pdf.import')['schema']
+            self.assertIn('color_policy',schema['required'])
+            response=client.tool('run',command='pdf.import',arguments=dict(id='reopened',source_path=self.source.name,color_policy='encoded_srgb'))
+            self.assertFalse(response['isError'],response)
+            self.assertEqual(response['structuredContent']['result'],result)

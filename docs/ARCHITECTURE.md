@@ -1,5 +1,57 @@
 # Architecture
 
+Filled combinations share exact input normalization and a rational line
+arrangement across their precision modes. Automatic evaluation attempts strict
+curve certification before the declared bounded fallback; tolerance evaluation
+flattens canonical curves, snaps to a dyadic grid and checks output topology.
+Ellipse conversion has a separate world-space error certificate. Default
+precision stays omitted from serialized edits. New Boolean request fingerprints bind
+the effective output for each operation. Historical requests and proposals resolve
+omitted output to polygon before replay or commit. See [the boolean contract](BOOLEANS.md).
+
+Boolean spatial evaluation builds deterministic balanced trees over closed
+rational boxes. Exact curve control hulls and outward quadratic enclosures
+conservatively select contact candidates; the same structure selects line,
+face-ray, winding and rounded-output candidates. Surviving candidates use the
+existing exact predicates. Index work shares the total evaluation budget.
+
+Focused schema examples are additive response metadata, separate from validation
+schemas and MCP catalogs. Their bounded JSON includes explicit prerequisites;
+discovery performs no I/O. CLI help and workspace execution share the same
+relative-default mapping, without inferring a workspace or changing root rules.
+
+The optional [essentials MCP catalog](AGENT_DISCOVERY.md) reuses existing commands
+and the complete dispatcher. It defers large action/review/delivery option trees
+to executable schema selectors and shares workspace path guidance per tool.
+Runtime request validation and execution are independent of catalog selection.
+
+Tiled [focused previews](FOCUSED_PREVIEWS.md) retain complete scene preparation
+and resource verification, then visit only intersecting original-grid tiles.
+They share tile evaluation with codec bands, preserving global coordinates,
+filter neighborhoods and sampling. Full admission and replay budgets remain
+unchanged; whole evaluation still crops a full rendered surface.
+
+Explicit [native layered import](LAYERED_NATIVE_IMPORT.md) decodes RGB8 layer
+channels and merged caches by row. Pixel layers share the image importer's
+private extent builder and immutable block publication. The complete source and
+all nested documents validate before publication. Larger canvases require the
+explicit raster profile. Encoded channels and merged caches read bounded ranges
+from a private seekable snapshot; metadata and inline masks retain separate
+bounds.
+
+Tiled rendering also selects the bounded spatial index when a small scene's
+whole-canvas paint/mask estimate exceeds the paint budget. Separated large
+shapes then pay for visited tiles; genuinely excessive overlap still fails.
+The same membership, coverage, memory and cumulative replay limits apply. This
+supports the fixed [scale-v2 rendering case](SCALE_WORKLOADS.md) without raising
+processing ceilings.
+
+Version-2 native layers admit [larger brush and retouch windows](LARGE_EDIT_WINDOWS.md)
+under unchanged processing budgets. Replacement traverses disjoint native block
+intersections while brush ordering, frozen sampling and the complete healing
+system retain their existing semantics. Small and legacy storage paths keep
+their prior region ceiling and representation.
+
 Optional [whole-image selection](PROXY_SEGMENTATION.md) reads coarse samples in
 block order, solves a weighted cut and refines the dilated boundary on native
 features with outside labels fixed. Scalar masks are authored into private
@@ -413,7 +465,7 @@ Capability-report construction stays in a separate non-inlined function. Its man
 
 `layered::mask` decodes independent authored scalar rectangles and controls before channel allocation, charges retained samples alongside layer pixels, and maps linked placement through item origins. Explicit constant planes retain uniform outside coverage without fabricated samples. The writer emits separate mask channels and receipts; profile conversion touches only RGB. Unknown, combined and nonzero native feather semantics fail explicitly.
 
-Native layered exchange maps nested normal/pass-through folders to explicit parent references, validates balanced boundaries and keeps empty groups without manufacturing pixels. Native import/export, declared loss receipts and durable agent workflows share this contract. Extended interchange remains partial and uncredited; larger axes, remaining mask controls, text and full embedded-object exchange are still required.
+Native layered exchange maps folder boundaries to parent references and keeps empty groups editable. Both RGB8 containers store folder opacity and fill separately on the opening folder record. Import resolves the hierarchy before checking whether intermediate pass-through fill depends on the external backdrop. The reader, writer and edit validator share the [folder fill contract](LAYERED.md#editable-folder-fill).
 
 `layered::Version` controls only version-dependent lengths and axis limits. Bounded 64-bit section/channel readers and 32-bit row tables share the original codecs; selected tagged keys retain their specified field widths. Standard and large containers use one source-preserving engine mapping and publication path.
 
@@ -492,7 +544,7 @@ Coordinate transport uses stored binary64 values and round-trip decimal SVG lite
 
 `backgrounds` retains a raster document's single bottom-root role and explicit RGB8 matte independently of its source item. Rendering composites the completed source appearance onto that matte before bound adjustments and clipped siblings. Conversion either removes the role or builds an ordinary isolated layer with caller-named source/matte children. Snapshot validation, locks, history, diffs, canvas resizing, artboard scoping and PDF delivery share the contract; see [BACKGROUNDS.md](BACKGROUNDS.md).
 
-`pdf` writes bounded original PDF 1.7 objects, streams, classic xref tables and ordered page trees. Shared scene expansion, font outlining and stroke evaluators feed native paths, transparency groups, clips, gradients and image soft masks. Each stream owns only its used resource references. Physical page boxes and per-page metadata precede create-only publication; see [PDF.md](PDF.md).
+`pdf` writes bounded objects, streams, classic xref tables and ordered page trees. It selects PDF 1.7 or 2.0 from the features used. Shared scene expansion, font outlining and stroke evaluators feed native paths, transparency groups and clips. For gradients with varying opacity, matching color and grayscale shadings use the same paint transform. Image alpha uses a sampled soft mask. Each stream owns its resource references. Physical page boxes and per-page metadata precede create-only publication. [PDF delivery](PDF.md)
 
 `text::bidi` resolves Unicode 16 paragraph levels before wrapping and applies line-local L1/L2 reordering. The shaper itemizes visual directional runs by logical script/style/font and supplies glyph order, marks and mirroring. Source indices remain logical. Font-free `text.directions` exposes paragraph/line analysis; see [BIDI_TEXT.md](BIDI_TEXT.md).
 
@@ -604,7 +656,7 @@ See [SESSIONS.md](SESSIONS.md) for exact bounds, failure recovery, resource pers
 
 ## Filled geometry combinations
 
-`booleans` constructs an original exact-rational planar arrangement from world-space filled geometry. Noncollinear curves normalize to exact polynomial coefficients under affine parameter changes. Signed per-operand events merge redundant subdivision knots and align coincident portions. Collinear retracing reduces by exact filled winding. Exact polynomial gcds, fraction-free resultants and bounded rational-root reconstruction locate general curve contacts; direct sum/product equations find self nodes and derivative gcds locate stationary points. Supported irrational node parameters retain exact quadratic-field controls and rational world junctions. Sign comparisons across two quadratic fields preserve the same homotopy predicates; coarse subdivision candidates and approximate separating directions require exact verification. Every proposed contact must satisfy both original coordinate equations. Shared linear and supported quadratic projections synchronize rational intervals. Chord evaluation requires a simultaneous-deformation certificate: monotone arcs, separating hulls/fixed contacts, shared-coordinate ordering or a transverse difference-map certificate, with at most one transverse crossing per curved arc. Proven unrepresented quadratic tangencies fail promptly; other uncertain arcs refine or fail explicitly, preserving small loops and holes on success. Intersections, coincident multiplicities, winding classification and face traversal produce deterministic polygons. Output rounding preserves checked planarity, orientation, nesting and cyclic adjacency, or fails explicitly. The read-only command returns a new editable path or null for an empty region; ordinary atomic edits can add it while retaining source objects. General algebraic parameter/contact isolation remains incomplete and the full advanced checkpoint stays uncredited. See BOOLEANS.md.
+`booleans` constructs an original exact-rational planar arrangement from world-space filled geometry. Noncollinear curves normalize to exact polynomial coefficients under affine parameter changes. Signed per-operand events merge redundant subdivision knots and align coincident portions. Collinear retracing reduces by exact filled winding. Exact polynomial gcds, fraction-free resultants and bounded rational-root reconstruction locate general curve contacts; direct sum/product equations find self nodes and derivative gcds locate stationary points. Supported irrational node parameters retain exact quadratic-field controls and rational world junctions. Sign comparisons across two quadratic fields preserve the same homotopy predicates; coarse subdivision candidates and approximate separating directions require exact verification. Every proposed contact must satisfy both original coordinate equations. Shared linear and supported quadratic projections synchronize rational intervals. Chord evaluation requires a simultaneous-deformation certificate: monotone arcs, separating hulls/fixed contacts, shared-coordinate ordering or a transverse difference-map certificate, with at most one transverse crossing per curved arc. Proven unrepresented quadratic tangencies fail promptly; other uncertain arcs refine or fail explicitly, preserving small loops and holes on success. Intersections, coincident multiplicities, winding classification and face traversal produce deterministic polygons. Output rounding preserves checked planarity, orientation, nesting and cyclic adjacency, or fails explicitly. The read-only command returns a new editable path or null for an empty region. The `edit::boolean` operation reuses that solver to add an explicitly painted root item and keep, hide or remove sources on the private edit candidate. Normal validation, locks, proposals, receipts and history apply; numerical details omit the geometry already present in the result document. General algebraic parameter/contact isolation remains incomplete and the full advanced checkpoint stays uncredited. See BOOLEANS.md.
 
 ## Editable SVG import
 

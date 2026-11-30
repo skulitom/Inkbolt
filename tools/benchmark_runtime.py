@@ -1,19 +1,23 @@
 """Local, retained CLI/MCP task traffic and explicit independently judged results."""
 import base64
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
 import queue
 import re
 import subprocess
+import sys
 import threading
 import time
 
 from workload_cases import process_memory, run_process, save, save_json, sha
+import linux_process_memory
 from mcp_artifacts import restore
 from benchmark_tasks import check_class
 
+MAX_METADATA = 1024 * 1024
 MAX_RESPONSE = 96*1024*1024
 
 
@@ -44,17 +48,37 @@ def strict_json(raw):
                       parse_constant=lambda value: (_ for _ in ()).throw(ValueError('Nonfinite response')))
 
 
+def read_metadata_bytes(path):
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size <= MAX_METADATA,
+            'Missing, linked or oversized driver metadata')
+    return path.read_bytes()
+
+
+def read_json(path):
+    return strict_json(read_metadata_bytes(path))
+
+
+def canonical(value):
+    return json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+
+
 class Mcp:
     """One owned stdio server; background jobs require RecoveryTrial containment."""
-    def __init__(self, case):
+    def __init__(self, case, *, workspace=None, catalog='core'):
         self.case = case
         self.rid = 0
         self.closed = False
         self.stderr_path = case.root/'mcp.stderr.log'
         self.stderr = self.stderr_path.open('xb')
-        self.process = case.spawn([str(case.executable), '--workspace', str(case.root),
-            'mcp', '--tools', 'core'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=self.stderr, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+        try:
+            argv = [str(case.executable), '--workspace', str(workspace or case.root), 'mcp']
+            if catalog is not None:
+                argv.extend(['--tools', catalog])
+            self.process = case.spawn(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=self.stderr, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+        except BaseException:
+            self.stderr.close()
+            raise
         self.lines = queue.Queue(maxsize=2)
         self.stop = threading.Event()
         def receive():
@@ -139,13 +163,14 @@ class Mcp:
                 self.process.kill(); self.process.wait(timeout=10)
             memory = process_memory(self.process)
             self.case.server_memory = memory
-            self.reader.join(timeout=2)
-            self.process.stdout.close()
-            self.stderr.close()
             require(not forced and self.process.returncode == 0 and self.stderr_path.stat().st_size == 0,
                     'MCP server did not close cleanly; retained its stderr')
             return memory
         finally:
+            if isinstance(self.process, linux_process_memory.Process):
+                self.process.close()
+            self.reader.join(timeout=2)
+            self.process.stdout.close()
             self.stderr.close()
 
 
@@ -201,6 +226,8 @@ class Trial:
             self.server.initialize()
 
     def spawn(self, argv, **options):
+        if sys.platform == 'linux':
+            return linux_process_memory.Process(argv, **options)
         return subprocess.Popen(argv, **options)
 
     def begin_judging(self):
@@ -249,7 +276,7 @@ class Trial:
     def extra_results(self):
         return {}
 
-    def call(self, step, command, *, expected_error=None, retry_of=None, discard=False, preview=False, judge_workspace=None, **arguments):
+    def call(self, step, command, *, expected_error=None, retry_of=None, discard=False, preview=False, judge_workspace=None, allow_busy_wait=False, **arguments):
         require(self.agent_started is not None, 'Start the task before making measured calls')
         if judge_workspace is not None:
             from pathlib import Path
@@ -296,6 +323,9 @@ class Trial:
             self.results[step] = copy.deepcopy(envelope)
             if not envelope['ok']:
                 row['engine_error'] = envelope.get('error')
+                if (allow_busy_wait and command == 'job.wait' and expected_error is None
+                        and isinstance(row['engine_error'], dict) and row['engine_error'].get('code') == 'JOB_BUSY'):
+                    expected_error = row['expected_error'] = 'JOB_BUSY'
             if expected_error is not None:
                 require(not envelope['ok'] and envelope.get('error',{}).get('code') == expected_error,
                         'Expected diagnostic did not occur')
@@ -350,8 +380,11 @@ class Trial:
 
     def finish(self):
         self.close()
+        def file_digest(path):
+            with path.open('rb') as stream:
+                return hashlib.file_digest(stream,'sha256').hexdigest()
         self.check('source-preservation', lambda: require(all(
-            sha((self.root/name).read_bytes()) == expected for name,expected in self.sources.items()) and
+            file_digest(self.root/name) == expected for name,expected in self.sources.items()) and
             (self.prompt_sha256 is None or sha((self.root/'task.txt').read_bytes()) == self.prompt_sha256),
             'An original fixture source or task prompt changed'))
         names = {check['name'] for check in self.checks}
@@ -395,9 +428,13 @@ class Trial:
             judge_roundtrip_seconds=sum(row.get('seconds',0) for row in judge_traffic),
             first_verified_preview_seconds=self.first_preview,
             memory_complete=memory_complete, memory_scope=memory_scope,
+            server_memory=self.server_memory if self.transport == 'mcp' else None,
+            **linux_process_memory.resident_summary(memory),
             peak_working_set_bytes=max(m['peak_working_set_bytes'] for m in memory_values) if memory_complete else None,
             peak_commit_bytes=max(m['peak_commit_bytes'] for m in memory_values) if memory_complete else None,
             token_usage=None,model_calls=None,agent_seconds=None,model_trials=False)
         result.update(self.extra_results())
+        if getattr(self,'benchmark_variant','standard')!='standard':
+            result['benchmark_variant']=self.benchmark_variant
         save_json(getattr(self,'result_path',self.root/'result.json'),result)
         return result

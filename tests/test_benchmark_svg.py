@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from test_cli import EXE, ROOT
 sys.path.insert(0,str(ROOT/'tools'))
-from agent_benchmark import run_task
+from benchmark_reference_checks import reference_task
 from benchmark_svg import fixture, solve, judge, PROMPT, SOURCE, DESCRIPTION, svg_artifact, declared_losses, expected_picture
 from benchmark_driver import run_external_task, workspace_files
 from benchmark_runtime import Trial, TaskFailure
@@ -35,20 +35,10 @@ class BenchmarkSvgTests(unittest.TestCase):
         fixture(trial);trial.begin(PROMPT.read_text(encoding='utf-8'));solve(trial)
         return trial
 
-    def test_reference_transports_keep_checks_and_separate_all_judge_traffic(self):
-        for transport in ('cli','mcp'):
-            with self.subTest(transport=transport), tempfile.TemporaryDirectory() as directory:
-                root=Path(directory)/transport
-                row=run_task(EXE,root,'B04',1,transport)
-                self.assertEqual(row['status'],'passed',row)
-                self.assertEqual({c['name'] for c in row['checks']},set(CHECKS['B04'])|{'source-preservation'})
-                self.assertTrue(row['judge_separated'])
-                self.assertEqual(row['judge_engine_commands'],5)
-                self.assertEqual(row['engine_commands'],6)
-                self.assertGreater(row['first_verified_preview_seconds'],0)
-                for direction in ('request','response'):
-                    self.assertEqual(row[direction+'_bytes']+row['judge_'+direction+'_bytes'],
-                        sum(p.stat().st_size for p in root.glob('*.'+direction+'.json')))
+    @reference_task('B04')
+    def test_reference_transports_keep_checks_and_separate_all_judge_traffic(self, row):
+        self.assertEqual(row['judge_engine_commands'],5)
+        self.assertEqual(row['engine_commands'],6)
 
     def test_independent_names_and_restored_svg_description_are_judged_from_files(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -63,6 +53,29 @@ class BenchmarkSvgTests(unittest.TestCase):
             row=trial.finish()
             self.assertEqual(row['status'],'passed',row)
             self.assertIsNone(row['first_verified_preview_seconds'])
+
+    def test_omission_report_is_reproduced_from_the_original_svg(self):
+        for change in ('none', 'invented-omission', 'missing-omissions', 'changed-reuse'):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                trial = self.prepare(Path(directory)/'review')
+                path = trial.root/'import-receipt.json'
+                document_id = json.loads(path.read_bytes())['document']['id']
+                receipt = trial.call('import-with-report', 'svg.import', id=document_id,
+                                     source=dict(kind='file', source_path='original.svg'),
+                                     unsupported='omit_and_report')
+                self.assertEqual(receipt['omissions'], [])
+                if change == 'invented-omission':
+                    receipt['omissions'].append({'element': 'path'})
+                elif change == 'missing-omissions':
+                    del receipt['omissions']
+                elif change == 'changed-reuse':
+                    receipt['reuse'] = None
+                path.write_text(json.dumps(receipt), encoding='utf-8')
+                trial.begin_judging()
+                judge(trial)
+                verdicts = {c['name']: c['status'] for c in trial.finish()['checks']}
+                self.assertEqual(verdicts['declared-losses'], 'pass' if change == 'none' else 'fail')
+                self.assertEqual(verdicts['revised-pixels'], 'pass')
 
     def test_good_solver_logs_cannot_hide_altered_files_or_dishonest_receipts(self):
         for alteration in ('mapping','source-hash','losses','receipt-loss','receipt-source','receipt-definitions',

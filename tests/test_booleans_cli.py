@@ -40,6 +40,9 @@ class BooleanTests(unittest.TestCase):
         items=[dict(id='s'+str(i),transform=(transforms[i] if transforms else [1,0,0,1,0,0]),content=dict(type='vector',geometry=g,fill=[30,90,180,255],fill_rule=rules[i] if rules else 'nonzero')) for i,g in enumerate(geometries)]
         return self.invoke(dict(command='document.edit',document=d,expected_revision=0,operations=[dict(op='add',item=i) for i in items]))['document']
     def combine(self,d,mode='union',expected=0,**kw):
+        kw.setdefault('precision','exact')
+        # The winding and rational-area oracles below consume the straight reference boundary.
+        kw.setdefault('output','polygon')
         return self.invoke(dict(command='document.boolean',document=d,ids=['s'+str(i) for i in range(len(d['items']))],mode=mode,**kw),expected)
     def rendered(self,result):
         d=self.invoke(dict(command='document.create',id='boolean-output',kind='vector',width=32,height=24))
@@ -75,8 +78,13 @@ class BooleanTests(unittest.TestCase):
                 expected=sum((x1-x0)*(y1-y0) for x0,x1 in zip(xs,xs[1:]) for y0,y1 in zip(ys,ys[1:]) if truth([contains(g,(x0+x1)/2,(y0+y1)/2) for g in boxes],mode))
                 result=self.combine(d,mode,curve_tolerance=0);self.check_area(result,expected)
                 if mode!='difference':
-                    reversed_result=self.invoke(dict(command='document.boolean',document=d,ids=['s2','s1','s0'],mode=mode,curve_tolerance=0))
-                    self.assertEqual(result['geometry'],reversed_result['geometry'])
+                    request = dict(command='document.boolean',document=d,ids=['s2','s1','s0'],
+                                   mode=mode,precision='exact',curve_tolerance=0)
+                    self.assertEqual(result['geometry'],self.invoke(dict(request,output='polygon'))['geometry'])
+                    default = self.invoke(request)
+                    self.check_area(default,expected)
+                    forward = self.invoke(dict(request,ids=['s0','s1','s2']))
+                    self.assertEqual(default['geometry'],forward['geometry'])
 
     def test_rational_rectangle_area_does_not_round_endpoint_sums(self):
         box=rect(.1,.2,.3,.7);d=self.document([box,box])
@@ -160,7 +168,7 @@ class BooleanTests(unittest.TestCase):
         self.assertTrue(self.combine(d,'intersection')['empty'])
         ellipse=dict(shape='ellipse',cx=10,cy=10,rx=4,ry=3)
         self.assertEqual(self.combine(self.document([ellipse,rect(0,0,20,20)]),expected=1)['code'],'UNSUPPORTED')
-        many=self.document([dict(shape='regular_polygon',cx=10,cy=10,radius=8,sides=256) for _ in range(3)])
+        many=self.document([dict(shape='regular_polygon',cx=10,cy=10,radius=8,sides=256) for _ in range(capabilities()['limits']['boolean_source_edges']//256+1)])
         self.assertEqual(self.combine(many,expected=1)['code'],'RESOURCE_LIMIT')
         curve=dict(shape='path',commands=[dict(verb='move',to=[0,0]),dict(verb='cubic',control1=[4,8],control2=[8,8],to=[12,0]),dict(verb='close')])
         curved=self.document([curve,rect(0,0,20,20)])

@@ -8,17 +8,17 @@ pub use crate::limits::vector_native_pdf_read::MAX_OBJECTS;
 use crate::limits::vector_native_pdf_read::{
     MAX_DEPTH, MAX_HEX_DIGITS, MAX_NAME_BYTES, MAX_PAGES, MAX_STRING_STEPS, MAX_TOKEN_BYTES,
 };
-type Id = (u32, u16);
+pub(crate) type Id = (u32, u16);
 #[derive(Debug)]
 pub enum Value {
     Integer(i64),
-    Real,
+    Real(f64),
     Name(Vec<u8>),
-    Bytes,
+    Bytes(Vec<u8>),
     Array(Vec<Value>),
     Dict(BTreeMap<Vec<u8>, Value>),
     Ref(Id),
-    Bool,
+    Bool(bool),
     Null,
 }
 impl Value {
@@ -36,14 +36,50 @@ impl Value {
             Err(invalid("Expected a PDF integer"))
         }
     }
-    fn named(&self, name: &[u8]) -> bool {
+    pub(crate) fn named(&self, name: &[u8]) -> bool {
         matches!(self,Self::Name(v) if v==name)
     }
 }
-fn space(b: u8) -> bool {
+pub(crate) fn inflate_bytes(
+    bytes: &[u8],
+    maximum: usize,
+    control: &Control,
+) -> Result<Vec<u8>, Error> {
+    let mut decoder = flate2::Decompress::new(true);
+    let mut out = Vec::new();
+    let mut buffer = [0u8; 16384];
+    loop {
+        control.check()?;
+        let before = (decoder.total_in(), decoder.total_out());
+        let status = decoder
+            .decompress(
+                &bytes[before.0 as usize..],
+                &mut buffer,
+                flate2::FlushDecompress::None,
+            )
+            .map_err(|_| invalid("Invalid compressed PDF stream"))?;
+        let written = (decoder.total_out() - before.1) as usize;
+        if out.len() + written > maximum {
+            return Err(super::limit("Native vector block budget exceeded"));
+        }
+        out.extend_from_slice(&buffer[..written]);
+        if status == flate2::Status::StreamEnd {
+            break;
+        }
+        if before == (decoder.total_in(), decoder.total_out()) {
+            return Err(invalid("Incomplete compressed PDF stream"));
+        }
+    }
+    if decoder.total_in() != bytes.len() as u64 {
+        return Err(invalid("Trailing compressed PDF stream data"));
+    }
+    Ok(out)
+}
+
+pub(crate) fn space(b: u8) -> bool {
     matches!(b, 0 | 9 | 10 | 12 | 13 | 32)
 }
-fn delimiter(b: u8) -> bool {
+pub(crate) fn delimiter(b: u8) -> bool {
     space(b) || b"()<>[]{}/%".contains(&b)
 }
 struct Parser<'a, 'b> {
@@ -51,6 +87,22 @@ struct Parser<'a, 'b> {
     at: usize,
     nodes: &'b mut usize,
     control: &'b Control,
+}
+pub(crate) fn object_at(
+    data: &[u8],
+    at: &mut usize,
+    nodes: &mut usize,
+    control: &Control,
+) -> Result<Value, Error> {
+    let mut parser = Parser {
+        data,
+        at: *at,
+        nodes,
+        control,
+    };
+    let value = parser.value(0)?;
+    *at = parser.at;
+    Ok(value)
 }
 impl Parser<'_, '_> {
     fn skip(&mut self) {
@@ -132,38 +184,7 @@ impl Parser<'_, '_> {
                 }
                 Ok(Value::Name(name))
             }
-            b'(' => {
-                let mut nesting = 1;
-                let mut length = 0;
-                while nesting > 0 {
-                    let b = *self
-                        .data
-                        .get(self.at)
-                        .ok_or_else(|| invalid("Truncated PDF string"))?;
-                    self.at += 1;
-                    length += 1;
-                    if length > MAX_STRING_STEPS {
-                        return Err(super::limit("PDF string exceeds budget"));
-                    }
-                    match b {
-                        b'\\' => {
-                            self.data
-                                .get(self.at)
-                                .ok_or_else(|| invalid("Truncated PDF escape"))?;
-                            self.at += 1;
-                        }
-                        b'(' => {
-                            nesting += 1;
-                            if nesting > MAX_DEPTH {
-                                return Err(super::limit("PDF string nesting exceeds budget"));
-                            }
-                        }
-                        b')' => nesting -= 1,
-                        _ => {}
-                    }
-                }
-                Ok(Value::Bytes)
-            }
+            b'(' => self.literal_string().map(Value::Bytes),
             b'<' if self.data.get(self.at) == Some(&b'<') => {
                 self.at += 1;
                 let mut fields = BTreeMap::new();
@@ -185,6 +206,7 @@ impl Parser<'_, '_> {
             }
             b'<' => {
                 let mut n = 0;
+                let mut bytes = Vec::new();
                 loop {
                     let b = *self
                         .data
@@ -204,8 +226,14 @@ impl Parser<'_, '_> {
                     if n > MAX_HEX_DIGITS {
                         return Err(super::limit("PDF hex string exceeds budget"));
                     }
+                    let digit = (b as char).to_digit(16).unwrap() as u8;
+                    if n % 2 == 1 {
+                        bytes.push(digit << 4);
+                    } else {
+                        *bytes.last_mut().unwrap() |= digit;
+                    }
                 }
-                Ok(Value::Bytes)
+                Ok(Value::Bytes(bytes))
             }
             b'[' => {
                 let mut values = Vec::new();
@@ -223,7 +251,7 @@ impl Parser<'_, '_> {
                 self.at -= 1;
                 let word = self.word()?.to_vec();
                 if word == b"true" || word == b"false" {
-                    return Ok(Value::Bool);
+                    return Ok(Value::Bool(word == b"true"));
                 }
                 if word == b"null" {
                     return Ok(Value::Null);
@@ -237,10 +265,12 @@ impl Parser<'_, '_> {
                     return Err(invalid("Unsupported PDF value token"));
                 }
                 if text.contains('.') {
-                    if !text.parse::<f64>().is_ok_and(f64::is_finite) {
-                        return Err(invalid("Invalid PDF real"));
-                    }
-                    return Ok(Value::Real);
+                    return text
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .map(Value::Real)
+                        .ok_or_else(|| invalid("Invalid PDF real"));
                 }
                 let number = text
                     .parse::<i64>()
@@ -258,6 +288,81 @@ impl Parser<'_, '_> {
                 Ok(Value::Integer(number))
             }
         }
+    }
+    fn literal_string(&mut self) -> Result<Vec<u8>, Error> {
+        let mut nesting = 1;
+        let mut length = 0;
+        let mut bytes = Vec::new();
+        while nesting > 0 {
+            let b = *self
+                .data
+                .get(self.at)
+                .ok_or_else(|| invalid("Truncated PDF string"))?;
+            self.at += 1;
+            length += 1;
+            match b {
+                b'\\' => {
+                    let escaped = *self
+                        .data
+                        .get(self.at)
+                        .ok_or_else(|| invalid("Truncated PDF escape"))?;
+                    self.at += 1;
+                    match escaped {
+                        b'\r' if self.data.get(self.at) == Some(&b'\n') => {
+                            self.at += 1;
+                            length += 1;
+                        }
+                        b'\r' => {}
+                        b'\n' => {}
+                        b'0'..=b'7' => {
+                            let mut code = escaped - b'0';
+                            for _ in 0..2 {
+                                let Some(&digit @ b'0'..=b'7') = self.data.get(self.at) else {
+                                    break;
+                                };
+                                code = code.wrapping_mul(8) + (digit - b'0');
+                                self.at += 1;
+                                length += 1;
+                            }
+                            bytes.push(code);
+                        }
+                        other => bytes.push(match other {
+                            b'n' => b'\n',
+                            b'r' => b'\r',
+                            b't' => b'\t',
+                            b'b' => 8,
+                            b'f' => 12,
+                            _ => other,
+                        }),
+                    }
+                }
+                b'(' => {
+                    bytes.push(b);
+                    nesting += 1;
+                    if nesting > MAX_DEPTH {
+                        return Err(super::limit("PDF string nesting exceeds budget"));
+                    }
+                }
+                b')' => {
+                    nesting -= 1;
+                    if nesting > 0 {
+                        bytes.push(b);
+                    }
+                }
+                b'\r' => {
+                    if self.data.get(self.at) == Some(&b'\n') {
+                        self.at += 1;
+                        length += 1;
+                    }
+                    bytes.push(b'\n');
+                }
+                _ => bytes.push(b),
+            }
+            if length > MAX_STRING_STEPS {
+                return Err(super::limit("PDF string exceeds budget"));
+            }
+        }
+        Ok(bytes)
     }
     fn hex_pair(&mut self) -> Result<u8, Error> {
         let pair = self
@@ -278,9 +383,20 @@ pub struct Container<'a> {
     bytes: &'a [u8],
     objects: BTreeMap<Id, Object>,
     root: Id,
+    pub(crate) nonstandard_free_head_generation: Option<usize>,
 }
 impl<'a> Container<'a> {
     pub fn read(bytes: &'a [u8], control: &Control) -> Result<Self, Error> {
+        Self::parse(bytes, control, false)
+    }
+    pub(crate) fn read_for_page_import(bytes: &'a [u8], control: &Control) -> Result<Self, Error> {
+        Self::parse(bytes, control, true)
+    }
+    fn parse(
+        bytes: &'a [u8],
+        control: &Control,
+        allow_free_head_65536: bool,
+    ) -> Result<Self, Error> {
         control.check()?;
         if !bytes.starts_with(b"%PDF-") {
             return Err(unsupported("Native vector source requires a PDF container"));
@@ -312,6 +428,7 @@ impl<'a> Container<'a> {
         }
         let mut offsets = BTreeMap::new();
         let mut ids = BTreeSet::new();
+        let mut nonstandard_free_head_generation = None;
         loop {
             p.skip();
             if p.data.get(p.at..p.at + 7) == Some(b"trailer") {
@@ -327,11 +444,22 @@ impl<'a> Container<'a> {
                 let at = p.unsigned()?;
                 let generation = p.unsigned()?;
                 let flag = p.word()?;
-                let generation =
-                    u16::try_from(generation).map_err(|_| invalid("Invalid PDF generation"))?;
                 if !ids.insert(id) {
                     return Err(invalid("Duplicate cross-reference entry"));
                 }
+                // Some page writers put 65536 on the unused free-list head.
+                // It cannot be resolved as an object or supply an in-use offset.
+                if allow_free_head_65536
+                    && id == 0
+                    && at == 0
+                    && flag == b"f"
+                    && generation == 65536
+                {
+                    nonstandard_free_head_generation = Some(generation);
+                    continue;
+                }
+                let generation =
+                    u16::try_from(generation).map_err(|_| invalid("Invalid PDF generation"))?;
                 match flag {
                     b"n" => {
                         if id == 0
@@ -417,6 +545,7 @@ impl<'a> Container<'a> {
             bytes,
             objects,
             root,
+            nonstandard_free_head_generation,
         };
         for object in doc.objects.values() {
             if let Some((start, end)) = object.stream {
@@ -443,6 +572,18 @@ impl<'a> Container<'a> {
         }
         Ok(doc)
     }
+    pub(crate) fn declares_pdf_2(&self) -> Result<bool, Error> {
+        // A catalog version can upgrade a classic header, never downgrade it.
+        if self.bytes.starts_with(b"%PDF-2.0") && self.bytes.get(8).is_some_and(|b| space(*b)) {
+            return Ok(true);
+        }
+        self.catalog()?
+            .get(b"Version".as_slice())
+            .map(|v| self.resolve(v).map(|v| v.named(b"2.0")))
+            .transpose()
+            .map(|v| v.unwrap_or(false))
+    }
+
     pub fn resolve<'b>(&'b self, mut value: &'b Value) -> Result<&'b Value, Error> {
         let mut seen = BTreeSet::new();
         while let Value::Ref(id) = value {
@@ -460,6 +601,16 @@ impl<'a> Container<'a> {
         }
         Ok(value)
     }
+    /// PDF permits the filter and its parameters to be wrapped in parallel arrays.
+    pub(crate) fn single_filter_entry<'b>(&'b self, value: &'b Value) -> Result<&'b Value, Error> {
+        match self.resolve(value)? {
+            Value::Array(entries) => match entries.as_slice() {
+                [entry] => self.resolve(entry),
+                _ => Err(unsupported("Expected a single PDF stream filter")),
+            },
+            entry => Ok(entry),
+        }
+    }
     pub fn stream(
         &self,
         value: &Value,
@@ -469,21 +620,46 @@ impl<'a> Container<'a> {
         let Value::Ref(id) = value else {
             return Err(invalid("PDF stream must be indirect"));
         };
+        if self
+            .stream_dict(*id)?
+            .contains_key(b"DecodeParms".as_slice())
+        {
+            return Err(unsupported(
+                "Decode parameters are unsupported in editable vector blocks",
+            ));
+        }
+        self.inflated_stream(value, maximum, control)
+    }
+
+    /// Encoded payload of a local stream whose length was checked by the container reader.
+    pub(crate) fn stream_bytes(&self, id: Id) -> Result<&[u8], Error> {
         let object = self
             .objects
-            .get(id)
+            .get(&id)
             .ok_or_else(|| invalid("Missing PDF stream"))?;
         let (start, _) = object
             .stream
             .ok_or_else(|| invalid("Expected PDF stream"))?;
         let dict = object.value.dict()?;
         let length = self.resolve(field(dict, b"Length")?)?.integer()?;
-        let bytes = &self.bytes[start..start + length];
-        if dict.contains_key(b"F".as_slice()) || dict.contains_key(b"DecodeParms".as_slice()) {
-            return Err(unsupported(
-                "External streams and decode parameters are unsupported in editable vector blocks",
-            ));
+        if dict.contains_key(b"F".as_slice()) {
+            return Err(unsupported("External PDF streams are unsupported"));
         }
+        Ok(&self.bytes[start..start + length])
+    }
+
+    /// Returns raw or inflated bytes before any image row predictor.
+    pub(crate) fn inflated_stream(
+        &self,
+        value: &Value,
+        maximum: usize,
+        control: &Control,
+    ) -> Result<Vec<u8>, Error> {
+        let Value::Ref(id) = value else {
+            return Err(invalid("PDF stream must be indirect"));
+        };
+        let bytes = self.stream_bytes(*id)?;
+        let dict = self.stream_dict(*id)?;
         match dict.get(b"Filter".as_slice()) {
             None => {
                 if bytes.len() > maximum {
@@ -491,41 +667,21 @@ impl<'a> Container<'a> {
                 }
                 Ok(bytes.to_vec())
             }
-            Some(value) if self.resolve(value)?.named(b"FlateDecode") => {
-                let mut decoder = flate2::Decompress::new(true);
-                let mut out = Vec::new();
-                let mut buffer = [0u8; 16384];
-                loop {
-                    control.check()?;
-                    let before = (decoder.total_in(), decoder.total_out());
-                    let status = decoder
-                        .decompress(
-                            &bytes[before.0 as usize..],
-                            &mut buffer,
-                            flate2::FlushDecompress::None,
-                        )
-                        .map_err(|_| invalid("Invalid compressed PDF stream"))?;
-                    let written = (decoder.total_out() - before.1) as usize;
-                    if out.len() + written > maximum {
-                        return Err(super::limit("Native vector block budget exceeded"));
-                    }
-                    out.extend_from_slice(&buffer[..written]);
-                    if status == flate2::Status::StreamEnd {
-                        break;
-                    }
-                    if before == (decoder.total_in(), decoder.total_out()) {
-                        return Err(invalid("Incomplete compressed PDF stream"));
-                    }
-                }
-                if decoder.total_in() != bytes.len() as u64 {
-                    return Err(invalid("Trailing compressed PDF stream data"));
-                }
-                Ok(out)
+            Some(value) if self.single_filter_entry(value)?.named(b"FlateDecode") => {
+                inflate_bytes(bytes, maximum, control)
             }
             _ => Err(unsupported("Unsupported editable-vector block filter")),
         }
     }
-    pub fn editable(&self) -> Result<(&BTreeMap<Vec<u8>, Value>, usize), Error> {
+    pub(crate) fn stream_dict(&self, id: Id) -> Result<&BTreeMap<Vec<u8>, Value>, Error> {
+        self.objects
+            .get(&id)
+            .filter(|o| o.stream.is_some())
+            .ok_or_else(|| invalid("Expected an indirect PDF stream"))?
+            .value
+            .dict()
+    }
+    pub(crate) fn catalog(&self) -> Result<&BTreeMap<Vec<u8>, Value>, Error> {
         let root = self
             .resolve(
                 &self
@@ -538,6 +694,10 @@ impl<'a> Container<'a> {
         if !field(root, b"Type")?.named(b"Catalog") {
             return Err(invalid("Invalid PDF catalog"));
         }
+        Ok(root)
+    }
+    pub fn editable(&self) -> Result<(&BTreeMap<Vec<u8>, Value>, usize), Error> {
+        let root = self.catalog()?;
         let mut found = BTreeSet::new();
         self.pieces(root, &mut found)?;
         let mut seen = BTreeSet::new();

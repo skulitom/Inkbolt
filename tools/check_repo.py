@@ -1,5 +1,6 @@
 """Check candidate or indexed material; this is not proof of copyright provenance."""
 import argparse
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -19,6 +20,15 @@ PRIVATE_PARTS = {
     "private-research", "captures", "ghidra-projects", "audit-private", "research", "audits", "private",
 }
 MAX_BYTES = 1024 * 1024
+
+# Only these reviewed first-line declarations may contain the private word
+# that occurs in the standard JPEG APP14 identifier and EPS 3.0 header.
+FORMAT_DECLARATIONS = {
+    "src/sample_import/jpeg/framing.rs": "09265eb6e2c9081b98b5cf08fa3adb0b18ab3627d05745a27961ca6d7d1dc089",
+    "tests/synthetic_jpeg.py": "33cca6a7e0c68332b024bd1efda0c959417599964b97b90eac9f08f1983bdd50",
+    "src/eps_import.rs": "818ab6c39bc0963e2c70b73bb88f83b095d019d12307e23083aab622a380ff59",
+    "tests/synthetic_eps.py": "42ca9fd1ec3a4300befb1b25bfe5e62fe06e03c39691b06479b7ef96a258c883",
+}
 
 
 def git(root, *args, input_data=None, allowed=(0,)):
@@ -60,7 +70,13 @@ def inspect_file(name, content, patterns):
     if any(pattern.search(name) for pattern in patterns):
         issues.append(f"Private content restriction in path: {name}")
     for number, line in enumerate(text.splitlines(), 1):
-        if any(pattern.search(line) for pattern in patterns):
+        active = patterns
+        if number == 1 and name in FORMAT_DECLARATIONS:
+            if hashlib.sha256(line.encode()).hexdigest() == FORMAT_DECLARATIONS[name]:
+                literal = line.split('"')[1]
+                word = literal.split('-')[1] if literal.startswith('%!PS-') else literal
+                active = [pattern for pattern in patterns if pattern.pattern.casefold() != word.casefold()]
+        if any(pattern.search(line) for pattern in active):
             # Do not print private text into public verification output.
             issues.append(f"Private content restriction: {name}:{number}")
     return issues

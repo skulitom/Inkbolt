@@ -312,6 +312,10 @@ impl Context<'_> {
         let mut values = vec![0.0; n];
         let mut addressed = vec![true; n];
         let opacity = match paint {
+            Paint::Registration(r) => {
+                values.fill(r.registration);
+                1.0
+            }
             Paint::Named(reference) => {
                 let p = swatches::native(&self.document.swatches, reference)?;
                 if !p.overprint.is_knockout() {
@@ -327,9 +331,8 @@ impl Context<'_> {
                 } else {
                     values[..4].copy_from_slice(&self.process(&p.color, p.tint)?);
                     for c in 0..4 {
-                        addressed[c] = p.overprint != swatches::Overprint::PreserveNonzero
-                            || !matches!(p.color, swatches::Process::Cmyk { .. })
-                            || values[c] != 0.0;
+                        addressed[c] = !matches!(p.color, swatches::Process::Cmyk { .. })
+                            || p.overprint.addresses_process(c, values[c]);
                     }
                 }
                 p.opacity
@@ -684,14 +687,14 @@ impl Context<'_> {
             }
             let point = inverse.map_or([0.0, 0.0], |m| geometry::map(m, self.point(pixel)));
             if let Some(shape) = &mut surface.shape {
-                shape[pixel] = item.coverage.alpha(shape[pixel] * shape_weight, point);
+                shape[pixel] = item.coverage.alpha(shape[pixel] * shape_weight, || point);
             }
             if !item.coverage.is_smooth() {
                 let alpha = src[n];
                 g = if alpha == 0.0 {
                     0.0
                 } else {
-                    item.coverage.alpha(alpha * g, point) / alpha
+                    item.coverage.alpha(alpha * g, || point) / alpha
                 };
             }
             for value in src {
@@ -1200,6 +1203,12 @@ fn native_plan(
     for (i, item) in document.items.iter().enumerate() {
         if !scene::effective_visible(document, i)? || nonprinting(item) {
             continue;
+        }
+        if !item.knockout_target.is_none() {
+            return Err(unsupported(
+                "Native process and spot plates require a mapped per-layer knockout target",
+            )
+            .at_item(&item.id));
         }
         blending |= item.blend != BlendMode::Normal;
         if let Content::Adjustment { adjustment } = &item.content {

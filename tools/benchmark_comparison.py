@@ -1,12 +1,16 @@
 """Compare retained external trials without mixing artifacts and engine guarantees."""
 import hashlib
+import io
 import json
 import math
 from pathlib import Path
 import statistics
 
-from benchmark_tasks import (SUITE, TASKS, CHECKS, ARTIFACT_CHECKS, ENGINE_CHECKS,
-                             BASELINE_NOT_APPLICABLE, check_class)
+from benchmark_codex_driver import TOOL_ACTIVITY_METRICS, transcript_activity
+from benchmark_runtime import MAX_METADATA, strict_json
+
+from benchmark_tasks import (SUITE, TASKS, CHECKS, ARTIFACT_CHECKS, ENGINE_CHECKS, VARIANTS,
+                             BASELINE_NOT_APPLICABLE, PREVIEWS_IN_SUBFOLDERS, allowed_preview_file, check_class)
 
 
 # Fixed before model trials; changes require a new policy identity, not retroactive tuning.
@@ -22,12 +26,12 @@ POLICY = dict(version=1, minimum_repetitions=5, cost_ratio=2,
               interval='95% Wilson score; independent Bernoulli trials assumed')
 METRICS = ('model_calls','input_output_tokens','input_tokens','output_tokens',
            'cached_input_tokens','reasoning_tokens','engine_commands','invalid_calls',
-           'retries','request_bytes','response_bytes','first_verified_preview_seconds',
+           'retries','request_bytes','response_bytes','first_verified_preview_seconds','client_event_preview_seconds',
            'agent_seconds','harness_wall_seconds','engine_roundtrip_seconds',
            'total_engine_commands','total_engine_retries','total_request_bytes',
            'total_response_bytes','total_engine_roundtrip_seconds','peak_commit_bytes',
            'peak_working_set_bytes','consumer_peak_tree_commit_bytes',
-           'client_tree_peak_process_commit_bytes','client_tree_peak_job_commit_bytes')
+           'client_tree_peak_process_commit_bytes','client_tree_peak_job_commit_bytes') + TOOL_ACTIVITY_METRICS
 
 
 def require(condition, message):
@@ -67,8 +71,12 @@ def retained_contract(root, row, provenance):
     if row['status']=='not_applicable':
         require(provenance['arm']=='baseline' and task in BASELINE_NOT_APPLICABLE and row.get('reason')==BASELINE_NOT_APPLICABLE[task],
                 'Unexpected inapplicable trial')
-        return None,False
+        return None,False,None
     request=read_json(base/'evidence/request.json');contract=request['contract']
+    require(contract.get('benchmark_variant','standard')==provenance.get('benchmark_variant','standard'),
+            'Request benchmark variant differs from report provenance')
+    require(row.get('benchmark_variant',contract.get('benchmark_variant','standard'))==contract.get('benchmark_variant','standard'),
+            'Trial benchmark variant differs from its request')
     require(request['contract_sha256']==digest(canonical(contract)),'Request contract hash differs')
     for key,value in dict(task=task,repetition=rep,arm=provenance['arm'],client=provenance['client'],
                           model=provenance['model'],kind=provenance['driver_kind']).items():
@@ -92,7 +100,7 @@ def retained_contract(root, row, provenance):
     driver=row.get('driver')
     if not driver:
         require(row['status']!='passed','Passing trial lacks captured client evidence')
-        return contract,False  # Failed clients remain in the denominator.
+        return contract,False,None  # Failed clients remain in the denominator.
     capture=read_json(base/'evidence/capture.json',32*1024*1024)
     result=read_json(base/'evidence/driver-result.json')
     for key in ('kind','client','model'):
@@ -110,12 +118,57 @@ def retained_contract(root, row, provenance):
             driver['workspace_sha256']==digest(canonical(capture['workspace_files'])),'Captured execution/workspace metadata differs')
     # Imported trials retain the original driver; matching uses the original hashes too.
     require(capture['driver_identity']==provenance['driver'],'Captured driver differs from configured driver')
+    recorded=result.get('observations') or {}
     for key in ('model_calls','token_usage','agent_seconds'):
-        require(row.get(key)==driver['observations'].get(key)==(result.get('observations') or {}).get(key),
-                'Client observation differs: '+key)
+        require(row.get(key)==driver['observations'].get(key)==recorded.get(key),'Client observation differs: '+key)
+    file=row.get('client_event_preview_file')
+    seconds=row.get('client_event_preview_seconds')
+    if file is not None or seconds is not None:
+        elapsed=row.get('agent_seconds')
+        require(allowed_preview_file(file,request.get('preview_files',[]),
+                    subfolders=task in PREVIEWS_IN_SUBFOLDERS and request.get('preview_subfolders') is True) and
+                type(seconds) in (float,int) and type(elapsed) in (float,int) and 0<=seconds<=elapsed,
+                'Invalid client file preview observation')
+        expected=dict(file=file,seconds=seconds,sha256=capture['workspace_files'].get(file))
+        require(hash_string(expected['sha256']) and expected in (recorded.get('completed_event_previews') or [])
+                and recorded['completed_event_previews']==driver['observations'].get('completed_event_previews'),
+                'Client file preview differs from captured event or final file')
     valid=not row.get('driver_failure') and driver['execution'].get('status')=='passed' and row['status'] in ('passed','failed')
     require(row['status']!='passed' or valid,'Passing trial has an incomplete captured execution')
-    return contract,valid
+    activity = transcript_activity(io.BytesIO(raw), contract, request['contract_sha256'], recorded.get('token_usage'))
+    return contract,valid,activity
+
+
+def capture_conditions(root, provenance, selected, reps):
+    if 'imported_cohorts' not in provenance:
+        return dict.fromkeys(selected,(provenance['candidate_sha256'],provenance['conditions']))
+    archive=provenance['imported_cohorts']
+    require(isinstance(archive,dict) and hash_string(archive.get('index_sha256')) and
+            isinstance(archive.get('inputs_sha256'),dict) and set(archive['inputs_sha256'])==set(selected),
+            'Missing task-specific cohort manifest identities')
+    folder=root/'cohort-inputs'
+    if not folder.exists():
+        # Early cohort reports recorded hashes without retaining the source manifests.
+        return dict.fromkeys(selected)
+    require(folder.is_dir() and not folder.is_symlink(),'Invalid retained cohort inputs directory')
+    captures={}
+    for task in selected:
+        raw=read_bytes(folder/(task+'.json'),MAX_METADATA)
+        require(digest(raw)==archive['inputs_sha256'][task],task+' retained cohort manifest differs')
+        source=strict_json(raw)
+        require(isinstance(source,dict) and 'imported_cohorts' not in source and
+                all(source.get(k)==provenance.get(k) for k in ('arm','suite','client','model','driver_kind','driver','baseline_tools')) and
+                source.get('benchmark_variant','standard')==provenance.get('benchmark_variant','standard') and
+                (task!='B20' or source.get('consumer_tools')==provenance.get('consumer_tools')) and
+                (source.get('build') or {}).get('executable_sha256')==(provenance.get('build') or {}).get('executable_sha256') and
+                task in source.get('selected_tasks',[]) and source.get('repetitions')==reps and
+                isinstance(source.get('conditions'),str) and source['conditions'].strip() and
+                isinstance(source.get('candidate_files'),dict) and bool(source['candidate_files']) and
+                all(hash_string(value) for value in source['candidate_files'].values()) and
+                source.get('candidate_sha256')==digest(canonical(source['candidate_files'])),
+                task+' invalid task-specific capture provenance')
+        captures[task]=(source['candidate_sha256'],source['conditions'])
+    return captures
 
 
 def load_report(path, arm):
@@ -137,10 +190,15 @@ def load_report(path, arm):
             all(hash_string(v) for v in p['candidate_files'].values()) and
             p['candidate_sha256']==digest(canonical(p['candidate_files'])),'Candidate fingerprint differs')
     selected=report['selected_tasks'];reps=report['repetitions']
+    variant=report.get('benchmark_variant','standard')
+    require(variant in VARIANTS and p.get('benchmark_variant','standard')==variant,
+            'Invalid benchmark variant provenance')
+    require(variant=='standard' or selected==['B10'],'The photo-50mp-v1 variant selects only B10')
     require(isinstance(selected,list) and bool(selected) and len(selected)==len(set(selected)) and set(selected)<=set(TASKS),
             'Invalid task selection')
     require(type(reps) is int and 1<=reps<=10 and p['selected_tasks']==selected and p['repetitions']==reps,
             'Invalid repetition/selection provenance')
+    captures=capture_conditions(path.parent,p,selected,reps)
     rows={};contracts={};valid={};issues={}
     for row in report['rows']:
         key=(row['task'],row['repetition'])
@@ -160,11 +218,14 @@ def load_report(path, arm):
             require(set(names)==set(CHECKS[key[0]])|{'source-preservation'} and not row.get('error') and
                     not row.get('driver_failure') and all(c['status'] in ('pass','not_applicable') for c in checks),
                     'Passing row has missing or failed checks')
-        rows[key]=row
-        try:contracts[key],valid[key]=retained_contract(path.parent,row,p)
+        activity = None
+        try:contracts[key],valid[key],activity=retained_contract(path.parent,row,p)
         except (ValueError,KeyError,TypeError,OSError) as error:
             contracts[key]=None;valid[key]=False;issues[key]=str(error)
-    return dict(report=report,rows=rows,contracts=contracts,valid=valid,issues=issues,
+        # Derive these measurements from the verified transcript, including on
+        # replay of older reports. No row-supplied count can replace it.
+        rows[key]=dict(row,client_tool_activity=activity)
+    return dict(report=report,rows=rows,contracts=contracts,valid=valid,issues=issues,captures=captures,
                 path=str(path.resolve()),sha256=digest(read_bytes(path,128*1024*1024)))
 
 
@@ -187,7 +248,9 @@ def number(value):
 
 def metric(row, name):
     usage=row.get('token_usage') or {};driver=row.get('driver') or {}
-    if name=='input_output_tokens':
+    if name in TOOL_ACTIVITY_METRICS:
+        value=(row.get('client_tool_activity') or {}).get(name)
+    elif name=='input_output_tokens':
         parts=[number(usage.get(k)) for k in ('input_tokens','output_tokens')]
         value=sum(parts) if all(v is not None for v in parts) else None
     elif name.endswith('_tokens'):value=usage.get(name)
@@ -244,6 +307,8 @@ def summarize(data, task):
 def compare(model, baseline):
     arms=dict(model=model,baseline=baseline);a=model['report'];b=baseline['report'];p=a['provenance'];q=b['provenance']
     global_issues=[]
+    if p.get('benchmark_variant','standard')!=q.get('benchmark_variant','standard'):
+        global_issues.append('Different benchmark_variant')
     for key in ('candidate_sha256','client','model','driver_kind','driver','conditions'):
         if p.get(key)!=q.get(key):global_issues.append('Different '+key)
     for arm,data in arms.items():
@@ -253,6 +318,12 @@ def compare(model, baseline):
         summaries={arm:summarize(data,task) for arm,data in arms.items()};issues=list(global_issues);pairs=[];identities=set()
         selected=all(task in data['report']['selected_tasks'] for data in arms.values())
         if not selected:issues.append('Task not selected in both arms')
+        if selected:
+            origins=[data['captures'][task] for data in arms.values()]
+            if None in origins:
+                issues.append('Original cohort conditions unavailable; replay the underlying archives')
+            elif origins[0]!=origins[1]:
+                issues.append('Archived task candidates or recorded conditions differ')
         if a['repetitions']!=b['repetitions']:issues.append('Different repetition counts')
         for arm,data in arms.items():
             if task not in data['report']['selected_tasks']:continue
@@ -271,7 +342,7 @@ def compare(model, baseline):
             for rep in range(1,min(a['repetitions'],b['repetitions'])+1):
                 key=(task,rep);left=model['contracts'].get(key);right=baseline['contracts'].get(key)
                 if left is None or right is None:issues.append(f'Repetition {rep}: request contract unavailable');continue
-                for name in ('prompt_sha256','fixtures','control_files','consumer_tools'):
+                for name in ('prompt_sha256','fixtures','control_files','consumer_tools','benchmark_variant'):
                     if left.get(name)!=right.get(name):issues.append(f'Repetition {rep}: different '+name)
                 x=model['rows'].get(key,{});y=baseline['rows'].get(key,{})
                 hosts=[(row.get('driver') or {}).get('original_host',data['report']['provenance']['environment'])
@@ -304,14 +375,14 @@ def compare(model, baseline):
         if reasons:losing.append(dict(task=task,category=category,reasons=reasons))
     def complete(data):
         report=data['report']
-        return set(report['selected_tasks'])==set(TASKS) and report['repetitions']>=5 and report['inputs_unchanged'] is True and all(
+        return report.get('benchmark_variant','standard')=='standard' and set(report['selected_tasks'])==set(TASKS) and report['repetitions']>=5 and report['inputs_unchanged'] is True and all(
             data['valid'].get((task,rep),False) or (report['arm']=='baseline' and task in BASELINE_NOT_APPLICABLE and
                 data['rows'].get((task,rep),{}).get('status')=='not_applicable' and (task,rep) not in data['issues'])
             for task in TASKS for rep in range(1,report['repetitions']+1))
     genuine=p['driver_kind']==q['driver_kind']=='model'
     matched=not global_issues and all(row['minimum_repetitions_met'] for row in tasks if row['task'] not in BASELINE_NOT_APPLICABLE)
     ready=genuine and matched and all(complete(data) for data in arms.values())
-    return dict(schema_version=1,suite=SUITE,policy=POLICY,policy_sha256=digest(canonical(dict(policy=POLICY,checks=CHECKS,
+    return dict(schema_version=1,suite=SUITE,benchmark_variant=p.get('benchmark_variant','standard'),policy=POLICY,policy_sha256=digest(canonical(dict(policy=POLICY,checks=CHECKS,
         artifacts=ARTIFACT_CHECKS,engine=ENGINE_CHECKS))),
         inputs={arm:dict(report_path=data['path'],report_sha256=data['sha256'],candidate_sha256=data['report']['provenance']['candidate_sha256'])
                 for arm,data in arms.items()},
@@ -331,6 +402,7 @@ def compare(model, baseline):
 
 def markdown(report):
     lines=['# Agent benchmark comparison','',
+        'Variant: '+report.get('benchmark_variant','standard')+'.','',
         'Evidence: '+report['evidence_kind']+'. Decision-ready: '+str(report['decision_ready']).lower()+'.',
         'Synthetic or incomplete comparisons do not establish model performance.','',
         '| Task | Category | Model artifact passes | Baseline artifact passes | Comparable |',

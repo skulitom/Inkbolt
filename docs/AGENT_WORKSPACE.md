@@ -11,12 +11,35 @@ inkbolt --workspace C:\Work\Graphics mcp --tools core
 
 The directory must already exist and be absolute. Starting a process, inspecting capabilities and looking up schemas do not create folders. The working directory and environment do not silently select a workspace. Existing commands without the flag retain their explicit-root behavior. `capabilities.workspace` reports the selected canonical root and defaults; `capabilities.agent_inputs` describes the shared JSON interface.
 
+When a client starts a new CLI process for each request, configure the executable
+and workspace together. Pass the same argument array to every invocation. This
+Python example reads the active workspace and looks up the receipt command in it.
+
+```python
+import json
+import subprocess
+from pathlib import Path
+
+inkbolt = ["inkbolt", "--workspace", str(Path.cwd().resolve())]
+for request in ({"command": "capabilities"}, {"command": "schema.lookup", "name": "session.receipt"}):
+    reply = subprocess.run(inkbolt, input=json.dumps(request), text=True,
+                           capture_output=True, check=True)
+    result = json.loads(reply.stdout)["result"]
+    print(result["workspace"] if request["command"] == "capabilities" else result["name"])
+```
+
 | Omitted runtime root | Default relative to workspace |
 | --- | --- |
 | `session_root` | `.inkbolt/sessions` |
 | `asset_root`, image/sequence `store_root` | `.inkbolt/assets` |
 | `font_root`, font-import `store_root` | `.inkbolt/fonts` |
 | `output_root` | `.` |
+
+Current source builds expose these defaults, including publication and job
+stores, through `inkbolt --help` as `workspace_defaults`. Help requires no
+workspace and performs no filesystem writes; the paths apply only after an
+explicit workspace selection. `schema.lookup` examples list their workspace,
+source-file and resource prerequisites; see [discovery](AGENT_DISCOVERY.md).
 
 Explicit runtime paths can be relative to that workspace or absolute inside it. This includes request files, source images, fonts, licenses, profile sources, sequence-frame sources, linked-object roots, recipes and cancellation markers. Output names retain their existing validation and create-only publication rules. Output directories must still exist when required by the publication command; store commands create their own directories. Explicit `null` retains optional-root semantics, rather than selecting a default. Required non-null roots still reject `null`.
 
@@ -44,10 +67,20 @@ References are supported in top-level snapshot arguments only. Nested `transfer.
 
 ## Snapshot file input
 
-Publish a create-only JSON snapshot with `document.publish` or `session.publish`, `format:"snapshot"` and a new `.json` filename. Its receipt supplies the exact path and SHA-256. A later top-level snapshot argument can use those values:
+`document.export` returns encoded data in its reply. To save a file, use
+`document.publish`. Put `format`, `file_name` and any `pdf_options` inside
+`output`. A rejected export with file destination fields points to the
+publication schema. Creating the file requires a separate publication request.
+
+To save an editable JSON file, copy the [publication request](../examples/publish-snapshot.json)
+into your workspace. Replace its `document` value with the `document_ref` for
+the saved revision you want and choose a new output filename. Run
+`inkbolt --workspace "$PWD" publish-snapshot.json` from that workspace.
+Inkbolt writes the snapshot to disk. The CLI response gives its path and
+SHA-256. Pass those values to a subsequent command to reopen that exact file.
 
 ```json
-{"command":"document.inspect","document":{"file_path":"poster.json","sha256":"<64 lowercase hexadecimal characters from the publication receipt>"}}
+{"command":"document.inspect","document":{"file_path":"editable.json","sha256":"<64 lowercase hexadecimal characters from the publication receipt>"}}
 ```
 
 Both fields are required, with no extras. `file_path` follows workspace path rules; without a workspace it must be absolute. The file is read once with a 16 MiB bound. Its exact bytes must match the supplied hash before parsing. Changed bytes return `SOURCE_MISMATCH`; malformed JSON, duplicate keys, response envelopes and files containing another reference fail with `INVALID_DOCUMENT_FILE`. References never recursively open other files. The expanded request retains its separate 16 MiB limit, including both sides of a comparison.

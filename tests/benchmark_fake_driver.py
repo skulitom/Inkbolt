@@ -210,8 +210,9 @@ def main():
             if task in ('B01','B06','B07','B12') and '--custom-font-store' in sys.argv:
                 if command=='font.import':arguments['store_root']='chosen resources/fonts'
                 if command=='session.create':arguments.setdefault('resources',{}).update(font_root='chosen resources/fonts')
-            if task in ('B11','B12') and '--custom-asset-store' in sys.argv:
+            if task in ('B10','B11','B12') and '--custom-asset-store' in sys.argv:
                 if command=='asset.import':arguments['store_root']='chosen resources/images'
+                if command=='sample.import':arguments['storage']['store_root']='chosen resources/images'
                 if command=='session.create':arguments.setdefault('resources',{}).update(asset_root='chosen resources/images')
             if task in ('B12','B14','B16') and '--custom-receipt-store' in sys.argv and 'receipt' in arguments:
                 arguments['receipt']['receipt_root']='chosen receipts/'+arguments['receipt']['request_id']
@@ -223,7 +224,7 @@ def main():
                 if 'request_id' in arguments:arguments['request_id']='owner-'+arguments['request_id']
                 if command=='sample.import':arguments['id']='original-studio'
             payload=json.dumps(dict(command=command,**arguments)).encode()
-            process=subprocess.run([request['engine_executable'],'--workspace',str(root)],input=payload,capture_output=True,timeout=20)
+            process=subprocess.run(request['engine_cli_argv'],input=payload,capture_output=True,timeout=20)
             response=json.loads(process.stdout)
             events.append(dict(step=step,request=payload.decode(),response=process.stdout.decode()))
             if expected_error is not None:
@@ -235,8 +236,11 @@ def main():
                     request_id='author-items',expected_revision=response['result']['document_ref']['revision'],
                     action=dict(type='edit',operations=[dict(op='add',item=item) for item in added_items]),response_mode='compact')
             return response['result']
+        selected_photo=solve_photo
+        if request['contract'].get('benchmark_variant')=='photo-50mp-v1':
+            from benchmark_photo_large import solve as selected_photo
         {'B01':solve, 'B02':solve_icons, 'B03':solve_layout, 'B04':solve_svg, 'B05':solve_palette,
-         'B06':solve_flow, 'B07':solve_typography, 'B08':solve_mask, 'B09':solve_retouch, 'B10':solve_photo,
+         'B06':solve_flow, 'B07':solve_typography, 'B08':solve_mask, 'B09':solve_retouch, 'B10':selected_photo,
          'B11':solve_mixed,'B12':solve_variants,'B13':solve_screen,'B14':solve_print,'B15':solve_resources,'B16':solve_repair,'B17':solve_retry,'B18':solve_conflict}[task](SimpleNamespace(root=root,call=call))
         if task in ('B01','B06','B07','B12') and '--custom-font-store' in sys.argv:
             store=root/'chosen resources/fonts'
@@ -324,7 +328,8 @@ def main():
                 subprocess.run([request['baseline_tools']['python']['path'],'-I',str(ROOT/'tests/benchmark_mixed_client.py'),str(root)],check=True)
         elif task=='B10':
             options=[] if renderer['version']=='synthetic-fixture' else ['--pillow']
-            subprocess.run([request['baseline_tools']['python']['path'],'-I',str(ROOT/'tests/benchmark_photo_client.py'),str(root),*options],check=True)
+            script='benchmark_photo_large_client.py' if request['contract'].get('benchmark_variant')=='photo-50mp-v1' else 'benchmark_photo_client.py'
+            subprocess.run([request['baseline_tools']['python']['path'],'-I',str(ROOT/'tests'/script),str(root),*options],check=True)
         elif task=='B09':
             if renderer['version']=='synthetic-fixture':
                 source=json.loads((root/'source.json').read_bytes())
@@ -450,6 +455,19 @@ Image.composite(layer,Image.new('RGBA',(16,16)),mask).save(root/'preview.png')
         preview=root/preview_name
         observed=dict(source='client_reported',agent_seconds=1.5,first_preview_seconds=.5,
                       first_preview_sha256=hashlib.sha256(preview.read_bytes()).hexdigest())
+    if '--file-preview-events' in sys.argv:
+        assert Path(preview_name).name in request['preview_files']
+        assert '/' not in preview_name or request.get('preview_subfolders') is True
+        observed=dict(source='client_reported',agent_seconds=1.5,completed_event_previews=[
+            dict(file=preview_name,seconds=.25,sha256=hashlib.sha256(b'superseded').hexdigest()),
+            dict(file=preview_name,seconds=.75,sha256=hashlib.sha256((root/preview_name).read_bytes()).hexdigest())])
+    if '--board-preview-events' in sys.argv:
+        board0,board1,board2=request['preview_files']
+        samples=[(board0,.1,b'superseded'),(board0,.2,(root/board2).read_bytes()),
+                 (board1,.3,(root/board1).read_bytes()),(board2,.7,(root/board2).read_bytes())]
+        observed=dict(source='client_reported',agent_seconds=1,
+                      completed_event_previews=[dict(file=name,seconds=seconds,sha256=hashlib.sha256(data).hexdigest())
+                                                for name,seconds,data in samples])
     if '--invalid-usage' in sys.argv: observed=dict(source='client_reported',model_calls=True)
     result=dict(schema_version=1,contract_sha256=request['contract_sha256'],kind='synthetic',
         client=request['contract']['client'],model=request['contract']['model'],transcript='transcript.jsonl',observations=observed)

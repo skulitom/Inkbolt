@@ -17,10 +17,36 @@ pub enum Mode {
     Alpha,
     Luminance,
 }
+pub(crate) fn encoded_luminance(r: f64, g: f64, b: f64) -> f64 {
+    r * 0.2125 + g * 0.7154 + b * 0.0721
+}
+/// Retains the form bounding box and the scalar transfer of an imported PDF mask.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PdfForm {
+    pub scale: f64,
+    /// Opaque DeviceGray backdrop of a luminosity form, including its exterior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop_gray: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub survival_opacity: Option<f64>,
+}
+impl PdfForm {
+    pub(crate) fn apply(self, field: f64) -> f64 {
+        let coverage = match self.survival_opacity {
+            None => field,
+            Some(_) if field >= 1. => 0.,
+            Some(opacity) => (1. - field) / (1. - opacity * field),
+        };
+        self.scale * coverage
+    }
+}
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Mask {
     pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_form: Option<PdfForm>,
     /// x, y, width, height in region coordinates. Zero extent hides everything.
     pub region: [f64; 4],
     #[serde(default = "yes")]
@@ -37,6 +63,9 @@ pub struct Mask {
     pub enabled: bool,
 }
 impl Mask {
+    pub(crate) fn backdrop_gray(&self) -> f64 {
+        self.pdf_form.and_then(|f| f.backdrop_gray).unwrap_or(0.)
+    }
     pub fn world_transform(&self, owner: Matrix) -> Matrix {
         if self.linked {
             geometry::multiply(owner, self.transform)
@@ -58,7 +87,8 @@ impl Mask {
             Mode::Alpha => premultiplied[3],
             // Linear combination commutes with premultiplication. Encoded sRGB.
             Mode::Luminance => {
-                premultiplied[0] * 0.2125 + premultiplied[1] * 0.7154 + premultiplied[2] * 0.0721
+                encoded_luminance(premultiplied[0], premultiplied[1], premultiplied[2])
+                    + (1. - premultiplied[3]) * self.backdrop_gray()
             }
         }
         .clamp(0.0, 1.0)
@@ -110,6 +140,25 @@ pub(crate) fn validate(document: &Document) -> Result<(), Error> {
             }
         }
         if let Some(mask) = &item.artwork_mask {
+            if let Some(gray) = mask.pdf_form.and_then(|f| f.backdrop_gray)
+                && (mask.mode != Mode::Luminance || !(0. ..=1.).contains(&gray))
+            {
+                return Err(invalid(
+                    "A PDF mask backdrop requires a luminosity mask and a unit gray value",
+                )
+                .at_item(&item.id));
+            }
+            if let Some(form) = mask.pdf_form
+                && (!(0. ..=1.).contains(&form.scale)
+                    || form
+                        .survival_opacity
+                        .is_some_and(|p| !(0. ..=1.).contains(&p)))
+            {
+                return Err(
+                    invalid("PDF soft-mask transfer parameters must be in the unit range")
+                        .at_item(&item.id),
+                );
+            }
             if item.mask.is_some() {
                 return Err(Error::new(
                     "UNSUPPORTED",

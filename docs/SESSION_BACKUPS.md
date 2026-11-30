@@ -41,7 +41,64 @@ Recovery reads the supplied regular, non-symlink file once into an exclusively c
 
 Image/font stores remain external. Receipts explicitly report `resources_copied:false` and `external_resources_verified:false`. A valid history backup is not a self-contained artwork archive or evidence that its fonts/images are currently available. Stored absolute paths remain exact; no automatic relinking or substituted content occurs.
 
-When restoring in a different workspace, old resource paths can remain outside its allowed runtime boundary. Session reads can inspect those stored bindings, but rendering/editing that accesses them must satisfy the current workspace rules. Import the intended original resources into the new workspace, then use an explicit `resources` actionâ€”optionally through `session.dry_run` and `session.apply_proposal`â€”to rebind them as a new revision. Pure structural proposal comparisons do not access external roots. Old history and its original bindings remain available. Local backup and restoration are tested on Windows and Linux; stored resource paths still require explicit rebinding when they differ across operating systems.
+You can recover a Windows history on Linux, or a Linux history on Windows. `session.verify`, `session.read` and `session.receipt` retain the original bindings and history hashes. When a saved root uses the other operating system's path syntax, an operation that needs that binding returns `RESOURCE_REBIND_REQUIRED`. A native path outside the selected workspace still returns `PATH_OUTSIDE_WORKSPACE`.
+
+Import the original image or font into a store in the destination workspace. Use a `resources` action to bind the store at a new revision. For example, a session that only uses images can use this action with `session.dry_run` and `session.apply_proposal`.
+
+```json
+{"type":"resources","resources":{"asset_root":".inkbolt/assets","font_root":null}}
+```
+
+Structural comparisons can inspect the old bindings. Pixel comparisons require accessible roots on both sides. To render a historical document reference with a relocated store, pass the appropriate local roots explicitly. Rebinding the head preserves the earlier bindings and receipts.
+
+### Moving artwork with embedded image data
+
+If the document contains only embedded artwork, you can create its session
+without binding it to the workspace's asset and font directories. Include
+both null fields in the `session.create` request.
+
+```json
+{"resources":{"asset_root":null,"font_root":null}}
+```
+
+We opened a PDF with an embedded palette image and JPEG alpha on Windows,
+moved the image and backed up revision 1. A Linux MCP process recovered the
+backup, retried the move with the original request ID and undid it at
+revision 2. Publishing revisions 0, 1 and 2 reproduced the Windows
+original, moved and original PDFs byte for byte. Only the backup was
+copied to the Linux workspace.
+
+If the session was created with the default Windows workspace bindings,
+an undo that would restore those paths on Linux returns
+`RESOURCE_REBIND_REQUIRED`. Rebinding the head leaves the old states'
+paths intact. In a second run we rebound both stores, read the original
+placement with `document.validate` on revision 0, and applied that
+transform as a new edit. Supplying the local `resources` explicitly to
+`document.publish` also let us publish the two earlier revisions. All
+three results matched the corresponding Windows files.
+
+### Moving a 16-bit image with stored tiles
+
+A session backup preserves the edit history. When a raster layer uses native
+tiles, copy its tile files from the original asset store separately.
+Include the tiles referenced by **every revision you want to render**.
+Keep each `.native-tile` filename and verify that its SHA-256 matches the
+filename stem. Recover the session, then pass the destination asset root
+when publishing an earlier revision. For example, this CLI request uses
+a workspace-relative directory and publishes a straight-alpha RGBA16 TIFF.
+
+```json
+{"command":"document.publish","document":{"session_id":"photo","revision":1},"resources":{"asset_root":"tiles","font_root":null},"output":{"format":"tiff","file_name":"repaired.tiff","render_options":{"evaluation":"tiled"},"image_options":{"depth":"u16","channels":"rgba","compression":"none"}}}
+```
+
+A Windows agent repaired 168 pixels in a 1920 × 1080 photo, then undid and
+redid the edit. We transferred its revision-3 backup and 139 distinct tile
+files to Linux. The original used 135 tiles. The repair added four. Linux
+recovered all four request receipts and reproduced the original, edited,
+undone and redone TIFFs byte for byte. With one edited tile missing, the
+original revision still exported. Publishing revision 1 returned
+`SAMPLE_TILE_MISSING` and left its filename available. Supplying that
+tile let the same request succeed.
 
 ## Publication, interruption and limits
 

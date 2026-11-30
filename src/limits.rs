@@ -151,18 +151,22 @@ pub mod booleans {
     pub const CANONICAL_CUBIC_WORK: usize = 128;
     /// Maximum requested curve-flattening deviation in root document units.
     pub const MAX_CURVE_TOLERANCE: u32 = 64;
-    /// Default requested curve-flattening deviation; topology certification remains mandatory.
+    /// Default requested curve tolerance; exact and snapped models report separate certificates.
     pub const DEFAULT_CURVE_TOLERANCE: f64 = 0.125;
     /// Maximum geometric subdivision depth shared by topology refinement and exact contact synchronization.
     pub const MAX_TOPOLOGY_DEPTH: usize = 20;
     /// Max inputs (booleans).
     pub const MAX_INPUTS: usize = 16;
-    /// Max edges (booleans).
-    pub const MAX_EDGES: usize = 512;
+    /// Maximum aggregate source/evaluated edges; spatial candidates retain separate atom/work ceilings.
+    pub const MAX_EDGES: usize = 1024;
     /// Max atoms (booleans).
     pub const MAX_ATOMS: usize = 4096;
     /// Max work (booleans).
     pub const MAX_WORK: usize = 2_000_000;
+    /// Maximum work spent on the automatic exact curve attempt, within the total budget.
+    pub const AUTO_CURVE_WORK: usize = 500_000;
+    /// Maximum dyadic output snapping and nonzero-union repairs before explicit refusal.
+    pub const MAX_OUTPUT_SNAP_PASSES: usize = 3;
 }
 
 /// Limits for `src/channels.rs`.
@@ -253,6 +257,8 @@ pub mod booleans_topology {
 
 /// Exact geometry work policies for `booleans_topology_algebraic`.
 pub mod booleans_topology_algebraic {
+    /// Maximum retained quadratic projection directions; independent of geometric edge admission.
+    pub const MAX_QUADRATIC_DIRECTIONS: usize = 512;
     /// Setup work charge for bounded rational contact roots.
     pub const RATIONAL_ROOTS_WORK: usize = 32;
     /// Work charge per direction when matching quadratic coordinates.
@@ -841,6 +847,12 @@ pub mod layered {
     pub const MAX_DECODED_BYTES: usize = 8 * 1024 * 1024;
     /// Max canvas pixels (layered).
     pub const MAX_CANVAS_PIXELS: usize = 1_048_576;
+    /// Explicit native layered import: aggregate retained RGB pixels, including nested sources.
+    pub const MAX_NATIVE_PIXELS: usize = super::sample_store::MAX_PIXELS as usize;
+    /// Native layered input captured privately; metadata and inline input remain separately bounded.
+    pub const MAX_NATIVE_FILE_BYTES: usize = super::sample_import::MAX_NATIVE_SOURCE_BYTES as usize;
+    /// Aggregate layer, mask and merged-cache decode work; never a resident allocation allowance.
+    pub const MAX_NATIVE_DECODED_BYTES: usize = super::sample_import::MAX_NATIVE_DECODED_BYTES;
 }
 
 /// Limits for `src/lib.rs`.
@@ -885,6 +897,10 @@ pub mod mcp {
     pub const MAX_REQUEST_IDS: usize = 4096;
     /// Core catalog bytes (mcp).
     pub const CORE_CATALOG_BYTES: usize = 96 * 1024;
+    /// Maximum serialized tool-array bytes in the essentials catalog.
+    pub const ESSENTIALS_CATALOG_BYTES: usize = 24 * 1024;
+    /// Maximum direct tools, including the dispatcher, in the essentials catalog.
+    pub const ESSENTIALS_TOOLS: usize = 10;
 }
 
 /// Limits for `src/mcp_preview.rs`.
@@ -1097,6 +1113,16 @@ pub mod path_text {
 
 /// Limits for `src/pdf.rs`.
 pub mod pdf {
+    /// Maximum per-axis deviation in font units for a CFF2 cubic converted to an integer TrueType contour.
+    pub const MAX_CFF2_CURVE_ERROR: f64 = 0.75;
+    /// Smallest drawing stream considered for compression. Skips tiny per-shape forms.
+    pub const MIN_FLATE_CONTENT_BYTES: usize = 128;
+    /// Maximum combined scene ancestry and successive PDF knockout attenuation forms.
+    pub const MAX_KNOCKOUT_DEPTH: usize = 24;
+    /// Maximum emitted form and soft-mask reference depth on a knockout PDF page.
+    pub const MAX_KNOCKOUT_FORM_DEPTH: usize = 32;
+    /// Expanded form invocations and state references per externally blended page.
+    pub const MAX_BACKDROP_FORM_VISITS: usize = 65_536;
     /// Existing page-coordinate span used to select a per-page UserUnit.
     pub const MAX_PAGE_COORDINATE: f64 = 14400.0;
     /// Existing upper bound on the per-page UserUnit multiplier.
@@ -1139,6 +1165,8 @@ pub mod pdf_marks {
 
 /// Limits for `src/pixel_brush.rs`.
 pub mod pixel_brush {
+    /// Maximum deposition window for version-2 native block layers; other storage keeps its region bound.
+    pub const MAX_NATIVE_WINDOW_PIXELS: u64 = 262_144;
     /// Relative roundoff allowance for a duplicate terminal dab.
     pub const ENDPOINT_EPSILONS: u32 = 16;
     /// Accumulated brush work units between cancellation checks.
@@ -1369,7 +1397,7 @@ pub mod publish {
     pub const MAX_STAGE_ATTEMPTS: usize = 64;
     /// Maximum bytes per checked staging write or receipt-verification read; cancellation is checked between chunks.
     pub const IO_CHUNK_BYTES: usize = 65536;
-    /// Inline and non-streaming encoded output bytes.
+    /// Inline and non-streaming encoded output bytes, and the serialized JSON size of a saved session review.
     pub const MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
     /// Streaming PNG/JPEG/TIFF file output: target RGBA16 extent plus codec/metadata headroom.
     pub const MAX_FILE_IMAGE_BYTES: usize = 544 * 1024 * 1024;
@@ -1551,6 +1579,8 @@ pub mod responses {
 
 /// Limits for `src/retouch.rs`.
 pub mod retouch {
+    /// Maximum selected region for version-2 native block layers; solver memory/work remain separate.
+    pub const MAX_NATIVE_REGION_PIXELS: u64 = 131_072;
     /// Source sample positions between cancellation checks.
     pub const SAMPLE_CHECK_INTERVAL: usize = 1024;
     /// Maximum screening strength of the boundary-constrained healing system.
@@ -1668,6 +1698,8 @@ pub mod schema {
     pub const MAX_SELECTOR_BYTES: usize = 128;
     /// Outline bytes (schema).
     pub const OUTLINE_BYTES: usize = 12 * 1024;
+    /// Maximum bytes of one discovery example, including its prerequisites.
+    pub const EXAMPLE_BYTES: usize = 2 * 1024;
 }
 
 /// Limits for `src/selection_analysis.rs`.
@@ -2063,6 +2095,8 @@ pub mod variants {
 
 /// Limits for `src/vector_native/pdf_read.rs`.
 pub mod vector_native_pdf_read {
+    /// Maximum decoded bytes in a Separation calculator tint function.
+    pub const MAX_TINT_FUNCTION_BYTES: usize = 4096;
     /// Maximum bytes scanned for a PDF keyword or numeric token.
     pub const MAX_TOKEN_BYTES: usize = 128;
     /// Maximum decoded bytes in one PDF name.

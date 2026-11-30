@@ -2,8 +2,9 @@
 
 For combined ordered page, trim, bleed and ink delivery, see [PREPRESS.md](PREPRESS.md).
 
-Named paints retain `overprint:"knockout"` (default), `"preserve"` or
-`"preserve_nonzero"`. These controls are independent of tint and opacity.
+Named paints retain `overprint:"knockout"` (default), `"preserve"`,
+`"preserve_nonzero"`, or an explicit selection of process plates. These
+controls are independent of tint and opacity.
 Snapshots, transfer, atomic edits and durable history keep them with the paint.
 Names remain labels; the base swatch ID determines a spot's ink identity.
 
@@ -36,8 +37,10 @@ the existing RGB appearance contract. Combine native ink mode with the ordinary
 When using this mode, select a single page through `pdf_options.artboards` rather
 than publication's shorthand `artboard_id`.
 
-- Spots use PDF Separation color spaces. Their names are `Inkbolt.<base_id>`;
-  duplicate labels stay distinct and reserved output names cannot be introduced.
+- Spots use PDF Separation color spaces. Authored spots default to
+  `Inkbolt.<base_id>`. A spot reopened from a PDF retains its plate name in
+  `pdf_colorant`, including spaces and escaped characters. Document validation
+  rejects duplicate plate identities and reserved process or registration names.
   The same ink resource is reused across pages. Nested tint amounts multiply
   without changing stored values. Alternate sRGB/encoded gray, CMYK or D50 Lab
   values remain explicit; no display preview is required.
@@ -55,6 +58,12 @@ than publication's shorthand `artboard_id`.
   components leave underlying ink untouched. A spot always addresses its own
   channel, including zero tint, while preserving other channels when overprinting.
   Outlined strokes retain their own paint's controls independently of fills.
+- A CMYK process paint can select plates in cyan, magenta, yellow, black
+  order, for example `"overprint":{"process_plates":[true,false,true,false]}`.
+  At least one flag must be true and omitted components must have zero tint.
+  The selected plates receive the paint's tint, including zero, at its
+  effective opacity. All other plates retain the underlying ink. Native
+  PDF stores the selection in a DeviceN color space.
 - Process overprint requires explicit CMYK. RGB, encoded gray and Lab process
   overprint fails because the engine has no implicit separation conversion.
   Converting a spot to one of these process spaces retains the paint control;
@@ -65,8 +74,15 @@ their paints interact with the existing backdrop. Leaf item/fill opacity applies
 once through a nonisolated group, retaining overprint interaction. Actual groups
 and frames retain their established isolation: inks outside an isolated group
 are not its internal backdrop. Paint alpha, item opacity and group opacity are
-separate controls. Existing PDF exclusions for effects, masks, non-normal blends,
-profiles and other unsupported content continue to apply.
+separate controls. Native ink vector delivery rejects non-normal blend modes.
+Display pages support the standard RGB blend modes. Marked pages can use an opaque full-bleed background or a chosen paper color. [Display PDF contract](PDF.md#crop-and-registration-marks)
+
+On native CMYK pages with knockout groups, process overprint names the
+addressed process plates explicitly in a PDF DeviceN color space. A cyan
+overprint can preserve a spot underneath it inside an isolated group or on
+the page behind a pass-through knockout group. With `preserve_nonzero`, a process component with zero effective tint
+is omitted from the addressed set. See the [knockout delivery
+contract](PDF.md#knockout-groups) for isolation, marks and profile support.
 
 This follows the public PDF overprint and transparency model; see the
 [PDF Association's overprint explanation](https://pdfa.org/understanding-overprint/).

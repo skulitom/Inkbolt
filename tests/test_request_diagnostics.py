@@ -2,6 +2,7 @@
 from contextlib import closing
 import copy
 import json
+import subprocess
 import unittest
 
 import test_agent_workspace as workspace
@@ -15,6 +16,22 @@ class RequestDiagnosticTests(unittest.TestCase):
     document = workspace.AgentWorkspaceTests.document
     save = workspace.AgentWorkspaceTests.save
     files = proposals.SessionProposalTests.files
+
+    def test_commandless_request_returns_an_executable_index_in_both_cli_modes(self):
+        for scoped in (False, True):
+            options = ['--workspace', str(self.root)] if scoped else []
+            for value in ({'name':'schema.lookup', 'select':'index'},
+                          {'command':{'private':'discarded'}}):
+                proc = subprocess.run([str(workspace.EXE), *options], input=json.dumps(value).encode(),
+                                      capture_output=True, timeout=20)
+                self.assertEqual((proc.returncode, proc.stderr), (1, b''))
+                error = json.loads(proc.stdout)['error']
+                self.assertEqual(error['code'], 'INVALID_REQUEST')
+                self.assertEqual(error['details']['reason'], 'command_name_required')
+                self.assertNotIn('discarded', json.dumps(error))
+                index = self.cli(**error['details']['schema_lookup'], scoped=scoped)
+                self.assertIn('pdf.import', index['commands'])
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def assert_hint(self, request, field, select=None, *, scoped=False):
         error = self.cli(**request, scoped=scoped, error='INVALID_REQUEST')
@@ -107,6 +124,55 @@ class RequestDiagnosticTests(unittest.TestCase):
                        action=dict(type='edit', operations=[dict(op='remove')]))
         error = self.assert_hint(request, 'id')
         self.assertNotIn('path', error['details'])
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_file_destinations_on_export_point_to_create_only_publication(self):
+        doc = self.document()
+        outputs = [
+            {'format': 'snapshot', 'file_name': 'editable.json'},
+            {'format': 'pdf', 'file_name': 'proof.pdf', 'pdf_options': {'color': 'native_inks'}},
+        ]
+        with closing(Client(('--tools', 'core'))) as client:
+            client.initialize()
+            for output in outputs:
+                for scoped in (False, True):
+                    for destination in (output, {'output': output}):
+                        args = {'document': doc, 'format': output['format'], **destination}
+                        error = self.cli('document.export', **args, scoped=scoped, error='INVALID_REQUEST')
+                        self.assertEqual(error['details']['reason'], 'export_file_destination')
+                        self.assertNotIn(output['file_name'], json.dumps(error))
+                        self.assertEqual(error['details']['schema_lookup'],
+                                         dict(command='schema.lookup', name='document.publish', select='field:output'))
+                        self.assertTrue(self.cli(**error['details']['schema_lookup'], scoped=scoped))
+                        routed = client.tool('run', command='document.export', arguments=args)
+                        self.assertEqual(routed['structuredContent']['error'], error)
+        self.assertEqual(list(self.root.iterdir()), [])
+        for output in outputs:
+            self.cli('document.publish', document=doc, output=output)
+            saved = (self.root / output['file_name']).read_bytes()
+            self.assertTrue(saved)
+            self.cli('document.publish', document=doc, output=output, error='OUTPUT_EXISTS')
+            self.assertEqual((self.root / output['file_name']).read_bytes(), saved)
+
+    def test_cmyk_working_space_points_to_vector_process_setting(self):
+        doc = self.document()
+        doc['vector_canvas'] = dict(origin_px=[0, 0], size_px=[2, 2], process_space='cmyk')
+        doc['color_space'] = 'cmyk'
+        for scoped in (False, True):
+            error = self.cli('document.validate', document=doc, scoped=scoped, error='INVALID_REQUEST')
+            self.assertEqual(error['details']['reason'], 'invalid_working_space')
+            self.assertEqual(error['details']['field'], 'color_space')
+            self.assertIn('vector_canvas.process_space', error['message'])
+            help_result = self.cli(**error['details']['schema_lookup'], scoped=scoped)
+            self.assertEqual(error['details']['expected']['enum'], help_result['schema']['enum'])
+        with closing(Client(('--tools', 'core'))) as client:
+            client.initialize()
+            rejected = client.tool('run', command='document.validate', arguments={'document': doc})
+            self.assertEqual(rejected['structuredContent']['error'], error)
+        self.cli('document.validate', document=doc | {'color_space': 'srgb'})
+        for other in (doc | {'color_space': 'unknown'}, doc | {'color_space':'srgb', 'kind':'cmyk'}):
+            error = self.cli('document.validate', document=other, error='INVALID_REQUEST')
+            self.assertEqual(error['details']['reason'], 'invalid_arguments')
         self.assertEqual(list(self.root.iterdir()), [])
 
 

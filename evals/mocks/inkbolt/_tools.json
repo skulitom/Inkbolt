@@ -7,7 +7,7 @@
     "openWorldHint": false,
     "readOnlyHint": true
    },
-   "description": "Discover command arguments and shared graphics types. Use name index for available names. Large schemas return an outline; select a listed variant or definition, or use full:true for all reachable definitions. Read-only. The original schema command still returns the entire engine schema.",
+   "description": "Use name index for discovery, command.fields for command inputs and operation.fields with part of an edit name for matching operations and inputs. Look up a command or type for details. Select field:NAME, a variant or a nested path with /. Use full:true for a validation schema.",
    "execution": {
     "taskSupport": "forbidden"
    },
@@ -21,7 +21,7 @@
       "type": "boolean"
      },
      "name": {
-      "description": "Command name, shared type alias, or index to discover available names.",
+      "description": "Command name, shared type alias, index, command.fields or operation.fields.",
       "type": "string"
      },
      "response_format": {
@@ -44,7 +44,7 @@
         "type": "null"
        }
       ],
-      "description": "A listed variant/definition, or nested components separated by /; use an outline variant's select value."
+      "description": "Field (field:NAME), variant or definition. Join nested components with /.\nFor command.fields, choose a family or a command. Use field:COMMAND for an exact name.\nFor operation.fields, supply a case-sensitive substring of the edit name."
      }
     },
     "required": [
@@ -127,6 +127,8 @@
        "mesh.inspect",
        "svg.import",
        "vector.import",
+       "eps.import",
+       "pdf.import",
        "capabilities",
        "schema",
        "schema.lookup",
@@ -406,7 +408,7 @@
       },
       "type": "object"
      },
-     "Options14": {
+     "Options15": {
       "additionalProperties": false,
       "properties": {
        "issue_limit": {
@@ -526,7 +528,7 @@
       "description": "Inline snapshot, exact saved session revision, or snapshot file pinned by SHA-256. Saved session resource bindings are inherited unless overridden; files use explicit or workspace roots."
      },
      "options": {
-      "$ref": "#/$defs/Options14",
+      "$ref": "#/$defs/Options15",
       "default": {
        "issue_limit": 64,
        "resources": true,
@@ -879,9 +881,61 @@
     "taskSupport": "forbidden"
    },
    "inputSchema": {
+    "$defs": {
+     "Options": {
+      "additionalProperties": false,
+      "properties": {
+       "cancel_file": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "default": null,
+        "description": "Runtime path relative to the selected workspace, or an absolute path inside it. Omitted session, receipt, job, image/font store and output roots use documented workspace defaults; explicit null retains optional-root semantics."
+       },
+       "timeout_ms": {
+        "anyOf": [
+         {
+          "type": "integer"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "default": null,
+        "format": "uint64",
+        "minimum": 0
+       }
+      },
+      "type": "object"
+     }
+    },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
     "properties": {
+     "asset_root": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Runtime path relative to the selected workspace, or an absolute path inside it. Omitted session, receipt, job, image/font store and output roots use documented workspace defaults; explicit null retains optional-root semantics."
+     },
+     "control": {
+      "$ref": "#/$defs/Options",
+      "default": {
+       "cancel_file": null,
+       "timeout_ms": null
+      }
+     },
      "document": {
       "anyOf": [
        {
@@ -950,6 +1004,11 @@
        "preview"
       ],
       "type": "string"
+     },
+     "selection_statistics": {
+      "default": false,
+      "description": "Read all native selection bytes to report bounds, coverage and hash.",
+      "type": "boolean"
      }
     },
     "required": [
@@ -1062,7 +1121,7 @@
       },
       "type": "object"
      },
-     "Options15": {
+     "Options16": {
       "additionalProperties": false,
       "properties": {
        "cursor": {
@@ -1273,7 +1332,7 @@
       "description": "Inline snapshot, exact saved session revision, or snapshot file pinned by SHA-256. Saved session resource bindings are inherited unless overridden; files use explicit or workspace roots."
      },
      "options": {
-      "$ref": "#/$defs/Options15",
+      "$ref": "#/$defs/Options16",
       "default": {
        "cursor": null,
        "limit": 32,
@@ -1485,7 +1544,7 @@
       },
       "type": "object"
      },
-     "Options16": {
+     "Options17": {
       "additionalProperties": false,
       "properties": {
        "focus": {
@@ -1683,7 +1742,7 @@
       "description": "Runtime path relative to the selected workspace, or an absolute path inside it. Omitted session, receipt, job, image/font store and output roots use documented workspace defaults; explicit null retains optional-root semantics."
      },
      "options": {
-      "$ref": "#/$defs/Options16",
+      "$ref": "#/$defs/Options17",
       "default": {
        "focus": {
         "type": "canvas"
@@ -3415,7 +3474,7 @@
       },
       "type": "object"
      },
-     "Options10": {
+     "Options11": {
       "additionalProperties": false,
       "properties": {
        "after_render_options": {
@@ -3541,7 +3600,7 @@
       "type": "integer"
      },
      "options": {
-      "$ref": "#/$defs/Options10",
+      "$ref": "#/$defs/Options11",
       "default": {
        "after_render_options": {
         "antialias": "coverage",
@@ -3620,9 +3679,9 @@
     "destructiveHint": false,
     "idempotentHint": true,
     "openWorldHint": false,
-    "readOnlyHint": true
+    "readOnlyHint": false
    },
-   "description": "Evaluate any session action on the expected head without changing the database. Returns a content-bound proposal, predicted receipt, structural differences and optional PNG/pixel comparison. Use session.apply_proposal with the same action to commit after review.",
+   "description": "Review an action on the expected head without changing the session. Optional review_output saves the full result to a new JSON file and returns the proposal and change summary. Commit with session.apply_proposal and the same action.",
    "execution": {
     "taskSupport": "forbidden"
    },
@@ -3886,6 +3945,26 @@
       ],
       "type": "string"
      },
+     "review_output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Save the full dry run and return its proposal and change summary. In a workspace use {\"file_name\":\"review.json\"}. Otherwise also supply an absolute output_root.",
+      "properties": {
+       "file_name": {
+        "description": "New portable .json filename, for example review.json.",
+        "type": "string"
+       },
+       "output_root": {
+        "description": "Runtime path relative to the selected workspace, or an absolute path inside it. Omitted session, receipt, job, image/font store and output roots use documented workspace defaults; explicit null retains optional-root semantics.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "file_name"
+      ],
+      "title": "ReviewOutput",
+      "type": "object"
+     },
      "session_id": {
       "type": "string"
      },
@@ -3952,7 +4031,8 @@
      },
      "limit": {
       "format": "uint",
-      "minimum": 0,
+      "maximum": 128,
+      "minimum": 1,
       "type": "integer"
      },
      "response_format": {
@@ -4123,7 +4203,7 @@
        "text": {
         "anyOf": [
          {
-          "$ref": "#/$defs/TextDelivery"
+          "$ref": "#/$defs/TextDelivery2"
          },
          {
           "type": "null"
@@ -4293,7 +4373,7 @@
       },
       "type": "object"
      },
-     "Options6": {
+     "Options7": {
       "additionalProperties": false,
       "properties": {
        "artboard_id": {
@@ -4315,7 +4395,7 @@
        "image_options": {
         "anyOf": [
          {
-          "$ref": "#/$defs/Options7"
+          "$ref": "#/$defs/Options8"
          },
          {
           "type": "null"
@@ -4354,7 +4434,7 @@
        "pdf_options": {
         "anyOf": [
          {
-          "$ref": "#/$defs/Options8"
+          "$ref": "#/$defs/Options9"
          },
          {
           "type": "null"
@@ -4384,7 +4464,7 @@
       ],
       "type": "object"
      },
-     "Options7": {
+     "Options8": {
       "additionalProperties": false,
       "properties": {
        "alpha": {
@@ -4471,7 +4551,7 @@
       },
       "type": "object"
      },
-     "Options8": {
+     "Options9": {
       "additionalProperties": false,
       "properties": {
        "artboards": {
@@ -4503,6 +4583,36 @@
          }
         ]
        },
+       "marks": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/Marks"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "description": "Physical crop and registration marks for vector page delivery."
+       },
+       "matte": {
+        "anyOf": [
+         {
+          "type": "array"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "description": "Opaque sRGB paper behind the completed vector display artwork.",
+        "items": {
+         "format": "uint8",
+         "maximum": 255,
+         "minimum": 0,
+         "type": "integer"
+        },
+        "maxItems": 3,
+        "minItems": 3
+       },
        "prepress": {
         "anyOf": [
          {
@@ -4522,6 +4632,10 @@
           "type": "null"
          }
         ]
+       },
+       "text": {
+        "$ref": "#/$defs/TextDelivery",
+        "description": "Deliver searchable text with embedded fonts or retain the historical outlines."
        }
       },
       "type": "object"
@@ -4842,6 +4956,14 @@
       "type": "string"
      },
      "TextDelivery": {
+      "enum": [
+       "outlines",
+       "searchable",
+       "require_searchable"
+      ],
+      "type": "string"
+     },
+     "TextDelivery2": {
       "additionalProperties": false,
       "properties": {
        "reconstruction": {
@@ -4905,7 +5027,7 @@
       "type": "integer"
      },
      "output": {
-      "$ref": "#/$defs/Options6"
+      "$ref": "#/$defs/Options7"
      },
      "receipt": {
       "anyOf": [
@@ -5052,7 +5174,7 @@
     "openWorldHint": false,
     "readOnlyHint": true
    },
-   "description": "Recover the original committed document and receipt by request_id after a lost response. Current head fields are separate from the historical result.",
+   "description": "Recover a committed receipt by request_id after a lost response. Set response_mode to receipt_only for just the original receipt with every change. The default also returns the historical document and current head.",
    "execution": {
     "taskSupport": "forbidden"
    },
@@ -5076,9 +5198,10 @@
      },
      "response_mode": {
       "default": "full",
-      "description": "Compact returns pinned document/receipt references and summaries, omitting snapshot pixels, receipt changes and the snapshot list. Full preserves the original response. Presentation does not change durable retry identity.",
+      "description": "Use receipt_only to return the original complete receipt object, including changes, without the artwork. Full also returns the historical document and current head. Compact returns references and summaries.",
       "enum": [
        "full",
+       "receipt_only",
        "compact"
       ],
       "type": "string"

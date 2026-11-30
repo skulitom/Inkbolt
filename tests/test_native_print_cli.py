@@ -6,6 +6,8 @@ import itertools
 import json
 import math
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 from advertised_limits import capabilities
@@ -46,7 +48,7 @@ def strokes(pdf,index=0):
         elif token==b'S':
             if path:paths.append(path)
             result.append(dict(width=width,color=color,paths=paths));path=[];paths=[]
-        else:assert token in (b'ri',b'Do',b'SCN',b'J',b'j'),token
+        else:assert token in (b'ri',b'Do',b'SCN',b'J',b'j',b're',b'W',b'n',b'gs'),token
         args=[]
     assert not stack and not args and not path and not paths
     return result
@@ -102,6 +104,17 @@ class NativePrintTests(unittest.TestCase):
             settings=self.settings();settings['antialias']=aa
             _,expected=self.plate_bytes(d,settings)
             pdf=pdf_reader.Pdf(self.export(d,settings));self.assertEqual(page_image(pdf)[1],expected)
+
+    def test_explicit_spot_names_follow_the_plate_bytes_and_cannot_collide(self):
+        doc = self.document(2)
+        before = pdf_reader.Pdf(self.export(doc))
+        doc['swatches']['s0']['pdf_colorant'] = 'Sheet violet'
+        artifact = self.export(doc)
+        self.assertIn(b'/Sheet#20violet', base64.b64decode(artifact['data']))
+        self.assertEqual(page_image(pdf_reader.Pdf(artifact))[1], page_image(before)[1])
+        for bad in ('Inkbolt.s1', 'Cyan', 'None', 'bad\nlabel'):
+            doc['swatches']['s0']['pdf_colorant'] = bad
+            self.assertEqual(self.export(doc, expected=1)['code'], 'INVALID_SWATCH')
 
     def test_declared_spot_alternates_and_calculator_have_independent_color_equations(self):
         d=self.document(4)
@@ -167,6 +180,223 @@ class NativePrintTests(unittest.TestCase):
         s=strokes(pdf)[0];self.assertEqual(s['width'],.25)
         for path in s['paths'][:8]:self.assertAlmostEqual(math.dist(path[0][1],path[1][1]),6,places=8)
         self.assertEqual(a['pages'][0]['physical_points'],[1024*72+24.5,16*72+24.5])
+
+    def test_marked_vector_page_preserves_artwork_forms_inks_and_asymmetric_bleed(self):
+        d = self.document(1, width=128, height=96, ppi=72)
+        board = dict(role='artboard', width=128, height=96, bleed=dict(left=4, right=8, top=3, bottom=5))
+        d['items'] = [
+            dict(id='sheet', content=dict(type='frame', frame=board)),
+            rect('ink', named('s0', tint=.5), parent='sheet', box=(-12, -10, 170, 130)),
+        ]
+        options = dict(artboards=dict(type='ids', ids=['sheet']), include_bleed=True, color='native_inks')
+        request = dict(command='document.export', document=d, format='pdf')
+        plain = pdf_reader.Pdf(self.invoke(dict(request, pdf_options=options)))
+        artifact = self.invoke(dict(request, pdf_options=dict(options, marks={})))
+        marked = pdf_reader.Pdf(artifact)
+        page = marked.pages[0]
+        receipt = artifact['pages'][0]
+        self.assertEqual(page['MediaBox'], [0, 0, 164.5, 128.5])
+        self.assertEqual(page['CropBox'], page['MediaBox'])
+        self.assertEqual(page['BleedBox'], [12.25, 12.25, 152.25, 116.25])
+        self.assertEqual(page['TrimBox'], [16.25, 17.25, 144.25, 113.25])
+        self.assertEqual(receipt['physical_points'], page['MediaBox'][2:])
+        self.assertEqual(receipt['artwork_physical_points'], [140, 104])
+        self.assertEqual(receipt['bleed_box'], page['BleedBox'])
+        self.assertEqual(receipt['marks']['colorant'], 'All')
+        original_content = plain.streams[plain.pages[0]['Contents']]
+        marked_content = marked.streams[page['Contents']]
+        clip = b'q\n1 0 0 1 12.25 12.25 cm\n0 0 140 104 re W n\n'
+        self.assertTrue(marked_content.startswith(clip + original_content + b'Q\nq\n/Marks CS\n1 SCN\n'))
+        self.assertEqual(page['Group'], plain.pages[0]['Group'])
+        self.assertEqual(page['Resources']['XObject'], plain.pages[0]['Resources']['XObject'])
+        # Check the tint applied by each form that references the named separation.
+        spot_paints = []
+        for ref, obj in plain.objects.items():
+            if isinstance(obj, dict) and obj.get('Subtype') == 'Form':
+                self.assertEqual(marked.objects[ref], obj)
+                self.assertEqual(marked.streams[ref], plain.streams[ref])
+                for name, space_ref in obj['Resources'].get('ColorSpace', {}).items():
+                    space = marked.get(space_ref)
+                    if space[:2] == ['Separation', 'Inkbolt.s0']:
+                        self.assertEqual(space, plain.get(space_ref))
+                        self.assertEqual(marked.get(space[3]), plain.get(space[3]))
+                        spot_paints.append(f'/{name} cs\n0.5 scn\n'.encode() in marked.streams[ref])
+        self.assertEqual(spot_paints, [True])
+        self.assertNotIn(b'/Subtype /Image', marked.data)
+        stroke, = strokes(marked)
+        self.assertEqual(stroke['color'][:3], ['Separation', 'All', 'DeviceCMYK'])
+        self.assertEqual(len(stroke['paths']), 20)
+        self.assertEqual(stroke['paths'][0], [('m', [3.25, 17.25]), ('l', [9.25, 17.25])])
+
+    def test_rgb_artwork_calibration_does_not_convert_registration_ink(self):
+        d = self.invoke(dict(command='document.create', id='proof', kind='vector', width=120, height=80))
+        d['items'] = [rect('paint', [30, 100, 215, 255], box=(-10, 0, 145, 60))]
+        for calibrated in (False, True):
+            if calibrated:
+                d['output_profile'] = dict(type='builtin', name='srgb')
+            request = dict(command='document.export', document=d, format='pdf')
+            plain = pdf_reader.Pdf(self.invoke(request))
+            marked = pdf_reader.Pdf(self.invoke(dict(request, pdf_options=dict(marks={}))))
+            page = marked.pages[0]
+            self.assertNotIn('Group', page)
+            self.assertEqual(set(page['Resources']['ColorSpace']), {'Marks'})
+            form_ref, = page['Resources']['XObject'].values()
+            artwork = marked.get(form_ref)
+            self.assertEqual(artwork['Group'], plain.pages[0]['Group'])
+            self.assertEqual(artwork['Resources'], plain.pages[0]['Resources'])
+            self.assertEqual(marked.streams[form_ref], plain.streams[plain.pages[0]['Contents']])
+            self.assertEqual(strokes(marked)[0]['color'][:3], ['Separation', 'All', 'DeviceCMYK'])
+
+    def test_calibrated_marked_pages_follow_painted_spots_in_each_artboard(self):
+        d = self.invoke(dict(command='document.create', id='pages', kind='vector', width=120, height=80))
+        d['output_profile'] = dict(type='builtin', name='srgb')
+        d['swatches'] = {'seal': dict(name='Seal', definition=dict(
+            type='spot', alternate=dict(space='srgb', components=[.125, .375, .875])))}
+        for index in range(3):
+            board = f'page-{index}'
+            d['items'].append(dict(id=board, content=dict(type='frame', frame=dict(
+                role='artboard', width=120, height=80))))
+            d['items'].append(rect(f'seal-{index}', named('seal', tint=.75),
+                                   parent=board, visible=index != 1))
+            d['items'].append(rect(f'process-{index}', [170, 60, 38, 255], parent=board))
+        request = dict(command='document.export', document=d, format='pdf')
+        options = dict(color='native_inks', artboards=dict(type='all'))
+        original = pdf_reader.Pdf(self.invoke(dict(request, pdf_options=options)))
+        marked = pdf_reader.Pdf(self.invoke(dict(request, pdf_options=dict(options, marks={}))))
+        for index, page in enumerate(marked.pages):
+            self.assertNotIn('Group', page)
+            if index == 1:
+                form, = page['Resources']['XObject'].values()
+                space = marked.get(form)['Group']['CS']
+            else:
+                space = page['Resources']['ColorSpace']['ArtworkBlend']
+            self.assertEqual(space[0], 'ICCBased')
+            self.assertEqual(marked.streams[space[1]],
+                             original.streams[original.pages[index]['Group']['CS'][1]])
+            self.assertEqual(strokes(marked, index)[0]['color'][:3], ['Separation', 'All', 'DeviceCMYK'])
+
+        # Each admitted opaque spot remains an ordinary unmarked export when a
+        # later edit requires calibrated backdrop blending or process overprint.
+        for change in ('opacity', 'overprint', 'image'):
+            translucent = copy.deepcopy(d)
+            if change == 'opacity':
+                translucent['items'][1]['opacity'] = .5
+            elif change == 'overprint':
+                translucent['items'][1]['content']['fill']['overprint'] = 'preserve'
+            else:
+                from test_images_cli import canonical
+                pixel = bytes.fromhex('ffeebb80')
+                translucent['assets'] = dict(dot=dict(width=1, height=1,
+                    sha256=hashlib.sha256(canonical(1, 1, pixel)).hexdigest(),
+                    storage=dict(type='embedded', rgba_hex=pixel.hex())))
+                translucent['items'].append(dict(id='alpha', parent='page-0', content=dict(
+                    type='image', asset_id='dot', width=1, height=1, sampling='nearest')))
+            self.invoke(dict(request, document=translucent, pdf_options=options))
+            error = self.invoke(dict(request, document=translucent,
+                                     pdf_options=dict(options, marks={})), 1)
+            self.assertEqual(error['code'], 'UNSUPPORTED')
+            self.assertIn('opaque knockout', error['message'])
+
+    def test_vector_marks_keep_physical_size_when_margin_changes_user_unit(self):
+        d = self.document(0, width=200, height=16, ppi=1)
+        d['items'] = []
+        request = dict(command='document.export', document=d, format='pdf')
+        self.assertEqual(pdf_reader.Pdf(self.invoke(request)).pages[0]['UserUnit'], 1)
+        options = dict(marks=dict(registration=False))
+        marked = pdf_reader.Pdf(self.invoke(dict(request, pdf_options=options)))
+        self.assertEqual(marked.pages[0]['UserUnit'], 2)
+        stroke, = strokes(marked)
+        self.assertEqual(stroke['width'], .25)
+        self.assertEqual(len(stroke['paths']), 8)
+        for start, end in stroke['paths']:
+            self.assertAlmostEqual(math.dist(start[1], end[1]), 6)
+
+    def test_rendered_vector_marks_match_on_every_process_and_spot_plate(self):
+        gs = shutil.which('gs') or shutil.which('gswin64c')
+        if not gs:
+            self.skipTest('Ghostscript is required for the independent plate comparison')
+        try:
+            from PIL import Image, ImageChops
+        except ImportError:
+            self.skipTest('Pillow is required to read the independent TIFF plates')
+        margin_reference = None
+        from test_profiles_cli import linear_profile
+        from test_swatch_profiles_cli import managed
+        cases = [(calibrated, native, False) for calibrated, native in itertools.product((False, True), repeat=2)]
+        cases.append((True, True, True))
+        for calibrated, native, profiled_inks in cases:
+            d = self.invoke(dict(command='document.create', id='proof', kind='vector',
+                                 width=120, height=80, resolution_ppi=72))
+            if calibrated:
+                d['output_profile'] = dict(type='builtin', name='srgb')
+            ink = [30, 100, 215, 255]
+            if native:
+                d['swatches'] = {'seal': dict(name='Seal', definition=dict(
+                    type='spot', alternate=dict(space='srgb', components=[.125, .375, .875])))}
+                ink = named('seal', tint=.75)
+            if profiled_inks:
+                d['output_profile'] = embedded(linear_profile())
+                d['swatches']['seal'] = managed('cmyk', [0, 1, 0, 0], embedded(cmyk_profile()),
+                                                spot=True, untagged='reject')
+            d['items'] = [rect('band', ink, box=(-25, 8, 180, 30)),
+                          rect('footer', [170, 60, 38, 255], box=(7, 55, 98, 14))]
+            with self.subTest(calibrated=calibrated, native=native, profiled_inks=profiled_inks), tempfile.TemporaryDirectory() as root:
+                for variant in ('plain', 'marked'):
+                    options = dict(color='native_inks' if native else 'display')
+                    if variant == 'marked':
+                        options['marks'] = {}
+                    artifact = self.invoke(dict(command='document.export', document=d,
+                                                format='pdf', pdf_options=options))
+                    directory = Path(root) / variant
+                    directory.mkdir()
+                    (directory / 'proof.pdf').write_bytes(base64.b64decode(artifact['data']))
+                    subprocess.run([gs, '-dSAFER', '-dBATCH', '-dNOPAUSE', '-sDEVICE=tiffsep',
+                                    '-r288', '-sOutputFile=sheet.tif', 'proof.pdf'],
+                                   cwd=directory, check=True, capture_output=True, timeout=30)
+                planes = {path.stem[6:-1] for path in (Path(root) / 'marked').glob('sheet(*).tif')}
+                expected = {'Cyan', 'Magenta', 'Yellow', 'Black'}
+                if native:
+                    expected.add('Inkbolt.seal')
+                self.assertEqual(planes, expected)
+                for plane in sorted(planes):
+                    filename = f'sheet({plane}).tif'
+                    with Image.open(Path(root) / 'plain' / filename) as image:
+                        source = image.convert('L')
+                    with Image.open(Path(root) / 'marked' / filename) as image:
+                        sheet = image.convert('L')
+                    self.assertEqual((source.size, sheet.size), ((480, 320), (578, 418)))
+                    artwork = (49, 49, 529, 369)
+                    self.assertIsNone(ImageChops.difference(sheet.crop(artwork), source).getbbox())
+                    if plane == 'Inkbolt.seal':
+                        self.assertEqual(source.getpixel((24, 64)), 64)
+                    sheet.paste(255, artwork)
+                    self.assertEqual({value for _, value in sheet.getcolors(256)}, {0, 255})
+                    if margin_reference is None:
+                        margin_reference = sheet
+                    self.assertIsNone(ImageChops.difference(sheet, margin_reference).getbbox())
+
+    def test_invalid_vector_marks_do_not_publish_a_partial_sheet(self):
+        d = self.invoke(dict(command='document.create', id='marks', kind='vector', width=96, height=72))
+        with tempfile.TemporaryDirectory() as root:
+            output = dict(output_root=root, file_name='sheet.pdf', format='pdf')
+            for options in [dict(marks=dict(crop=False, registration=False)),
+                            dict(marks={}, prepress=self.settings())]:
+                failure = self.invoke(dict(command='document.publish', document=d,
+                                           output=dict(output, pdf_options=options)), 1)
+                self.assertEqual(failure['code'], 'INVALID_REQUEST')
+                self.assertFalse((Path(root) / 'sheet.pdf').exists())
+            d['items'] = [rect('tint', [30, 100, 215, 128])]
+            for profile in (None, dict(type='builtin', name='srgb')):
+                d['output_profile'] = profile
+                failure = self.invoke(dict(command='document.publish', document=d,
+                                           output=dict(output, pdf_options=dict(marks={}))), 1)
+                self.assertEqual(failure['code'], 'UNSUPPORTED')
+                self.assertIn('opaque knockout', failure['message'])
+                self.assertFalse((Path(root) / 'sheet.pdf').exists())
+            d['output_profile'] = None
+            receipt = self.invoke(dict(command='document.publish', document=d, output=dict(
+                output, pdf_options=dict(color='native_inks', marks={}))))
+            self.assertEqual(receipt['pages'][0]['marks']['colorant'], 'All')
 
     def test_print_mark_advertised_bounds_and_defaults_are_inclusive(self):
         bounds = capabilities()['pdf']['mark_limits']; d = self.document(0, ppi=1)

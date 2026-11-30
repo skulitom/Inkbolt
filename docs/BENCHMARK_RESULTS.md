@@ -1,49 +1,1605 @@
 # Recorded agent evaluation results
 
-The latest [request-guidance follow-up](#b10b17b19-at-447bbc2-request-guidance-follow-up)
-passes 3/5 photograph workflows versus 5/5 baseline, 4/5 lost-response workflows,
-and 4/5 interrupted-job workflows. It retains every failure and establishes no
-general efficiency gain from the new diagnostics. Earlier batches below remain
-separate; no prompt versions or attempts are pooled.
+## Results by task
 
-Five-pair evaluations now cover B01-B16, with separate smaller-model pilots.
-Five additional native attempts each cover B17/B18; those recovery tasks have no
-applicable baseline. Both pass 5/5 artifact checks, but two B17 receipt-format
-failures leave its complete workflow at 3/5. B18 passes its full workflow 5/5.
-Eleven tasks matched baseline artifact success with higher median token use.
-Photo repair and mixed composition each passed 3/5 with Inkbolt versus 5/5 with
-the baseline. Layout variants passed 5/5 in both arms at 9.17x median token use
-with Inkbolt after tested judge corrections. Resource repair passed 5/5 in both
-arms at 4.83x tokens; version-2 text repair passed 5/5 in both at 4.47x.
-After PDF-judge corrections, print artifacts pass 5/5 with
-Inkbolt and 4/5 with the baseline. Two Inkbolt receipt-selection failures leave
-its complete workflow at 3/5; this small sample establishes no reliability advantage.
-The evidence below preserves failures, judge corrections and exact build
-identities. Five B19 attempts failed the protocol gate; four nevertheless passed
-all nine independent artifact/recovery checks. B20's first five-pair batch passed
-0/5 native workflows versus 5/5 baseline workflows; native artifact judging
-stopped at prerequisites, leaving its quality unjudged. B19 accepted-trial
-coverage, B20 source-preservation failures, further smaller-model trials and the separate
-sister-project comparison remain open. These batches are not full-suite acceptance.
+On one Inkbolt 0.85.1 executable, agents passed all 100 workflows in the
+standard five-trial batches. The no-engine baseline passed 82 of 85 applicable
+deliveries. Three print PDFs omitted a required color setting. Five additional
+Inkbolt attempts failed because the client could not start the interrupted-export
+bridge. Including those attempts gives 100 successes in 105 started Inkbolt
+trials. The baseline used fewer median tokens on all 17 comparable tasks.
+[Twenty-task comparison and retained failures](#twenty-tasks-on-one-inkbolt-build)
 
-The later [B19/B20 guidance pilots](#b19b20-at-1d5b960-guidance-pilots-and-observation-corrections)
-pass the protocol gates. B19 still fails exact retained-record checks; B20 passes
-both arms after tested judge corrections. These single attempts stay separate
-from the earlier five-trial batches.
+Both arms used Codex CLI 0.160.0 with the externally selected `gpt-6.1-sol`
+and medium reasoning on Windows. The baseline used resvg 0.47.0 and Pillow
+12.3.0. Each task used the same prompt, fixtures and client settings across
+arms. The linked-graphic task also used the same video consumer. The table
+gives the standard five-trial batches. Smaller-model and instruction experiments
+are reported separately below. [Comparison with Cutbolt](BENCHMARK_COMPARISON.md)
 
-The [separate follow-up at f61d952](#b19b20-at-f61d952-recovery-pilot-and-five-pair-handoff-follow-up)
-passes 3/5 complete B20 native workflows versus 5/5 baseline after one further
-judge correction, at 3.79x median tokens. Its B19 pilot passes all independent
-checks but fails the protocol gate. Prior attempts and original scores remain
-retained; no batches or prompt versions are pooled.
+| Task | Inkbolt artifact | Inkbolt workflow | Baseline passes | Median tokens, Inkbolt / baseline | Evidence |
+| --- | ---: | ---: | ---: | ---: | --- |
+| B01 Labelled diagram | 5/5 | 5/5 | 5/5 | 110,522 / 42,491 | [0.85.1 diagram trials](#diagram-svg-and-recovery-trials-on-0851) |
+| B02 Aligned icon sheet | 5/5 | 5/5 | 5/5 | 176,022 / 55,384 | [Aligned icon sheets on 0.85.1](#aligned-icon-sheets-on-0851) |
+| B03 Edit a 5,000-object layout | 5/5 | 5/5 | 5/5 | 266,993 / 70,417 | [5,000-object layouts on 0.85.1](#large-layouts-and-shared-palettes-on-0851) |
+| B04 Revise imported vector artwork | 5/5 | 5/5 | 5/5 | 185,397 / 59,300 | [0.85.1 SVG receipt recheck](#diagram-svg-and-recovery-trials-on-0851) |
+| B05 Recolor a shared palette | 5/5 | 5/5 | 5/5 | 204,832 / 41,573 | [Shared palettes on 0.85.1](#large-layouts-and-shared-palettes-on-0851) |
+| B06 Repair linked text overflow | 5/5 | 5/5 | 5/5 | 293,389 / 76,247 | [Linked text on 0.85.1](#linked-text-and-foreground-masks-on-0851) |
+| B07 Multilingual typography | 5/5 | 5/5 | 5/5 | 298,013 / 214,257 | [Typography on 0.85.1](#multilingual-typography-on-0851) |
+| B08 Mask a foreground region | 5/5 | 5/5 | 5/5 | 287,596 / 44,219 | [Foreground masks on 0.85.1](#linked-text-and-foreground-masks-on-0851) |
+| B09 Retouch a local defect | 5/5 | 5/5 | 5/5 | 281,627 / 43,023 | [Local image repair on 0.85.1](#local-image-repair-on-0851) |
+| B10 Edit a multi-megapixel photo | 5/5 | 5/5 | 5/5 | 460,584 / 75,451 | [16-bit photo edits on 0.85.1](#editing-a-16-bit-photo-on-0851) |
+| B11 Revise a mixed composition | 5/5 | 5/5 | 5/5 | 362,423 / 58,323 | [Masked compositions on 0.85.1](#revising-a-masked-composition-on-0851) |
+| B12 Generate layout variants | 5/5 | 5/5 | 5/5 | 431,810 / 61,895 | [Layout variants on 0.85.1](#selecting-and-restoring-layout-variants-on-0851) |
+| B13 Deliver transparent artwork | 5/5 | 5/5 | 5/5 | 134,535 / 41,369 | [0.85.1 source build](#transparent-screen-artwork-on-0851) |
+| B14 Deliver a print page | 5/5 | 5/5 | 2/5 | 712,198 / 94,435 | [Native print controls on 0.85.1](#native-print-controls-on-0851) |
+| B15 Repair resource bindings | 5/5 | 5/5 | 5/5 | 262,081 / 56,846 | [Resource repair on 0.85.1](#repairing-broken-image-bindings-on-0851) |
+| B16 Repair a text layout | 5/5 | 5/5 | 5/5 | 345,850 / 129,980 | [Text repair on 0.85.1](#repairing-an-overflowing-text-frame-on-0851) |
+| B17 Recover a lost response | 5/5 | 5/5 | n/a | 263,170 / n/a | [0.85.1 recovery trials](#diagram-svg-and-recovery-trials-on-0851) |
+| B18 Resolve conflicting edits | 5/5 | 5/5 | n/a | 237,154 / n/a | [Conflict recovery on 0.85.1](#twenty-tasks-on-one-inkbolt-build) |
+| B19 Recover an interrupted export | 5/5 | 5/5 | n/a | 640,407 / n/a | [5/10 including bridge failures](#twenty-tasks-on-one-inkbolt-build) |
+| B20 Revise a linked video graphic | 5/5 | 5/5 | 5/5 | 751,340 / 326,774 | [Linked delivery on 0.85.1](#twenty-tasks-on-one-inkbolt-build) |
 
-The later B03/B16 discovery follow-up passes 5/5 per task in both arms, while
-Inkbolt still uses 4.62x/5.20x baseline median tokens. Its before/after signal is
-mixed; see the [follow-up](#b03b16-at-d34851e-nested-discovery-follow-up).
+Artifact checks cover the requested delivery and source preservation. A complete
+Inkbolt workflow also requires the specified editing history, receipts or
+recovery behavior. Baseline artifact and workflow counts coincide in these
+batches. B17–B19 exercise engine-specific recovery and have no baseline arm.
 
-A preliminary B16 batch exposed a default-field judge bug and underspecified
-recipe types. Its retained failures and correction are recorded below, separately
-from the completed matched prompt-version-2 batch.
+Token medians use every observed usage in each standard batch, including failed
+deliveries, and count cached input once. Five successes in five trials give a
+95% Wilson interval of 56.6%–100%. Each of the 185 completed client turns has a
+timestamp for a file subsequently accepted by the preview judge. Inference-call
+counts and engine-only memory across the suite remain open. [Comparison policy](BENCHMARK_COMPARISON.md)
+
+In B01, both arms delivered five accepted editable diagrams once the prompt
+specified how to supply the font and position the labels. The earlier baseline
+scored 0/5 on source-format checks despite producing the requested pixels.
+[Original diagrams and rendering check](#b01-source-rendering-check)
+
+In B07, all ten completed attempts rendered the expected pixels and reported
+the correct glyph and cluster order. In B14,
+all ten previews passed. Three baseline PDFs omitted the explicit black point
+compensation setting required for print delivery.
+
+The [smaller-model transparent PNG trial](#transparent-screen-delivery-with-luna),
+[five-pair smaller-model diagram evaluation](#b01-with-luna),
+[three five-pair 50 MP photo evaluations](B10_LARGE.md#five-matched-windows-trials) and [earlier evaluations](#b02-at-c7d9f30-initial-five-matched-icon-sheet-trials)
+retain their own attempts. In the focused text-repair follow-up, median Inkbolt
+token use was 35.8% lower than in the preceding essentials batch and 2.94 times
+the fresh baseline's median. [Text-repair evaluation](BENCHMARK_CLI_EXAMPLES.md)
+
+## Twenty tasks on one Inkbolt build
+
+The public cohort importer reran the independent judges on all 185 captured
+workspaces. It reproduced every verdict, check, client token count and
+observed preview time. Seventeen tasks provided five matched pairs each. The
+three recovery tasks provided five Inkbolt trials each. An independent audit
+traced each workspace to its original run and checked its prompt contract,
+transcript, candidate, client settings and conditions. The trials ran over
+several days on a shared Windows host. [Replay instructions](BENCHMARK_DRIVER.md#replay-tasks-captured-in-separate-runs)
+
+| Task and arm, five trials | Median shell commands | Median shell output, bytes | Median seconds to client observation of an accepted preview | Median solve time, seconds |
+| --- | ---: | ---: | ---: | ---: |
+| B18 conflicting edits, Inkbolt | 9 | 47,514 | 70.0 | 86.7 |
+| B19 interrupted export, Inkbolt with working bridge | 19 | 229,801 | 91.1 | 148.0 |
+| B20 linked graphic, Inkbolt | 15 | 161,406 | 130.0 | 203.6 |
+| B20 linked graphic, no engine | 15 | 74,111 | 101.8 | 124.9 |
+
+The preview column uses the same client clock throughout. The recovery bridge
+also observed a verified preview in all five B19 runs, at a median 80.8 seconds.
+The handoff bridge observed one in three B20 Inkbolt runs, at a median 121.0
+seconds. In both other runs the client observed the accepted file.
+
+For B18, all five agents rejected the stale proposal and retained the other
+writer's edit. Copies of all five final session databases then underwent a
+second conflict on both Windows and Linux. After explicit resource rebinding,
+both systems rejected the stale edit and replayed the fresh commit receipt.
+All 40 historical and revised previews matched the expected pixels. The five
+original databases remained byte-identical. [Conflict task](../tools/benchmark_prompts/B18.md)
+
+For B19, five clients reported 57,523–74,447 tokens apiece while trying to
+start the bridge. Windows denied access to its Python interpreter. They made zero engine
+calls. Repeating with the previously verified interpreter recovered all five
+exports under the original interruption, cancellation and no-overwrite checks.
+That gives 5/10 for B19 across both batches. B07 also retained two Inkbolt
+and one baseline provider refusals before a completed turn. B12 retained one
+such baseline refusal. [Interrupted-export task](../tools/benchmark_prompts/B19.md)
+
+For B20, all ten agents preserved the old delivery and published the revised
+animation. The judge decoded both timelines and checked the frame samples and
+timing. All five Inkbolt runs also verified the pinned successor, explicit
+consumer revision, undo and retry. Windows and Linux subsequently reopened
+each pair of pinned Inkbolt deliveries and produced an identical third
+revision. A native Linux reader independently checked every frame of all
+45 movies across both arms. [Linked-graphic task](../tools/benchmark_prompts/B20.md) · [Cross-platform handoff checks](HANDOFF.md#revising-a-windows-delivery-on-linux)
+
+**Where Inkbolt costs more.** The preset losing-task rule flagged B01–B13,
+B15, B16 and B20. Both arms passed all five artifacts on each of these 16
+tasks. Median Inkbolt tokens were at least twice baseline on 15 of them.
+B07 was the exception at 1.39×. B14 favored Inkbolt on print correctness,
+5/5 to 2/5. Only two print pairs had successful artifacts on both sides, too
+few for the five-pair cost rule. B17–B19 have no baseline counterpart.
+[Decision rule](BENCHMARK_COMPARISON.md#fixed-comparison-policy)
+
+| Measurement on the same 85 applicable attempts per arm | Inkbolt | No engine |
+| --- | ---: | ---: |
+| Accepted deliveries | 85 | 82 |
+| Input plus output tokens, total | 29,309,239 | 7,524,177 |
+| Shell commands, total | 981 | 376 |
+| Shell commands with nonzero exit | 49 | 6 |
+| Shell output, UTF-8 bytes | 12,047,729 | 1,340,394 |
+| Direct MCP calls | 0 | 0 |
+| Median seconds to client observation of an accepted preview | 65.3 | 35.2 |
+| Median solve time, seconds | 92.8 | 44.5 |
+| Median peak committed bytes for the Windows client process tree | 143,134,720 | 118,337,536 |
+
+Client memory includes the launcher and its children. Shell exits can include
+intentional probes. The controlled Inkbolt bridges additionally observed native
+engine calls, retries and process memory on B19 and B20.
+
+B12 had the largest paired token ratio at 6.98×. Commands containing schema
+lookups returned 615,994 of its 739,117 shell-output bytes. The follow-up
+measured the cost of finding the operations needed for this task.
+[B12 standard trials](#selecting-and-restoring-layout-variants-on-0851) · [Focused lookup experiment](#finding-the-layout-variant-operations)
+
+| Retained identity | SHA-256 |
+| --- | --- |
+| Evaluated Windows engine | `277681785bf7f47bc155bad7ef9c6bd3ffd2139f987cc801923a627bfd79db39` |
+| Rejudged Inkbolt report | `dbfbb8b34f14b27202e9ea9ae8fab864e1a7ce751769ec3fe55f12f93e7d1bd7` |
+| Rejudged baseline report | `83465a555c0cf3a37f96bce119769b5b4bd12edd35e9c658d3b1ec5fbcf0215a` |
+| Matched comparison at `6d6b28d` | `12cd324c628c2aa171cf9183b68d520ede34fbe043577eea8e7f5ea09a311c7d` |
+| Original acquisition manifests and capture audit | `d3347f2e611ad1c421f2bca08d4504492343fa9dd1a9deaf6c4075de31223b79` |
+| B20 Linux decode audit, PyAV 14.2.0 | `c71b5c94db3e8929f8bb2275e99d6e3b1a72b0413872303e58f9ef12b606a55e` |
+
+## Finding the edits for a foreground mask
+
+Ten fresh B08 trials used the original masking prompt and the same client,
+model settings, fixtures and judges as the standard task. Five used an
+optimized Windows build from `47fea38`. Five used that source with the
+new operation lookup and its discovery text. The starting condition
+alternated within each pair. All ten agents chose the CLI.
+[Original masking task](../tools/benchmark_prompts/B08.md) · [Decision recorded before the trials](https://github.com/skulitom/Inkbolt/commit/7bdbd4d42ac19ee94b15a360d1f13300be255d89)
+
+| Five attempts per condition | Original discovery | With operation lookup |
+| --- | ---: | ---: |
+| Complete workflows | 5/5 | 5/5 |
+| Median input plus output tokens | 275,822 | 222,799 |
+| Median shell commands | 10 | 8 |
+| Median shell output plus serialized MCP replies, bytes | 73,183 | 57,394 |
+| Median seconds to client observation of an accepted preview | 51.0 | 47.6 |
+| Median solve time, seconds | 72.5 | 72.0 |
+
+Each candidate agent searched both `mask` and `selection`. The lookups
+returned 820 and 796 bytes respectively on Windows and Linux, excluding
+the newline. Each control agent requested the 9,850-byte operation outline
+at least once. Candidate agents completed the task without fetching it.
+Median tokens fell 19.2% and median response bytes fell 21.6%. Both fell
+in every pair. The result supports keeping the lookup for this workflow.
+[Operation lookup](AGENT_DISCOVERY.md#focused-schemas)
+
+All ten captures reproduced their verdicts on replay. On Windows and Linux,
+an independent polygon check found the expected 56 selected pixels in every
+snapshot. Each historical image retained the original 256 pixels. Moving
+the reopened layer two pixels also moved its mask, kept the selection fixed
+and preserved the original layer samples. These ten trials are additional
+to the standard twenty-task comparison. Trial and artifact audit SHA-256
+`10b2fe41b5dae673c38b4614d9c8b03c898272a43f96fd57f8734d54ef7f543b`.
+
+## When agents declare the PNG pixel format
+
+The original twenty-task run contains 16 complete rejection replies from
+11 Inkbolt attempts on B03, B05, B06, B08 and B09. Agents explicitly
+requested 8-bit RGBA PNGs. Some also specified straight alpha. Inkbolt
+already wrote those pixels by default. The agents recovered and finished
+all 11 tasks. The counts come from complete JSON replies visible in shell
+output, so they cover the observed failures.
+
+With the explicit settings enabled, Windows and Linux each republished 20
+images from the original and edited documents in those attempts. Every PNG
+matched the default export byte for byte on both hosts, and its decoded
+pixels matched the previously judged preview. Each second publication to
+the same path returned `OUTPUT_EXISTS` and preserved the file. This replay
+measures request compatibility. The original token and timing figures above
+still describe the original model trials. [PNG settings](IMAGE_IO.md#export)
+
+## Finding the layout-variant operations
+
+Five fresh agents received the standard B12 task. Five received the same
+task plus a short hint naming the variant definition, binding fields and
+dataset-selection lookups. The experiment alternated the starting condition
+within each pair and held the Windows executable, client settings, original
+task, fixtures and judges fixed. The guide is now available to agents and
+scripts working with editable datasets. [Tested lookups](VARIANTS.md#define-select-and-export)
+
+| Five attempts per condition | Standard task | With hint |
+| --- | ---: | ---: |
+| Complete workflows | 5/5 | 5/5 |
+| Median input plus output tokens | 528,656 | 355,207 |
+| Median shell commands | 14 | 11 |
+| Median shell output plus serialized MCP replies, bytes | 105,716 | 82,162 |
+| Median seconds to client observation of an accepted preview | 76.2 | 79.9 |
+| Median solve time, seconds | 124.7 | 110.4 |
+
+Tokens fell in all five pairs, by 32.8% at the median. Response volume fell
+in four pairs, by 22.3% at the median. This met the preset rule for keeping
+the task-specific guidance. The first accepted preview came 3.8 seconds
+later at the median. All ten agents used the CLI. None issued the exact
+nested binding selector as literal command text. The trial measured the
+effect of the combined hint and cannot assign the savings to that selector.
+
+All ten captures passed on replay. Windows and Linux independently checked
+the pixels of all three artboards per trial, verified the restored base, then changed
+the inherited image position in a copy. The revised square retained its own
+label and image. The three suggested CLI lookups returned byte-identical
+JSON on both platforms. Their sizes, excluding the newline, were 8,701 bytes
+for the definition, 581 for bindings and 333 for selection. These ten
+experimental trials are separate from the standard twenty-task comparison.
+Trial, traffic and cross-platform audit SHA-256
+`ef5a65fb74831d937721c949a30d423bfd946b22ede0cbdb58ef95aceb4ef1d8`.
+
+## Repairing an overflowing text frame on 0.85.1
+
+All ten agents widened the text frame from 12 to 24 pixels and retained both
+letters, the original font and the unrelated green rectangle. Every reviewed
+preview matched the final delivery pixel for pixel, and each recorded
+preflight hash matched its PNG. All five Inkbolt agents also retained the
+original revision and the committed one-operation repair.
+[Text repair task](../tools/benchmark_prompts/B16.md)
+
+| Median per attempt | Inkbolt | No engine |
+| --- | ---: | ---: |
+| Input plus output tokens | 345,850 | 129,980 |
+| Shell commands | 11 | 6 |
+| Shell output, UTF-8 bytes | 76,954 | 6,294 |
+| Seconds to first verified preview | 76.7 | 64.4 |
+| Solve time, seconds | 104.3 | 86.0 |
+
+Each Inkbolt agent's largest shell reply came from a command containing a
+schema lookup. Together those commands returned 287,110 of the
+390,135 shell-output bytes across the five attempts.
+
+Each saved Inkbolt document was reopened on Windows and Linux. Adding a
+third letter made the frame overflow again. Both hosts identified the text
+item, accepted a 36-pixel width and rendered the three expected glyphs
+without moving the rectangle. The second edit used a copy of each document.
+
+At this intermediate milestone the combined replay covered 165 judged
+attempts on seventeen tasks. B16 capture and replay audit SHA-256
+`a90e37f53d8a508c68f297d50affc6f2cba04d85b62dd5a03eb785c574da65b9`.
+Combined audit SHA-256 `2b4a8c40e0fe1624229d27f9114f743236683cf1142c75fc9f458d42ac65217a`.
+
+## Repairing broken image bindings on 0.85.1
+
+All five Inkbolt agents and all five baseline agents located one corrupt
+resource and one missing resource. Both arms rebuilt the exact cache files
+from the original PNGs in a new directory and retained the damaged directory.
+All ten delivered previews matched the expected blue and green panels.
+[Resource repair task](../tools/benchmark_prompts/B15.md)
+
+| Median per attempt | Inkbolt | No engine |
+| --- | ---: | ---: |
+| Input plus output tokens | 262,081 | 56,846 |
+| Shell commands | 18 | 3 |
+| Shell output, UTF-8 bytes | 55,008 | 1,843 |
+| Seconds to first verified preview | 78.3 | 38.1 |
+| Solve time, seconds | 96.1 | 41.4 |
+
+Each Inkbolt agent reviewed and committed a resource directory change with
+the document's artwork intact. All used the CLI. In a separate Windows and
+Linux check, each saved document reopened against fresh copies of both
+directories. Changing one byte of the second repaired image made the check
+identify precisely `/assets/asset-1` as corrupt. Restoring the byte cleared
+the error and the historical directory still reported both original issues.
+
+That combined replay covered 155 judged attempts on sixteen tasks using one
+Inkbolt executable. B15 capture and replay audit SHA-256
+`6adf931f9e4de615dfe0140823ba40f5c9496958c7f4b79fb81298bd194f4d2c`.
+Combined audit SHA-256 `045d23161176c746348c2bc95fd738b69da39ea247561b0eb5b3532fdd1c83e2`.
+
+## Selecting and restoring layout variants on 0.85.1
+
+All five Inkbolt agents and all five baseline agents published wide, square
+and tall layouts from one shared text and image component. An independent
+pixel check used the original font's glyph outline and advance, the supplied
+images and the requested positions. All 30 PNGs matched. Every agent
+restored the original base and retained the square layout's parent dataset.
+[Task, source controls and requested dimensions](../tools/benchmark_prompts/B12.md)
+
+| Median per judged attempt | Inkbolt | No engine |
+| --- | ---: | ---: |
+| Input plus output tokens | 431,810 | 61,895 |
+| Shell commands | 11 | 3 |
+| Shell output, UTF-8 bytes | 115,840 | 5,710 |
+| Seconds to first verified preview | 90.8 | 37.6 |
+| Solve time, seconds | 117.4 | 44.5 |
+
+The same Windows client and settings ran both arms. One additional baseline
+launch hit provider capacity before it ran a command or produced artwork.
+Its replacement kept the same task contract. Capture replay reproduced all
+ten judged outcomes and their usage. All five Inkbolt agents used the CLI.
+Commands containing schema lookups accounted for 615,994 of their 739,117
+shell-output bytes. Each agent's largest reply came from such a command.
+The largest, 231,536 bytes, included ten full document-type lookups.
+
+In a follow-up edit on Windows and Linux, each of the five restored Inkbolt
+documents accepted a change to the parent image position. After removing
+the child's position override, its square layout picked up the new position
+and kept its own text and orange image. All ten previews matched the
+independently calculated pixels.
+
+That combined replay covered 145 judged attempts on fifteen tasks using one
+Inkbolt binary. Five tasks still used earlier binaries. B12 capture and replay
+audit SHA-256 `8f42f5d60d2f6507f142e90133bdd20666c44c9242885fb617b2ebf4e3e556e8`.
+Combined audit SHA-256 `a15dd55d54fbf40a3db003a22823fa9eeb1bc93e02cd9a40d97285895e3dab01`.
+
+## Revising a masked composition on 0.85.1
+
+Five Inkbolt agents and five baseline agents changed only the shadow offset
+in a 32 × 24 composition. An independent calculation using the original
+image, fill alpha, group mask and opacity matched every delivered pixel.
+The change affected 100 of the 768 pixels. All five Inkbolt agents also
+recovered the original preview from the saved revision.
+[Shared task and required editing controls](../tools/benchmark_prompts/B11.md)
+
+| Median per attempt | Inkbolt | No engine |
+| --- | ---: | ---: |
+| Input plus output tokens | 362,423 | 58,323 |
+| Shell commands | 10 | 3 |
+| Shell output, UTF-8 bytes | 103,764 | 602 |
+| Seconds to first verified preview | 70.7 | 38.8 |
+| Solve time, seconds | 94.8 | 47.6 |
+
+The Inkbolt trials ran first on Windows, followed by the baseline trials
+with the same client settings. All five Inkbolt agents used the CLI.
+Commands that included a schema lookup produced 446,406 of their 518,307
+shell-output bytes. In each trial the largest reply came from such a command.
+Several commands grouped lookups with other work.
+
+In a separate follow-up on Windows and Linux, each of the five saved
+Inkbolt documents accepted a second edit moving the source image three pixels
+right and two down. The mask, shadow and other objects retained their
+settings. All five new previews on each platform matched an independent
+calculation, including the newly transparent pixels at the canvas edges.
+[Earlier trials that exposed unwanted layer locks](#mixed-composition-with-a-movable-source-layer)
+
+That combined replay covered 135 genuine attempts on fourteen tasks. Six
+standard tasks still used earlier builds. B11 trial and replay audit SHA-256
+`7cfbec5ad06f7438fe2baf05baef16d270e0c12a78f8556013187dea4feb060b`.
+Combined audit SHA-256 `a790b614425ae149dd2d7b0046dabfd99c1d742168d6e1da0cc14bbd0b940172`.
+
+## Editing a 16-bit photo on 0.85.1
+
+Ten agents cloned the requested 12 × 14 patch in a 1920 × 1080 RGBA16
+photo. An independent TIFF decoder and sample comparison confirmed all 168
+repaired pixels, all 2,073,432 untouched pixels and every pixel of the
+focused PNG preview in both arms. The five Inkbolt agents also retained
+the original TIFF and all four editable revisions. Checking all 135 native
+tiles at each revision found the same four tile replacements in every edit
+and redo. One saved session also reproduced all four TIFFs on Linux.
+[Move the photo and its history between machines](SESSION_BACKUPS.md#moving-a-16-bit-image-with-stored-tiles)
+
+| Median per attempt | Inkbolt | No engine |
+| --- | ---: | ---: |
+| Input plus output tokens | 460,584 | 75,451 |
+| Shell commands | 15 | 3 |
+| Shell output, UTF-8 bytes | 1,127,642 | 302 |
+| Seconds to first verified preview | 103.9 | 64.0 |
+| Solve time, seconds | 151.2 | 71.3 |
+
+The five Inkbolt trials ran first, followed by the five baseline trials,
+on the same Windows host and with the same client settings. Each agent used
+the CLI. All ten passed the 256 MiB memory check. The largest single-process
+peak commit in each owned client tree ranged from 74.95 to 99.15 MiB for
+Inkbolt and 66.64 to 93.54 MiB for the baseline. The measurement includes
+the launcher, client and tools. Linux peak commit remains unmeasured.
+[Separate 50 MP photo benchmark](B10_LARGE.md#five-matched-windows-trials)
+
+Four Inkbolt transcripts recorded a shell reply over 1 MiB containing the
+proposed edit's hex-encoded tiles. The task requires the full review on
+disk. In a separate scripted check on the first agent's source document,
+`review_output` reduced the Windows CLI reply from 1,073,816 to 1,041
+bytes and the Linux reply from 1,073,684 to 954 bytes. Each saved file
+contained the full review. Applying the returned proposal produced the same
+edited tile manifest as the agent. [Save a review to a file](SESSION_PROPOSALS.md#save-the-review-to-a-file)
+
+Replaying all 125 genuine attempts in the thirteen standard tasks
+reproduced their verdicts and recorded usage. At that stage seven tasks still
+used earlier executables. B10 trial and replay audit SHA-256
+`41e7f83bf36ebe5bf94c6ebb7033336498f484d27f797ddd3d1fc43e3b0b7c7d`.
+Independent sample check SHA-256 `3b9dd8b39101e2b17220b2287f8bc0cefa98544980735c4f19e00c397cfa46e4`.
+Combined audit SHA-256 `a31c50f352b08dc59b2db6f1b5f19009f0dcb19da46301cd852d9218127d3ab6`.
+
+## A focused lookup during local image repair
+
+Ten fresh agents repaired the same four pixels with Inkbolt 0.85.1.
+Five received the standard task. Five also received the 246-byte retouch
+example from the discovery guide. Each agent chose its own tools. The
+experiment alternated which condition went first in each pair, using
+the same executable, client, model settings, fixture and judge. All ten
+captures passed on replay. An independent check compared every pixel
+in each saved editable layer, repaired preview and original revision.
+[Example supplied to agents](https://github.com/skulitom/Inkbolt/blob/bc3d238293f91b742e43e9accb9055b9f4a58c4c/docs/AGENT_DISCOVERY.md#focused-schemas)
+
+| Median per attempt | Standard task | With focused lookup |
+| --- | ---: | ---: |
+| Complete workflows | 5/5 | 5/5 |
+| Input plus output tokens | 230,610 | 266,146 |
+| Shell commands | 9 | 9 |
+| Shell output, UTF-8 bytes | 53,381 | 52,286 |
+| Shell output plus serialized MCP replies, bytes | 53,381 | 52,660 |
+| Seconds to first verified preview | 45.6 | 33.2 |
+| Solve time, seconds | 80.7 | 84.7 |
+
+The earlier median preview came with 15.4% higher median token use. Token
+use rose in four pairs. The preset decision required lower medians for
+both tokens and shell output with all workflows passing. Keep the lookup
+available in the guide and leave the default instructions as they are.
+These ten attempts are a separate experiment from the standard benchmark.
+
+One agent given the example made 21 direct MCP calls. It used the intended
+retouch selector and also requested several complete command schemas. Its
+shell returned 8,082 bytes and its MCP calls returned another 115,300 bytes
+of serialized replies. All nine other agents used the CLI alone for Inkbolt.
+
+Replaying that agent's eleven schema lookups with
+`response_format:"structured"` preserved every structured result and
+error flag. The tool results totaled 44,059 bytes, down from 89,522
+with the default format. Windows and Linux returned the same results
+and sizes. This scripted check counts compact UTF-8 tool-result JSON
+before client serialization. It measures transport savings only.
+[MCP response formats](AGENT_INSPECTION.md)
+
+Trial and replay audit SHA-256 `efe78c1a9b4909059ddbbbc2af765c8a1fa9d38ad534223c8fa20b953c10c37e`.
+Independent pixel and paired checks SHA-256 `2562d9d1cdf9a65187446cf52a7e6bea3c0aadb47ac04f7fc0462ab5ef73dae7`.
+
+## Local image repair on 0.85.1
+
+All ten agents cloned the original 2 × 2 patch onto the four defective
+pixels. A separate check reconstructed the patch from the original and
+compared it with every pixel in each editable layer and PNG preview.
+All 252 pixels outside the patch stayed unchanged. Each
+Inkbolt agent also reopened the damaged revision and delivered its
+original pixels.
+
+| Median per attempt | Inkbolt | No engine |
+| --- | ---: | ---: |
+| Input plus output tokens | 281,627 | 43,023 |
+| Shell commands | 9 | 2 |
+| Shell output, UTF-8 bytes | 69,583 | 2,430 |
+| Seconds to first verified preview | 61.8 | 23.8 |
+| Solve time, seconds | 99.5 | 27.5 |
+
+Both arms used the same external client configuration as the linked-text
+and mask trials. The five Inkbolt attempts ran first. Local verification
+overlapped some attempts. Replaying the ten captures reproduced the
+verdicts and recorded usage. In each of the five Inkbolt trials, the largest
+shell reply came from a command that included a schema lookup. Across the
+linked-text, mask and retouch tasks this held for all 15 agents. Commands
+mentioning schema lookup produced 1,030,186 of their 1,262,527 shell-output
+bytes. Some also ran other commands. On the same release, requesting the
+single `retouch` operation schema described the clone operation, sampling
+and transform in a 1,918-byte CLI reply, including the response envelope
+and excluding the newline. The [five-pair follow-up](#a-focused-lookup-during-local-image-repair) measured what happened when agents received that request.
+
+At this stage the combined replay covered twelve tasks and 115 genuine
+attempts on one executable. All 60 Inkbolt workflows passed. The baseline passed 52
+of 55 applicable attempts. Its three failures were on print delivery.
+Lost-reply recovery requires an Inkbolt receipt and has no baseline arm.
+Eight standard tasks still used earlier binaries.
+
+Capture and replay audit SHA-256 `033e32bd68b95b3dc890de7c5abd500dfa3861c5decab2935e4793b43f4be6bb`.
+Independent image check SHA-256 `a51f55e9c4945f72ff93a0ab68f13c7c87917a85108879ef5d8998abe990ae4e`.
+Combined audit SHA-256 `f46e4f114f45783fb375bc0370a6b495c1e5d2c6019acd0029dc1ad82c97553f`.
+
+## Linked text and foreground masks on 0.85.1
+
+Five Inkbolt agents and five baseline agents repaired the linked story. All
+ten identified the first overflowing character at offset 8 and preserved the
+twelve characters, their reading order, the font and the unrelated artwork.
+An independent check read the five saved session databases, checked their
+state hashes and matched both revisions to the source and delivery. All ten
+previews and five fresh baseline SVG renders matched the expected glyphs at
+every pixel.
+
+On the mask task, all ten retained the full 16 × 16 layer. A separate
+point-in-polygon check found the same 56 selected pixels in every delivered
+selection and mask. Each preview hid the other 200 pixels. All five Inkbolt
+sessions also reopened the original unmasked layer.
+
+| Median per attempt | Text, Inkbolt | Text, no engine | Mask, Inkbolt | Mask, no engine |
+| --- | ---: | ---: | ---: | ---: |
+| Input plus output tokens | 293,389 | 76,247 | 287,596 | 44,219 |
+| Shell commands | 10 | 4 | 9 | 3 |
+| Shell output, UTF-8 bytes | 84,291 | 6,460 | 77,851 | 2,543 |
+| Seconds to first verified preview | 65.4 | 31.9 | 61.7 | 33.7 |
+| Solve time, seconds | 82.1 | 49.8 | 91.0 | 38.1 |
+
+The trials used the same optimized 0.85.1 Windows binary, external model
+settings and baseline programs as the earlier icon-sheet trials. Within
+each task, the five Inkbolt attempts ran first. Host and network load varied
+and local verification overlapped some solves. Both tasks cost more tokens
+with Inkbolt in these batches.
+
+In all ten Inkbolt transcripts, the largest shell reply came from a command
+that included a schema lookup. Those commands accounted for 347,321 of
+446,974 shell-output bytes on text and 326,179 of 387,641 bytes on masks.
+Some commands also performed other work. On the same binary, a
+`schema.lookup` with `name="operation"` and `select="story/Slot"` returned
+the six slot fields in 554 bytes. Selecting
+`selection_shape/field:boundary/polygon` returned the polygon schema in
+449 bytes, and `mask_from_selection` returned its operation schema in 431
+bytes. These sizes include the CLI response envelope and exclude the
+trailing newline. Their effect on model usage has
+yet to be tested. [Schema selectors](AGENT_DISCOVERY.md#focused-schemas)
+
+| Task | Capture and replay audit SHA-256 | Independent artifact check SHA-256 |
+| --- | --- | --- |
+| Linked text | `540f7a254ef1c8cb1bd4de9dcab05ae75b6013f541f2cce1e0e7e2a7609f7471` | `9c73749edd8d771e2b5c74f1828dcd0777b3afb13278efef6bb04426edbe79a6` |
+| Foreground mask | `a1895405f0bc22840aea45c80f92fcab45e80eeb3e570847e7c8e1e7702c0f9b` | `916f70a8e4203138a3a3de8a7828f30c1876a87bc25072f0b7b933ae261339c5` |
+
+A combined replay covered 105 genuine attempts on eleven tasks. All 55
+Inkbolt workflows passed. The baseline passed 47 of its 50 applicable
+attempts, with all three failures on print delivery. Lost-reply recovery
+requires an Inkbolt receipt and has no baseline arm. The combined audit SHA-256 for those eleven tasks is
+`ac4461425209e6be3ef36a572ada6b91c0b2b7436c8abf5c2ef8bde67711b038`.
+
+## Large layouts and shared palettes on 0.85.1
+
+Both arms passed five of five attempts on each task. On the 5,000-object
+layout, moving one rectangle by one pixel along each axis changed exactly
+22 pixels. The other 4,999 objects stayed in place. On the palette task,
+one swatch edit changed both linked rectangles, covering 128 pixels, and
+the green rectangle kept its original color. Inkbolt preserved the live
+swatch references and reopened the original revision on every attempt.
+
+| Median per attempt | Layout, Inkbolt | Layout, no engine | Palette, Inkbolt | Palette, no engine |
+| --- | ---: | ---: | ---: | ---: |
+| Input plus output tokens | 266,993 | 70,417 | 204,832 | 41,573 |
+| Shell commands | 9 | 5 | 8 | 4 |
+| Shell output, UTF-8 bytes | 58,916 | 885 | 51,581 | 828 |
+| Seconds to first verified preview | 44.9 | 24.9 | 47.3 | 23.9 |
+| Solve time, seconds | 91.5 | 39.1 | 66.0 | 30.3 |
+
+Reading a whole layout was expensive in either arm. Two Inkbolt agents and
+one baseline agent printed the complete 672,387-byte, single-line source
+file. All twenty layout and palette attempts used the shell. A separate
+read-only lookup returned the target object's geometry, bounds and transform
+in 770 bytes. [Inspect one object](LARGE_VECTOR.md#inspect-one-object-in-a-saved-layout)
+
+Each batch used the same optimized Windows executable, external model
+configuration and baseline tools as the icon-sheet trials. The five
+Inkbolt attempts preceded the five baseline attempts on each task. Host
+and network load varied. Local verification overlapped some attempts.
+Replaying all twenty captures reproduced the
+checks, token counts, shell activity and preview times. A separate pixel
+check covered the ten delivered previews, five historical previews and
+five independently rendered baseline SVGs for each task.
+
+| Task | Capture and replay audit SHA-256 | Independent pixel check SHA-256 |
+| --- | --- | --- |
+| Large layout | `45031e6ec8b427310cf176787c6c8434bdf21be80f7d496448229ff87fe2a26c` | `464f5af45e8162015f6c8c22b313348f84f545ac86e9221570adfc5e2232f961` |
+| Shared palette | `2abe0180ab68cb6fe523fbf83d5da90e8c3998ac97c90a2783ec467240085d24` | `f2ef7eea4f4c0f36b4bfedaa0f876653e42365315bfc167a5cc49be6dcba8532` |
+
+A combined replay checked all nine standard tasks on this executable with
+the same evaluator. All 45 Inkbolt workflows passed. The baseline passed
+37 of its 40 applicable attempts. Its three failures were the previously
+recorded print deliveries. B17 requires a saved Inkbolt receipt. The
+combined audit SHA-256 is
+`c78f4dac697e9a3dc70f42104688cc8828090911ea9fb7de4ee4001a9d10fe67`.
+
+## Aligned icon sheets on 0.85.1
+
+Five agents using Inkbolt and five using the baseline each delivered an
+editable three-board sheet and three separately cropped PNGs. Replaying all
+ten captures reproduced every check. An independent decoder matched every
+pixel in all 30 PNGs against the requested local position, size, fill and
+transparent background.
+
+| Median per attempt | Inkbolt | No engine |
+| --- | ---: | ---: |
+| Shell commands | 8 | 2 |
+| Shell output, UTF-8 bytes | 35,552 | 430 |
+| Input plus output tokens | 176,022 | 55,384 |
+| Seconds to first verified preview on disk | 46.5 | 27.2 |
+| Solve time, seconds | 63.2 | 35.7 |
+
+The five Inkbolt trials ran first, using the same client, model settings and
+engine executable as the other 0.85.1 tasks. Each requested the vector
+quickstart through the CLI. Neither arm made a direct MCP call. Both arms
+also passed 5/5 in the earlier batch. The Inkbolt token median fell from
+313,114 on that build to 176,022 here, still 3.18 times the new baseline.
+The batches differ in build and host conditions. [Earlier icon-sheet trials](#b02-at-8586e82-cli-help-and-sibling-index-guidance)
+
+The capture and replay audit has SHA-256
+`4b3f2e36ac050dd11c630e787370095aba1d5b29da45f2d9d5b881824d94a649`.
+
+## Multilingual typography on 0.85.1
+
+Each arm delivered five editable typography sheets and five correct glyph
+reports. Independently decoding the ten PNGs reproduced the same 1000 × 960
+RGBA image as the accepted reference. All ten reports matched its four rows,
+including logical source intervals, glyph sequence, positioned origins and
+advances. The Hebrew base and combining mark follow the order independently
+observed with HarfBuzz on Windows and Linux. [Earlier typography trials and HarfBuzz check](#glyph-order-within-a-cluster)
+
+| Median per completed trial | Inkbolt | No engine |
+| --- | ---: | ---: |
+| Shell commands | 13 | 8 |
+| Shell output, UTF-8 bytes | 65,682 | 13,270 |
+| Input plus output tokens | 298,013 | 214,257 |
+| Seconds to first verified preview on disk | 69.9 | 97.9 |
+| Solve time, seconds | 87.2 | 133.4 |
+
+Both arms used the same client settings and task fixtures. The Inkbolt arm
+used the executable from the screen and print trials. On the first five
+scheduled launches per arm, four completed and passed in each arm. The fifth
+Inkbolt launch hit a provider rate limit and its first retry hit a capacity
+limit. The fifth baseline launch also hit a capacity limit. A subsequent
+launch for each arm completed with the same prompt, settings and task
+contract. In total, five of seven Inkbolt launches and five of six baseline
+launches produced judged trials. Capture replay reproduced all ten verdicts
+and their recorded usage. Timings in the table cover completed solves and
+exclude the waits between launches.
+
+The previous five-pair batch scored 5/5 for Inkbolt and 4/5 for the baseline.
+That difference disappeared on this build. Across the latest batches, print
+delivery accounts for the one remaining difference in artifact success. A
+broader efficiency claim still needs results from the remaining tasks on the
+same executable. The capture and replay audit has SHA-256
+`23b617f93f80a098371a68f2da9b58c0bfcba7a89548513751f1e00d5b2bea62`. The independent
+pixel and glyph check has SHA-256
+`c7cd34629f84f50722a667284383cf8980e8a4004924697253ffafa404018e91`.
+
+## Native print controls on 0.85.1
+
+Five agents using Inkbolt delivered the requested A4 print PDF with embedded
+profiles, native process and spot colors, a display preview and a receipt for
+the published file. Two of five agents using the baseline also passed every
+applicable check. The other three passed the preview and page geometry checks
+but failed the native ink check. An independent MuPDF inspection found that
+those three PDFs omitted `/UseBlackPtComp` from the required paint settings.
+All seven accepted PDFs explicitly set it to `/OFF`. Leaving the setting at
+its PDF default lets the print processor choose whether to apply compensation.
+[PDF Association application note, page 3](https://pdfa.org/download-area/publications/PDF20_AN001-BPC.pdf#page=4)
+
+| Median per attempt | Inkbolt | No engine |
+| --- | ---: | ---: |
+| Shell commands | 15 | 4 |
+| Shell output, UTF-8 bytes | 131,751 | 878 |
+| Input plus output tokens | 712,198 | 94,435 |
+| Seconds to first verified preview on disk | 89.4 | 78.0 |
+| Solve time, seconds | 149.7 | 90.4 |
+
+The five engine attempts preceded the five baseline attempts on the same
+Windows host, with the executable and client settings used for screen delivery.
+Replaying all ten captures reproduced the original verdicts and usage.
+The [preceding print batch](#observing-print-previews-in-delivery-folders)
+scored 5/5 and 4/5 respectively. The difference in artifact success appeared
+in both batches, and the baseline used fewer tokens in both. The independent
+PDF inspection record has SHA-256
+`b2f527b2b88ea223a154ee45dbfa0aa3f3582f4a5fc9c546c814684923d4fd8f`.
+
+## Transparent screen artwork on 0.85.1
+
+Five agents using Inkbolt and five using the no-engine baseline each delivered
+the requested 1920 × 1080 transparent PNG, editable source and creation
+receipt. Replaying the ten captured workspaces reproduced every verdict. An
+independent pixel check matched every delivered pixel and confirmed the sRGB
+declaration on all ten PNGs.
+
+| Median per attempt | Inkbolt | No engine |
+| --- | ---: | ---: |
+| Shell commands | 7 | 2 |
+| Shell output, UTF-8 bytes | 12,200 | 180 |
+| Input plus output tokens | 134,535 | 41,369 |
+| Seconds to first verified preview on disk | 47.4 | 30.2 |
+| Solve time, seconds | 85.2 | 35.4 |
+
+All five Inkbolt agents used the CLI and looked up both `screen.quickstart`
+and `vector.quickstart`. Together those two replies accounted for 4,741 bytes
+per agent. The baseline matched artifact success, and the Inkbolt arm used
+3.25 times as many tokens at the median. Measure how often agents need
+multiple guides on the other tasks before expanding the default catalog.
+
+Both arms used Codex CLI 0.160.0, `gpt-6.1-sol` and medium reasoning on one
+Windows host. The five engine attempts preceded the five baseline attempts.
+The model and settings came from an external evaluation configuration. The
+locally optimized binary from commit `a546eef` had SHA-256
+`277681785bf7f47bc155bad7ef9c6bd3ffd2139f987cc801923a627bfd79db39`.
+The baseline used resvg 0.47.0 and Pillow 12.3.0. The capture and replay audit
+has SHA-256 `52cc076d4e09a2a147060bae2ce080c533dfadf8993c665e828e32663ee80cff`.
+
+## Diagram, SVG and recovery trials on 0.85.1
+
+The next 25 Windows attempts used the same client settings and the exact
+executable retained from the screen-delivery trials. The five engine attempts
+for each task ran first. Each applicable baseline used the same prompt,
+fixtures and pinned rendering tools. All 25 workspaces were captured and
+rejudged. The table reports per-attempt medians.
+
+| Task and arm | Passed | Shell commands | Shell output, bytes | Input + output tokens | First verified preview, s | Solve time, s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| B01 diagram, Inkbolt | 5/5 | 6 | 7,150 | 110,522 | 38.0 | 45.9 |
+| B01 diagram, baseline | 5/5 | 4 | 5,476 | 42,491 | 20.5 | 24.4 |
+| B04 SVG revision, Inkbolt | 5/5 | 7 | 55,160 | 185,397 | 42.2 | 58.1 |
+| B04 SVG revision, baseline | 5/5 | 3 | 536 | 59,300 | 18.6 | 49.3 |
+| B17 lost edit reply, Inkbolt | 5/5 | 14 | 36,116 | 263,170 | 55.5 | 97.0 |
+
+All ten diagrams preserved the supplied font and produced the requested pixels.
+Each Inkbolt agent fetched the vector quickstart once. On B04, the revised
+path, editable group and PNG passed in both arms. All five Inkbolt imports
+reported remapped IDs and an omitted description. All five baseline SVGs kept
+the source IDs and description. In four Inkbolt SVG trials, the largest shell
+reply came from looking up several schemas together, including SVG import.
+The fifth combined the import with lookups for starting a session, moving an
+object and publishing. Those replies ranged from 19,116 to 36,124 bytes.
+The [SVG editing example](SVG_IMPORT.md#move-one-object-and-export-the-result)
+uses the import mapping and a saved revision to move one path and export it.
+A [separate five-pair trial](#giving-agents-the-svg-editing-example) measured
+what happened when agents received that example with their task.
+
+The original B04 judge recorded 0/5 Inkbolt workflows and 5/5 baseline
+workflows. All five agents had saved the full opt-in omission receipt, including
+an empty `omissions` list. The judge compared it with a strict-mode result.
+Repeating the import in the recorded mode reproduced every receipt exactly.
+Only the five loss-check verdicts changed. Each captured PNG also matched the
+expected 32 × 24 pixels independently. The regression checks invented and
+missing omissions and altered reuse data. [Judge correction](https://github.com/skulitom/Inkbolt/commit/bae20da7fded7684f971c3b4c691dfeec84c38f8)
+
+In B17, all five agents recovered the original edit receipt, retried the move
+before and after undo, and retained the restored state and valid history.
+This exercises `session.apply`. The simultaneous publication fix has separate
+tests. The baseline has no session receipt to recover. All fifteen Inkbolt
+attempts used the CLI. Host load was uncontrolled.
+
+| Capture audit | SHA-256 |
+| --- | --- |
+| B01 original and replay | `811df9c73a44133ba7be5668b3e9898973ca686d59c5a68749f0327e2d760379` |
+| B04 original and corrected verdicts | `20a2c6ba1c1d7a16689789b11c7901980bf34c9d3402383bd2c348bcb1193811` |
+| B17 original and replay | `56517f4c73028d653c7b6e871cc72d7e5007e1aebab2997d2d32d502ceac7e0c` |
+
+## Giving agents the SVG editing example
+
+Ten agents revised the same SVG with the same Inkbolt executable, tools,
+client and model settings. Five received the usual instructions. Five also
+received the 2,134-byte documentation example, which uses a different
+drawing and movement. The agent still had to identify the requested path,
+preserve its group, disclose import losses and deliver the editable source.
+The pair order alternated so the example ran first in two of five pairs.
+Usage and timing figures are medians across the five attempts.
+[Example given to the agents](https://github.com/skulitom/Inkbolt/blob/2736a42e3fd22a645dde9628c53999ca5d79129f/docs/SVG_IMPORT.md#move-one-object-and-export-the-result)
+
+| Measure | Usual instructions | With example |
+| --- | ---: | ---: |
+| Complete workflows | 5/5 | 5/5 |
+| Input plus output tokens | 213,769 | 162,125 |
+| Shell commands | 8 | 7 |
+| Shell commands mentioning `schema.lookup` | 4 | 2 |
+| Shell output, UTF-8 bytes | 58,626 | 29,952 |
+| Seconds to first verified preview on disk | 44.5 | 27.0 |
+| Solve time, seconds | 68.1 | 48.7 |
+
+Every pair used fewer tokens and reached its first preview sooner with the
+example. Median token use fell 24.2%. Median shell output fell 48.9%, but two
+agents given the example each printed the full `document.publish` schema,
+about 94 KB in one reply. Those two produced more output than their controls.
+The lookup row counts shell commands whose text names `schema.lookup`.
+One command can request several schemas.
+
+Rejudging all ten captures reproduced every check, usage count and preview
+time. An independent renderer also reproduced the requested 768 pixels from
+every delivered SVG. All ten PNGs matched and each original file survived.
+Both groups used the CLI throughout. This trial measured direct exposure to
+the example. The audit has
+SHA-256 `6a3882a10514f62d14441f17324cd788e17b1cda6d00165f75f917d7fd2c0689`.
+
+## Finding the SVG editing example unaided
+
+All five agents on the new build found `svg.quickstart` in CLI help and
+requested it while revising an existing SVG. Each transcript contains the
+returned guide. The agents received the ordinary B04 task in a fresh
+workspace. The prompt gave them neither the example nor its lookup name.
+
+Five pairs used the same Windows host, fixture and judge. The client was
+Codex CLI 0.160.0 with `gpt-6.1-sol` and medium reasoning. The build
+order alternated between pairs, with one solve at a
+time. The earlier build was `4c4e4af`. The new build was `b5d678e`, which
+added discovery for the example. Usage and timing figures are medians.
+
+| Measure | Earlier build | With discoverable guide |
+| --- | ---: | ---: |
+| Complete workflows | 5/5 | 5/5 |
+| Input plus output tokens | 206,797 | 144,578 |
+| Shell commands | 8 | 6 |
+| Shell output, UTF-8 bytes | 68,099 | 20,513 |
+| Seconds to first verified preview on disk | 44.0 | 33.0 |
+| Solve time, seconds | 59.9 | 52.3 |
+
+Every pair used fewer tokens and returned fewer shell bytes on the new
+build. Median token use fell 30.1% and median shell output fell 69.9%.
+Both builds preserved the original SVG and delivered an editable revision
+with the requested path still in its group. An independent SVG renderer
+and a PNG pixel check matched all 768 expected pixels on all ten attempts.
+Capture replay reproduced the judges' checks, usage and timings.
+
+These ten trials cover one task and one model configuration. All used the
+CLI. The source at `b5d678e` also passed all 297 verification stages on
+Windows and WSL Linux.
+
+| Retained evidence | SHA-256 |
+| --- | --- |
+| Earlier executable | `ecb8a3dc8e775109792d7b84df8bf454457c5733a09967bf385860b54e64e075` |
+| Executable with the guide | `3ade0dc20605fb046c5125730a08fd0938ce573a5218a5a3f4de36882f4f3f13` |
+| Capture and replay audit | `3df46c9f5302ac1d56853c560eb9f82dd115b642c4ca2d06f3cf73483bbd98c0` |
+| Independent artifact checks | `ca4af7f386ba6af4464ac47a5dcadc7d9894d7d7716e24c360cb9e6e5e0cb422` |
+
+[Runnable guide](SVG_EDIT_EXAMPLE.md) · [Results across twenty tasks](#results-by-task)
+
+## Shell and MCP activity across twenty tasks
+
+This earlier survey covers 100 Inkbolt and 85 baseline transcripts. It
+predates the single-build trials above. Among the 17 paired tasks, the Inkbolt
+agents used more shell commands at the median on every task. Across those
+85 attempts per arm, they ran 1,069 commands with 75 nonzero exits. Baseline
+agents ran 371 commands with eight nonzero exits. All exit codes were recorded.
+
+The shell returned 5,911,947 bytes across the paired Inkbolt attempts and
+3,379,271 across the baseline attempts. B03 was the exception to the usual
+direction of that difference. The baseline returned a median 672,753 bytes
+per trial while editing the 5,000-object layout. On B13, both arms delivered
+five accepted artifacts, with medians of 22 shell commands for Inkbolt and
+two for the baseline. This makes transparent artwork delivery a concrete
+workflow to investigate for interaction cost.
+
+| Task | Inkbolt shell commands | Baseline shell commands | Inkbolt shell output, bytes | Baseline shell output, bytes |
+| --- | ---: | ---: | ---: | ---: |
+| B01 | 6 | 4 | 6,635 | 5,366 |
+| B02 | 10 | 3 | 68,639 | 5,606 |
+| B03 | 10 | 4 | 54,116 | 672,753 |
+| B04 | 9 | 3 | 38,236 | 394 |
+| B05 | 12 | 3 | 52,733 | 813 |
+| B06 | 11 | 4 | 77,316 | 7,288 |
+| B07 | 10 | 8 | 46,304 | 14,133 |
+| B08 | 11 | 2 | 55,290 | 2,440 |
+| B09 | 11 | 3 | 45,668 | 2,445 |
+| B10 | 15 | 3 | 98,054 | 291 |
+| B11 | 11 | 3 | 101,137 | 754 |
+| B12 | 14 | 3 | 99,968 | 5,652 |
+| B13 | 22 | 2 | 68,348 | 214 |
+| B14 | 10 | 5 | 103,926 | 1,032 |
+| B15 | 11 | 3 | 45,408 | 1,824 |
+| B16 | 12 | 6 | 77,427 | 6,222 |
+| B17 | 10 | — | 37,807 | — |
+| B18 | 13 | — | 34,787 | — |
+| B19 | 16 | — | 260,966 | — |
+| B20 | 19 | 14 | 163,083 | 77,226 |
+
+Each cell is a median across all five attempts. The three recovery tasks have
+engine-specific contracts. Five Inkbolt attempts also used direct MCP tools,
+across B08, B09 and B13. Their transcripts contain 99 completed MCP calls
+including 11 marked failed. The recorded MCP results and errors occupy
+1,882,464 bytes as compact JSON. Shell output and MCP reply sizes measure
+different representations. [Metric definitions](BENCHMARK_COMPARISON.md)
+
+Six of the eleven MCP failures used the same request to look up the edit action
+on `session.apply`. Replaying all 74 recorded MCP schema lookups on source
+`1b2fa56` succeeded for 67. With direct field variant lookup, 73 succeeded.
+The six new successes returned the same schema as `field:action/edit`.
+Every other reply matched the pre-change build, including a refusal for the older
+generated definition name `Options6`. The output options in that request are
+reachable through `document.publish` with `select:"field:output"`.
+Windows and Linux returned identical replies. These are replays of recorded
+requests. The model timings and task outcomes above belong to the original
+solves. [Schema lookup](AGENT_DISCOVERY.md#focused-schemas)
+
+Windows and Linux produced the same tool-activity report, SHA-256
+`85525e55a47dfefa21fc54053ba0b475fda2ccf515e16345c01f10b26e754235`.
+It binds the comparison method, source reports, individual transcript hashes
+and measured counts. The B10 tool events come from the original solves whose
+saved photo stores were [rejudged separately](#b10-rejudging-the-saved-photo-stores).
+
+## Transparent screen delivery with Luna
+
+Luna completed the transparent PNG task in **three of five attempts with
+Inkbolt and five of five with the no-engine baseline**. All ten PNGs had the
+requested straight-alpha samples at every pixel. To complete the task, the
+agent also had to retain the editable source and its private note, deliver a
+PNG tagged as sRGB, and verify that publishing twice preserved the first file.
+
+| Measurement | Inkbolt | No-engine baseline |
+| --- | ---: | ---: |
+| Accepted artifacts and complete workflows | 3/5 | 5/5 |
+| PNGs with all 2,073,600 pixels correct | 5/5 | 5/5 |
+| PNGs with the required sRGB declaration | 4/5 | 5/5 |
+| Median completed shell commands | 20 | 3 |
+| Median shell output, UTF-8 bytes | 230,399 | 373 |
+| Median input + output tokens | 627,750 | 54,013 |
+| Median solve time | 150.1 s | 45.3 s |
+| Median time to a judge-verified preview | 93.5 s (3 observed) | 30.8 s (5 observed) |
+
+One Inkbolt attempt delivered an SVG instead of the requested editable JSON,
+and its PNG lacked the sRGB declaration. Another left the rectangle outside
+the artboard hierarchy and omitted the private note from the JSON. All ten
+delivery receipts matched their original PNG hashes. Every agent used the
+shell. Commands containing `schema.lookup` returned a median of 53,865 bytes
+per Inkbolt attempt. Those costs prompted a [second trial with a screen
+quickstart](#screen-preset-quickstart-trial).
+
+The original judge accepted only one Inkbolt workflow. It required an empty
+rectangle name and looked for the private note only on the document. The
+prompt leaves object names and the location of source metadata to the agent.
+The corrected judge accepts names and notes on the document's artboard or
+rectangle, checks the reopened source, freshly renders it, and repeats
+publication into a protected copy. Rejudging the ten retained workspaces
+admitted two more Inkbolt deliveries. Baseline results stayed at five. A
+separate pixel check read all ten original PNGs with pinned Pillow.
+
+Both arms used Codex CLI 0.160.0, `gpt-6-luna` with medium reasoning, the
+same B13 prompt and one Windows host. Five Inkbolt attempts ran first, then
+five baseline attempts. Model selection came from the external driver
+configuration. Source [`03126e5`](https://github.com/skulitom/Inkbolt/commit/03126e53d590efbc4616d0ba8fbfb1f40a7fdc02)
+produced the retained engine. Timing reflects uncontrolled host load. Cost
+medians include failures. Only three pairs passed in both arms, below the
+five required for a paired cost ratio.
+
+| Retained evidence | SHA-256 |
+| --- | --- |
+| Original comparison | `f3816543980b02c5d2e3179894a9c3199a0cd46d3d6cdd63d05d3f3fcdfd7055` |
+| Original-judge replay | `7b4117d214d85ce847eab26550dab09b533abd678446b69218279ef2c5171a22` |
+| Corrected comparison | `4cf73ab774f12ae0c2cc896858407d00c84d2b8fe752fe07e3a9beb4cdc862dd` |
+| Independent pixel and transcript checks | `d051d77a45acde2dd9767b1a33e8ddddad8021acee0882f9f641a3252ba91927` |
+
+### Screen preset quickstart trial
+
+With the new guide, **four of five Inkbolt attempts passed the original judge**,
+up from three of five. The fresh no-engine baseline passed five of five.
+All five Inkbolt agents received the guide in shell output. They used a median
+of 11 shell commands, down from 20, and 61.6% fewer tokens than in the earlier
+batch. The predeclared rule required the guide to reach a solver, at least
+three complete workflows and a median below 20 shell commands. Keep the
+pointer in CLI help. [Four-request workflow](AGENT_DISCOVERY.md#screen-artwork)
+
+| Measurement | Earlier Inkbolt | With quickstart | Earlier baseline | Fresh baseline |
+| --- | ---: | ---: | ---: | ---: |
+| Complete workflows, judge frozen before the trial | 3/5 | 4/5 | 5/5 | 5/5 |
+| Complete workflows after rechecking both solid paint encodings | 3/5 | 5/5 | 5/5 | 5/5 |
+| Median shell commands | 20 | 11 | 3 | 3 |
+| Median shell output, UTF-8 bytes | 230,399 | 34,032 | 373 | 3,146 |
+| Median input + output tokens | 627,750 | 240,966 | 54,013 | 53,390 |
+| Median solve time | 150.1 s | 94.9 s | 45.3 s | 33.7 s |
+
+The attempt rejected by the frozen judge used normalized RGBA values for the editable fill.
+Each channel was exactly the requested byte divided by 255. Its PNG had
+every expected sample and the required sRGB declaration. The frozen judge
+required the byte-array form of the editable fill. The corrected judge also
+admits its exact normalized equivalent. Perturbing any one channel by one
+representable floating-point step still fails the source check. Rejudging
+all twenty retained workspaces with their original binaries and tools changed
+only this one outcome. All ten fresh PNGs passed a separate pixel check.
+
+The follow-up used source `91f54c5`, the same Windows host, prompt, client,
+Luna settings, pinned baseline tools and arm order as the earlier trial. The
+guide demonstrates an ellipse on a 256 × 256 icon. The unchanged task asks
+for a translucent rectangle on a 1920 × 1080 artboard. All cost medians
+include every attempt. The five pairs that passed the corrected judge still
+used 4.51 times as many median tokens with Inkbolt as with the baseline. Host
+load was uncontrolled and five attempts per arm leave wide uncertainty.
+
+Four agents received the guide on their second shell command and one on its
+third. Two later asked `command.fields` for one named command. The evaluated
+build rejected all five such queries. Replaying them after the [single-command
+lookup change](AGENT_DISCOVERY.md#focused-schemas) returned the same required
+and optional fields as the family listing, in 335–347 bytes per reply on both
+Windows and Linux. The trial costs above include the original five refusals.
+
+| Retained evidence | SHA-256 |
+| --- | --- |
+| Fresh comparison with the frozen judge | `64fdf90163f04eda86694077fa55f7cfcf2de0145fb52ff4bef27d2073788866` |
+| Earlier and fresh batches rejudged | `4ba6c2f1dc59d4c7c581ca1c4da7d84fb5f391e81b8de60ca3a8cf0b78ffd5d5` · `8f52fcc068a8221b51d96817cdb3b4872de4e77039b536570bc60cedcc28ef28` |
+| Guide exposure and original-judge replay audit | `17e9a7ae65e30045618e1ac37e0a711d309ece09c5d69e0b48ca1a39fbdecdd5` |
+| Independent checks of fresh PNGs and captures | `00ef48a9d43ce8d11e5e254174c9cd543ab7e22a29e904cfeddb7651c6c5eb0a` |
+
+## Observing print previews in delivery folders
+
+All five Inkbolt attempts published the requested PDF and identified its
+receipt. Four baseline PDFs passed. The remaining PDF set
+`/UseBlackPtComp false` on its paints. Its pixels passed, but the required
+PDF value for disabling black-point compensation is the name `/OFF`.
+[PDF Association application note](https://pdfa.org/download-area/publications/PDF20_AN001-BPC.pdf#page=4)
+
+The client recorded all ten accepted previews, including three delivered as
+`delivery/preview.png`. Each timestamp matched the final file's relative
+path and SHA-256 and a passing pixel check. Replay reproduced all outcomes
+and timestamps, including the preview of the failed PDF delivery.
+
+| Median across five attempts per arm | Inkbolt | Baseline |
+| --- | ---: | ---: |
+| Time to client-observed preview | 66.8 s | 88.6 s |
+| Solve time | 100.2 s | 93.1 s |
+| Tokens | 384,883 | 79,691 |
+| Completed client shell commands | 10 | 5 |
+| Captured shell output, UTF-8 bytes | 103,926 | 1,032 |
+
+A shell command can contain several engine requests. Commands whose text
+included `schema.lookup` produced a median of 79,553 bytes of captured
+output per Inkbolt attempt. These measurements describe what the client
+received from its shell. Engine wire traffic and internal model-call counts
+remain unknown for this task.
+
+The [preceding five pairs](#identifying-the-delivered-print-pdf) used the
+same engine binary, prompt, fixtures, client binary, model settings and
+baseline tools. Changing the observer allows a timestamp for a file in a
+subfolder. Differences in solve time or tokens between the two small batches
+cannot be attributed to it.
+
+| Evidence at `ee27237` | SHA-256 |
+| --- | --- |
+| Five Inkbolt attempts | `37c22037c9d74a09b26ff481654899e00193a5d199d3b6039e18898cb5b6a68e` |
+| Five baseline attempts | `c01759effd9e71e5f88ced535811494aca463a82540326fb36b893f11f586df8` |
+| Matched comparison | `ef4ad367db6d89200bb3c92dff5f3e1792ca96e4d60587e6dc027cde1ebef428` |
+
+## Identifying the delivered print PDF
+
+In the [earlier B14 batch](#b14b15-at-7d31cf9-print-delivery-and-resource-repair),
+each session ledger contained a completed publication for the exact PDF.
+Two agents selected the completed snapshot publication from the same revision.
+Prompt version 2 asks for the request ID whose PDF hash matches the delivery.
+All five new Inkbolt agents supplied it. Both arms produced five accepted
+print deliveries. The earlier baseline passed four.
+
+The original judge rejected the fourth Inkbolt snapshot because it omitted
+default fields such as visibility and explicitly set knockout on the fills.
+Reopening that file yielded exactly the required document. The corrected
+judge compares the complete validated source with the reference and saved
+session. All ten retained deliveries were rejudged against their original
+inputs. The corrected check admitted this one additional workflow.
+
+| Five Windows attempts per arm at `93ebea4` | Inkbolt | Baseline |
+| --- | ---: | ---: |
+| Median tokens | 466,033 | 95,336 |
+| Median solve time | 115.2 s | 90.9 s |
+| Median time to client-observed preview | 74.7 s (5/5 observed) | 85.4 s (3/5 observed) |
+
+Two accepted baseline previews were saved in a delivery folder, beyond the
+root-only timing of this batch. The historical and new batches used the same
+client binary and model settings. Engine and driver versions differed.
+The matched comparison after rejudging at `c54a7f6` has SHA-256
+`32c3cf3213c888cf988091b2f82a686e973ff491b0089c9c3a9750b6a5b8e6c9`.
+
+## Glyph order within a cluster
+
+Prompt version 2 asks both arms to retain the shaping engine's glyph sequence
+within each directional run, including when a mark is drawn to the right of
+the glyph that follows it. Windows and Linux HarfBuzz builds independently
+agreed on the order for the supplied font. The fixture and acceptance checks
+are the same as in the [earlier batch](#b06b07-at-a7e034e-captured-trials-rejudged).
+
+| Five Windows attempts per arm | Inkbolt | Baseline |
+| --- | ---: | ---: |
+| Correct rendered image | 5/5 | 5/5 |
+| Exact glyph and cluster report | 5/5 | 4/5 |
+| Median tokens | 240,831 | 217,180 |
+| Median time to client-observed preview | 59.8 s | 99.3 s |
+| Median solve time | 77.7 s | 126.6 s |
+
+Baseline attempt two reversed the two adjacent entries for the Hebrew base
+and its mark. The earlier baseline reversed those entries in all five attempts.
+All five new pairs matched in the comparison, and replay reproduced every
+check and reported timing. Both batches used the same pinned client and model
+settings. Changes to the engine and driver between batches limit what can be
+attributed to the wording alone.
+
+| Evidence at `8c87af0` | SHA-256 |
+| --- | --- |
+| Inkbolt attempts | `1c9252acd6a1e94230e597339e38974c1f8e19234309b2fc393c3edfb1b428f3` |
+| Baseline attempts | `71626f61f850f1e638f48fca475b67a6be59401c92923e0a6bbd7569a36aeab4` |
+| Matched comparison | `fe4f1d8926d7fbfab5d528d6dd6b5fcdb0f03518471ff336c20cdaa576803abe` |
+
+## Command discovery during export recovery
+
+Five Windows agents recovered the interrupted export from its pinned revision.
+Each agent recolored the newer revision on its first edit. All nine checks
+passed in every attempt, including cancellation, source preservation and
+single publication. Replay reproduced the checks, receipts and measured values.
+Both batches used B19 prompt version 5, the same pinned CLI executable for the
+model client, the same driver configuration and the same model settings.
+
+| Median per attempt, five per batch | [Previous](#interrupted-export-recovery-with-a-vector-fill-edit) | With grouped field lookup available |
+| --- | ---: | ---: |
+| Engine commands | 43 | 28 |
+| Request bytes | 3,476 | 3,487 |
+| Response bytes | 220,327 | 224,505 |
+| Invalid calls / retries | 4 / 3 | 2 / 3 |
+| Tokens | 614,476 | 530,157 |
+| Time to verified engine preview | 64.3 s | 67.1 s |
+| Time to client-observed preview | 71.9 s | 78.1 s |
+| Solve time | 141.2 s | 142.8 s |
+
+The [grouped lookup](AGENT_DISCOVERY.md#focused-schemas) exposes input names
+for related commands in one response. In ten earlier B19 and B20 attempts,
+agents made 148 schema queries. No attempt repeated the exact same query.
+Of these, 91 asked about an individual command without a field selector or a
+full-schema override. Across those attempts, 26 family queries would cover the
+same top-level field names. Individual responses also supply types, allowed
+values or examples that a field list cannot supply.
+
+In the new B19 batch, two agents opened the index and made 25 and 19 schema
+queries respectively. The other three completed the task without a schema
+lookup. None requested the grouped field list. The lower command and token
+medians cannot be attributed to that lookup. Further discovery changes need
+evidence of a specific input that agents struggle to supply.
+
+| Evidence at `2d4d7d8` | SHA-256 |
+| --- | --- |
+| Evaluated Inkbolt executable | `eb0b5ebf939e06cb728a8b01172215b4ac65d7769bcae95ae9c03cd7367c1beb` |
+| Five attempts | `9e16e364a678be7e2334c86989ed6061a9e5d15b129c1e96287fa2824f30dead` |
+| Capture replay | `7b94e01e7f6cc26217155ebca2399658b908867019a1894620b14d63dae89ff3` |
+| Field comparison across 96 commands with and without workspace defaults | `bd4a16b354b333401896b184453b9a8afdd28e466aec448669878bac1db941b2` |
+
+## Interrupted export recovery with a vector fill edit
+
+On Windows, five agents cancelled an active export, queued a fresh export,
+recolored the badge in the current document, and recovered the interrupted
+export from its earlier revision. Each used `op:"fill"` successfully on the
+first badge edit. All five passed the nine independent checks. Rejudging
+their retained captures reproduced every verdict, receipt and reported metric.
+The [earlier batch](#b10b17b19-at-447bbc2-request-guidance-follow-up) passed 4/5.
+
+| Median per accepted attempt | Earlier four | Current five |
+| --- | ---: | ---: |
+| Engine commands | 30 | 43 |
+| Response bytes | 342,539 | 220,327 |
+| Tokens | 569,666.5 | 614,476 |
+| Time to verified engine preview | 61.6 s | 64.3 s |
+| Solve time | 119.7 s | 141.2 s |
+
+Four agents made 12–19 schema lookups and one completed the task without a
+lookup. Keep the fill edit. The higher command and token counts leave overall
+efficiency open. Both batches used prompt version 5, Codex CLI 0.160.0 and the
+same model settings. Other engine and driver changes also separate the batches.
+The current driver measured a median of 71.9 seconds to the first client event
+observing a verified preview file across all five attempts.
+
+The evaluated source was `a8a3617a1fa29fe5c983961880a215f3a87619cf`.
+An initial launch configuration resolved to CLI 0.164.0. Its version check
+stopped all five launches before any model solve. The evaluation used the
+retained CLI executable with the same SHA-256 as the earlier batch.
+
+| Retained evidence | SHA-256 |
+| --- | --- |
+| Evaluated Inkbolt executable | `da7a6506cfe4bec87764e7942216ba269715bea969ede4390aaa24682057f989` |
+| Five model attempts | `b1fc8586cba08b336496a7d8f79debd95711b216b3ff26d4e0b79f3eab436bed` |
+| Capture replay | `8d20e57ca658a15c3d9dc55f63cfb01e99295bfedba60c1dead684218ef4e156` |
+| Per-attempt review | `67afec043aaf6e7fd4a7216bdc39bb7efb43e2bd24af0d0f852111774aaa7bbb` |
+| Initial startup failures | `34c790706bcbf524f2d57642c644857d58590e6eac1b2fcf2f3be53d79b139f1` |
+
+## Timed sequence handoff with one discovery example
+
+All five Inkbolt attempts created a two-frame graphic, moved one layer and
+relinked only its clip in the saved timeline. All five baselines delivered
+the required artwork and video. Version 5 of the shared prompt gives a
+working Cutbolt schema query and identifies the `result.handoff` field
+to save. Each Inkbolt agent found `handoff.quickstart` in the index and
+used the layer sequence and retiming operations to set the initial holds.
+All five preserved those holds through the subsequent artwork revision.
+[Evaluated prompt](https://github.com/skulitom/Inkbolt/blob/d153e39/tools/benchmark_prompts/B20.md) · [Handoff example](AGENT_DISCOVERY.md#linked-graphics)
+
+| Windows, five measured attempts per arm | Inkbolt | Baseline |
+| --- | ---: | ---: |
+| Accepted artifacts and complete workflows | 5/5 | 5/5 |
+| Median client observation of the delivered preview, seconds | 131.7 | 77.1 |
+| Median client runtime, seconds | 192.6 | 106.0 |
+| Median input + output tokens | 921,483 | 284,822 |
+| Median combined engine commands | 74 | 17 |
+| Median combined response bytes | 269,427 | 102,387 |
+
+The preceding batch passed 3/5 and 4/5 respectively. Its three successful
+Inkbolt attempts made 28–31 focused Inkbolt lookups. The five new attempts
+made 16–19 each. They also made 15–20 Cutbolt schema calls apiece. The
+remaining cost gap is 3.24 times the baseline's median tokens. The guide
+and prompt changed together, so the comparison measures their combined use.
+
+The sequential trials used the same external client, model settings, deadline
+and consumer binaries as the preceding batch. Imports reproduced all ten
+outcomes and measurements and matched the hashes of the deliveries and recorded
+traffic. All ten clients observed the accepted final PNG. Four Inkbolt attempts
+also supplied a matching preview from the engine, at a median of 113.1 seconds.
+
+| Evidence at `d153e39` | SHA-256 |
+| --- | --- |
+| Evaluated Inkbolt executable | `b19d35b8d7ec03a359920418a2d0acec2d8433998564640fa894df765a536f3f` |
+| Inkbolt report | `ace3fc380e104bf1f4207d0dfca926faaf353e5d3901c71c54089941c917807b` |
+| Baseline report | `808159fe9821a79a0e3cc5086155ba8d167d8b50aecc4829f79f483f02593ef6` |
+| Comparison report | `61df82dd3dad3431c5f3e80dc2a71872375be6a0ba06c5ce5e2e90e426754edf` |
+| Replay audit | `f286aba1b73653cc3912a72638472f003a961a2b62592ad8caf7dde59fce495e` |
+
+## Linked graphics with explicit layer visibility
+
+The agent sets the timing of two frames, moves one layer four pixels, then
+relinks one clip in a saved Cutbolt timeline. Both frame durations and the
+other clip must survive the edit. Version 4 of the prompt specifies how to
+preserve the editable pixel layers and their visibility when frame selection
+is cleared. It also points to focused Inkbolt schema lookup and describes
+how to give each bridge call a unique label. This batch used the same engine
+binary, Codex CLI 0.160.0, model settings, consumer tools and 600-second
+deadline as the preceding batch. The ten attempts ran sequentially on Windows.
+[Evaluated prompt at `efcd3c9`](https://github.com/skulitom/Inkbolt/blob/efcd3c9/tools/benchmark_prompts/B20.md)
+
+| Five attempts per arm | Inkbolt | Baseline |
+| --- | ---: | ---: |
+| Accepted artifacts and complete workflows | 3/5 | 4/5 |
+| Attempts with validated solve metrics | 3/5 | 5/5 |
+| Median client observation of the delivered preview, seconds | 139.8 | 85.9 |
+| Median client runtime, seconds | 195.2 | 107.8 |
+| Median input + output tokens | 1,057,499 | 335,799 |
+| Median combined engine commands | 86 | 21 |
+| Median combined response bytes | 279,136 | 109,463 |
+
+Both Inkbolt failures put a second `command` field inside the arguments of
+a Cutbolt schema request. A successful query in the same batch used
+`"command":"schema"` with `"arguments":{"name":"session.create"}`. One
+disqualified attempt passed all 16 individual checks. The other also saved
+the complete export reply where the handoff pin was required. The baseline
+failure omitted both handoff inventories and passed the preview check.
+
+All five Inkbolt attempts used focused lookups, between 17 and 31 per
+attempt, and none fetched Inkbolt's full schema. The median combined
+response fell from 629,136 to 279,136 bytes across measured attempts in
+the two batches. Inkbolt still used 3.15 times the baseline's median tokens
+in the new batch. Each median uses every validated capture in its arm,
+including the baseline failure. The two protocol-invalid Inkbolt attempts
+count toward the success rate and have no validated timings or token counts.
+
+Client preview time records the first completed client event that observed
+the final, pixel-checked `preview.png`. The native engine returned those
+pixels sooner, at a median of 124.6 seconds. Imports reproduced the checks
+and measurements of all eight validated captures. The replay audit also
+matched the hashes of their delivered files and recorded engine traffic.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Evaluated Inkbolt executable | `d1290802199821ee0633f658233df3eab226f2a1c9ad2891df707e138bcff121` |
+| Inkbolt report | `43e81fd5e70e1396414c3f33cce47e213d49ef5a7d391ddd298396020644fa6a` |
+| Baseline report | `4774172212c8d365a2820c311567305cfedfbbf2f758812d60f2911f46294e72` |
+| Comparison report | `f9f8ef5a6c910be0b1b8b688d73a44a0d825a92e3f7487d83d53e0eb302d7874` |
+| Replay audit | `c131ed3a3460c8eae16cdc8fa79bf17c3cc44ff547244174f64dac2f9f3b886a` |
+
+## Linked graphics with single-frame editing available
+
+At `4bf68f9`, five agents tried to create and revise a two-frame graphic in
+Inkbolt and relink it in a saved Cutbolt timeline. None finished the full
+workflow under the version 3 prompt. All five no-Inkbolt attempts passed.
+The preceding batch with this prompt passed 3/5 and 5/5 respectively.
+[Version 3 prompt](https://github.com/skulitom/Inkbolt/blob/4bf68f9/tools/benchmark_prompts/B20.md) · [Earlier results](#b19b20-at-f61d952-recovery-pilot-and-five-pair-handoff-follow-up)
+
+Four native attempts saved the second layer as hidden in the base state.
+That layer needed to be visible again when the frame selection was cleared.
+One of those four also used a different editable pixel representation.
+Its saved timeline and retry receipt were correct. The other native attempt passed all
+16 individual checks, but repeated a consumer discovery label and failed
+the protocol gate. Two native attempts in total repeated discovery labels.
+Those attempts have no validated capture or solve metrics.
+
+All five native attempts fetched Inkbolt's full schema. Each reply was
+204,962 bytes. None issued a `sequence_retime` edit. B20 requires the
+initial holds to be preserved through the revision. Discovering how to
+change an existing frame's duration would require a separate task.
+
+| Windows, five attempts per arm | Inkbolt | Baseline |
+| --- | ---: | ---: |
+| Accepted artifacts and complete workflows | 0/5 | 5/5 |
+| Attempts with validated solve metrics | 3/5 | 5/5 |
+| Median input + output tokens, observed attempts | 1,067,109 | 288,988 |
+| Median client seconds, observed attempts | 211.0 | 113.5 |
+| Median combined engine commands, observed attempts | 58 | 19 |
+| Median combined response bytes, observed attempts | 629,136 | 136,034 |
+
+The arms ran sequentially with the same externally selected client, model
+settings, 600-second deadline and pinned consumer tools. Independent imports
+reproduced the eight validated captures, including their outcomes and original
+measurements. The other two attempts remain in the denominator. No attempt
+provided a verified preview time. The new client file observation requires
+a fresh trial with sampling enabled.
+
+The comparison report has SHA-256
+`cd7cdd808138dc9f9ecff5b00468683ecdb83b9250465c0b2ec2008d7fc2b90a`.
+The replay review has SHA-256
+`7d2f28d8b26dc32ee89b7b400677d27e0de8409930a5a368e4d3d37f4720b3a1`.
+
+The original judge marked the fifth Inkbolt attempt's undo/retry check as
+failed. Between undo and retry the agent read historical revision 1, then
+the restored revision 3. The judge selected the first read. It now checks the
+requested project and store, the requested and returned revision, and where
+the read occurred in the sequence of calls. An additional replay of the eight
+validated captures changed only that check to a pass. Both workflow totals
+and every original solve measurement stayed the same. The correction audit
+has SHA-256 `21d4a80905e2defb2b0fc75c7f6bde422e730c602d61ace32e9bfbcc9695cbce`.
+
+## Mixed composition with a movable source layer
+
+All five Inkbolt attempts kept the source layer movable, changed only the
+shadow offset and delivered the correct historical and revised previews.
+All five baseline attempts preserved the original file and delivered the
+correct editable controls and revised PNG. The three earlier Inkbolt batches
+each had two unwanted layer locks. Version 2 of the shared prompt specifies
+both the original file's byte identity and the ability to move the layer in a
+later edit. The fixtures, editing requirements and both judges stayed the same.
+[Version 2 prompt](../tools/benchmark_prompts/B11.md) · [Previous five pairs](#mixed-composition-with-the-image-quickstart)
+
+| Five attempts per arm | Inkbolt | No-engine baseline |
+| --- | ---: | ---: |
+| Complete workflows | 5/5 | 5/5 |
+| Median seconds to the observed revised PNG | 65.1 | 41.9 |
+| Median total client seconds | 93.5 | 53.8 |
+| Median input + output tokens | 367,710 | 72,324 |
+| Median completed shell commands | 11 | 3 |
+
+Inkbolt used 5.08 times the baseline's median tokens across the five successful
+pairs. Every Inkbolt agent read the image placement guide. Shell commands that
+mentioned `schema.lookup` produced a median of 84,448 UTF-8 bytes of combined
+console output per Inkbolt attempt. Some commands requested several schemas at
+once. The figure covers the captured shell output, including any other work in
+those commands. Full engine traffic and model-call counts remain unmeasured.
+
+The ten attempts ran sequentially on Windows at `0deed82`, Inkbolt first,
+with the preceding batch's driver, model settings and baseline tools. The
+new build also included single-frame timing edits. All ten captures replayed
+with identical checks, recorded timings, token counts and workspace identities.
+Preview times use the first completed client event with the delivered revised
+PNG's hash. Five pairs establish the result for this batch.
+
+| Retained report | SHA-256 |
+| --- | --- |
+| Inkbolt | `df8033f94efe1e9127d99cc1e931659efdd3be4f8fc37b3e26d2a42faccfe22b` |
+| Baseline | `39597b47aba07016aae34f90cb0ae6dd61c8ce7a705727965385ae02164eac42` |
+| Matched comparison | `25302a47dc05eb9ff3b6c3a26c43f4f611ae6e5ca12b17acbfb8a1f56c04c44f` |
+
+## Mixed composition with the image quickstart
+
+All five Inkbolt agents read the image placement guide, preserved the original
+file and delivered a pixel-correct revised PNG. Three also delivered the requested
+editable composition. In attempts one and four the sole difference in both
+saved documents was `locked: true` on the source layer. The five baseline agents
+all delivered the required editable manifest and PNG. [Image placement guide](AGENT_DISCOVERY.md#place-an-image)
+
+| Five attempts per arm | Earlier Inkbolt | Inkbolt with guide | Earlier baseline | Fresh baseline |
+| --- | ---: | ---: | ---: | ---: |
+| Complete workflows | 3/5 | 3/5 | 5/5 | 5/5 |
+| Correct revised PNGs | 5/5 | 5/5 | 5/5 | 5/5 |
+| Median seconds to the observed revised PNG | 76.3 | 71.5 | 39.7 | 37.2 |
+| Median total client seconds | 98.9 | 91.7 | 48.5 | 44.5 |
+| Median input + output tokens, including failures | 513,525 | 375,355 | 58,445 | 57,938 |
+
+Median Inkbolt token use fell 26.9% between these batches. The same layer
+property accounts for the two failures in each of three five-attempt Inkbolt
+batches. The shared prompt asks for a “pinned original image” and default
+remaining properties. A future paired trial should specify directly that the
+file's bytes are fixed and the placed layer must remain movable.
+[Version 1 prompt used in these batches](https://github.com/skulitom/Inkbolt/blob/6605ca293f7ae33a218b4f85c86b84e5e1b9da79/tools/benchmark_prompts/B11.md) · [Previous batch](#mixed-composition-and-the-source-layer-lock)
+
+At `6605ca2` both arms ran sequentially on Windows with the preceding batch's
+prompt, judge, client and external model settings. The guide was opt-in. Its
+placement instructions and snapshot example appeared in every Inkbolt transcript. Timing uses the earliest
+completed client event with the delivered revised PNG's hash. All ten captures
+replayed with identical check outcomes, recorded timings and file identities.
+Only three pairs passed both arms' artifact checks, below the five needed for
+a paired cost ratio.
+
+| Retained report | SHA-256 |
+| --- | --- |
+| Inkbolt | `830271637ad2d938a2967bb716ab89f1e41127b0eb80c28eb05554dbca8b34c1` |
+| Baseline | `3a93f2040176e7c09c77c343be0791627c6ea41bd2d47239434f8e02e454d340` |
+| Matched comparison | `07a1af0f8e662c84f8953ee30d898c01ba4a698967364d4b189c6df72a707900` |
+
+## Mixed composition and the source-layer lock
+
+All five Inkbolt agents rendered the requested revised pixels. Three preserved
+the full editable composition. In attempts four and five, the agent also locked
+the source image layer when creating revision zero. The task specified default
+layer properties. The image identity and original PNG were correct in both
+failures. The same property differed in two of the five earlier attempts.
+[Earlier B11 results](#b11b12-at-30c4ebd-mixed-composition-and-layout-variants)
+
+| Five attempts per arm | Inkbolt | No-engine baseline |
+| --- | ---: | ---: |
+| Accepted editable compositions | 3/5 | 5/5 |
+| Correct revised PNGs | 5/5 | 5/5 |
+| Median seconds to the observed revised PNG | 76.3 | 39.7 |
+| Median total client seconds | 98.9 | 48.5 |
+| Median input + output tokens, including failures | 513,525 | 58,445 |
+
+These timings use the first completed client event that observed the exact
+delivered `preview.png` bytes. Inkbolt also required a historical preview.
+The baseline retained the editable image, mask and effect manifest. Three
+pairs passed all applicable checks in both arms, below the threshold for a
+paired cost ratio.
+
+Five fresh attempts per arm ran sequentially on the shared Windows workstation
+at `432cbd9`, Inkbolt first. Both used the unchanged B11 prompt and judge,
+Codex CLI 0.160.0 and externally configured `gpt-6.1-sol` at medium reasoning.
+All ten captures replayed with identical check outcomes, timing observations
+and workspace and transcript identities. The results identify a repeatable
+editing error. They do not establish how often other clients or models make it.
+
+| Retained report | SHA-256 |
+| --- | --- |
+| Inkbolt | `3f3184c3d2699278e5bd2fe5d74de24c50e15dda98ab7f84784175bb69e9d32f` |
+| Baseline | `ea09e0fc4bb4798478f83746faa5da38ecaa6e694c4df30bacf2a26ac5524086` |
+| Matched comparison | `01f44bf0720c58bf3d18b919d06a0fbb38c31cc511546e924f9b73d32c441ed1` |
+
+## Diagram authoring with the vector quickstart
+
+Each of five Inkbolt agents found the vector quickstart through the CLI and
+delivered the correct diagram, editable snapshot and pinned font. Median time
+to the first observed accepted PNG fell 36.5% from the previous timed batch.
+Median input and output token use fell 59.7%. The no-engine baseline also
+completed all five fresh trials and remained faster. [Quickstart request](AGENT_DISCOVERY.md#vector-quickstart)
+
+| Five attempts per arm | Earlier Inkbolt | Inkbolt with quickstart | Earlier baseline | Fresh baseline |
+| --- | ---: | ---: | ---: | ---: |
+| Accepted workflows | 5/5 | 5/5 | 5/5 | 5/5 |
+| Median seconds to first observed accepted PNG | 52.6 | 33.4 | 18.5 | 17.7 |
+| Median total client seconds | 62.3 | 38.6 | 23.0 | 26.1 |
+| Median input + output tokens | 268,880 | 108,481 | 42,310 | 57,108 |
+| Median completed shell commands | 21 | 6 | 4 | 4 |
+
+The median number of shell commands mentioning `schema.lookup` dropped from
+15 to one. Their median combined console output fell from 78,265 to 2,213 UTF-8
+bytes per attempt. Every new Inkbolt transcript contained the returned
+quickstart. A shell command can invoke several tools. Underlying model calls
+and complete engine traffic remain unknown.
+
+The two batches used the same diagram prompt, fixtures, client, externally
+selected model and settings, preview clock and independent checks. Each ran
+Inkbolt first and the baseline second on the same shared Windows workstation.
+The new Inkbolt executable came from `4ff86dc`. All ten fresh captures replayed
+with identical outcomes, timestamps and delivered file identities.
+These measurements cover one diagram task and one model configuration.
+[Earlier timing evidence](#time-to-the-first-accepted-diagram-preview)
+
+| Retained report | SHA-256 |
+| --- | --- |
+| Inkbolt | `2b1e55bfff631b0ff43f0e6fa1a787314e84313513949adf3971df08d32bdc5c` |
+| Baseline | `1df6c47d46c06c6a5be32870f50b7722df0c255904be4f5bb631f56990318422` |
+| Matched comparison | `122b28689dd87cbba5e8a2d75b8d90b07ced234d35200f9e6a239f456f1bd1d0` |
+
+## Time to the first accepted diagram preview
+
+All ten agents delivered editable labelled diagrams with the requested pixels
+and font. The median time from client startup to the first observation of the
+accepted PNG was 52.6 seconds with Inkbolt and 18.5 seconds with the no-engine
+baseline. The independent judge matched the delivered bytes against the
+artwork check. [Diagram task](../tools/benchmark_prompts/B01.md) · [Timing method](BENCHMARK_CODEX.md)
+
+| Five attempts per arm at `ff66486` | Inkbolt | No-engine baseline |
+| --- | ---: | ---: |
+| Accepted diagrams and complete applicable workflows | 5/5 | 5/5 |
+| Median seconds to first observed accepted PNG | 52.6 | 18.5 |
+| Observed range in seconds | 46.9–60.8 | 18.2–20.2 |
+| Median total client seconds | 62.3 | 23.0 |
+| Median input + output tokens | 268,880 | 42,310 |
+
+Both arms used Codex CLI 0.160.0 and the same externally selected model and
+settings. Five Inkbolt attempts ran first, followed by five baseline attempts
+with resvg 0.47.0 and Pillow 12.3.0 on the same shared Windows host. The Inkbolt
+transcripts recorded 8–27 completed shell commands per attempt. Each baseline
+transcript recorded four. A shell command can group several operations, so
+the number of engine or model calls remains unknown. A separate one-pair pilot
+passed before this batch and is excluded from the table.
+
+The driver sampled files at completed client events. Each time is an upper
+bound on when the delivered bytes first became available and includes setup,
+discovery and editing. Five pairs show a gap worth addressing on this task.
+They cannot attribute the delay to a particular engine operation. Replaying
+all ten captures reproduced every verdict, file identity and timestamp using
+the archived Inkbolt executable for the native arm.
+
+| Retained report | SHA-256 |
+| --- | --- |
+| Inkbolt | `fbf7dae4cb810b64a0c1cb7c5e980cef3d7922344ffe4cba8082ca75b370b568` |
+| Baseline | `bfb631d35fe2e67287dbb35859475c49d7472dce3865bc26ff1ea1121bb6333b` |
+| Matched comparison | `8b318e7902089917f9c59f1b3865c3433ab66ea84ef9ccae11cf6e56bce3b9ac` |
+
+## B10 rejudging the saved photo stores
+
+All five Inkbolt attempts and all five baseline attempts at `447bbc2` delivered
+the requested 1920 × 1080 RGBA16 repair. The previous judge looked for native
+tiles in `.inkbolt/assets`. Attempts 2 and 4 used `tiles` and `native-tiles`
+and recorded those stores in their saved sessions. The prompt specifies the
+native samples, edit, history and deliveries. It leaves the tile directory to
+the caller. [Task prompt](../tools/benchmark_prompts/B10.md)
+
+On fresh copies of the ten original captures, the earlier judge reproduced
+the recorded 3/5 Inkbolt and 5/5 baseline outcomes. The corrected judge traced
+each store through the import, review and four revision receipts. It verified
+the immutable blocks, every channel in both delivered and freshly exported
+TIFFs, the preview, undo/redo, history and the original memory observation.
+All eleven Inkbolt checks passed in each attempt. Transcript and workspace
+hashes, client time and token counts matched the original reports. Median
+token use was 580,184 versus 75,230 (7.71×), and median client time was 128.3
+versus 63.7 seconds. These are the same ten model executions. The separate
+50 MP experiment retains its own results.
+
+Both judges used the same optimized reader rebuilt from the 898 archived source
+files and locked toolchain of the original evaluation. The rebuilt executable
+had a different SHA-256 from the original solve executable. Each original
+client contract, capture and transcript was verified independently. New model
+runs retain the executable itself for exact-binary replay.
+
+| Retained evidence | SHA-256 |
+| --- | --- |
+| Original solve executable | `2b5a6275cb502d4fd31797d990a5b05e409dd3a5f33736356223fe615bac9ad2` |
+| Rebuilt reader for both judges | `a419381a990f6b8d2d998aba789bda6acc3e67e443187a8cdf4d54c695e7cf51` |
+| Earlier judge replay | `cb2b39be41d0f3a0d2123e6cb5f4e39fea3dd906ba85e64899dece93e1ac886b` |
+| Corrected judge replay | `f6eb7a7161c5d7127bc4a20c9152ae0132ba5444067786d2ca8e8060de007351` |
+
+## B17 with the workspace in the CLI launch command
+
+All five agents recovered the original edit receipt on their first receipt
+request when the client supplied the executable and its workspace arguments
+together. All five also delivered the correct preview, restored the document
+with undo and retried the original edit without disturbing the restored state.
+[Recovery task](../tools/benchmark_prompts/B17.md) · [CLI workspace example](AGENT_WORKSPACE.md)
+
+| Five Windows attempts per batch | Complete workflows | Attempts with a missing session root | Median input + output tokens | Median client seconds |
+| --- | ---: | ---: | ---: | ---: |
+| [Bare CLI executable at c3fd51f](#b17-at-c3fd51f-saving-a-recovered-receipt) | 5/5 | 5/5 | 222,485 | 87.2 |
+| Executable with workspace arguments at 77c6a17 | 5/5 | 0/5 | 178,056 | 75.1 |
+
+The prompt, fixtures, judge, engine executable and client/model settings were
+the same across batches. The direct CLI tool description changed. All ten
+agents chose the CLI with core MCP also available. The five earlier attempts
+used `--result-only`. The new attempts read the result from the usual JSON
+response. The first receipt calls in the new transcripts used the selected
+workspace, including one through a saved PowerShell helper.
+
+Median tokens fell 20.0% and median client time fell 13.9% in this task.
+The two sequential batches ran on a shared host. Five attempts per batch leave
+the size and repeatability of the cost difference uncertain. B17 has no
+no-engine counterpart. Engine-call counts, traffic, retries, first verified
+preview time and engine-only memory remain unmeasured.
+
+The comparison verified both sets of workspace, transcript, result and
+contract hashes. Replaying the five previous captures with the identical
+engine executable passed all six checks per attempt. The fresh evaluation
+report SHA-256 is `82d5809e15d032f2a4301d571084362f876459a1ef8c567d3bef8b4c6a218401`.
+The previous-capture replay report SHA-256 is
+`cac6498874161bfebb9adad22df236c42dfb276057a7c823709feb35b407377a`.
+
+## B17 at c3fd51f: saving a recovered receipt
+
+All five agents found `--result-only` in CLI help and used it to recover a lost
+edit receipt. Each saved the compact receipt, delivered the correct preview and
+retried the original move after undo. The independent judge reopened the saved
+artwork and replayed the request on a copy. The restored document stayed at
+revision 2. All six checks passed in each trial. [CLI receipt format](AGENT_RESPONSES.md)
+
+| Five Windows trials per build | Accepted artifacts | Complete workflows | Median input + output tokens | Median client seconds |
+| --- | ---: | ---: | ---: | ---: |
+| [Earlier batch at 447bbc2](#b10b17b19-at-447bbc2-request-guidance-follow-up) | 5/5 | 4/5 | 194,428 | 76.4 |
+| Result-only option at c3fd51f | 5/5 | 5/5 | 222,485 | 87.2 |
+
+In the earlier batch, one agent saved the CLI envelope as the receipt. No agent
+made that error in the new batch. Each initially requested a receipt without
+selecting the workspace and received a missing-`session_root` error. Median
+token use rose 14.4%. Keep the option for callers saving receipts and continue
+tracking the cost of finding the workspace.
+
+Both batches used the same prompt, fixtures, B17 judge, client executable
+(Codex CLI 0.160.0) and externally selected model (`gpt-6.1-sol`, medium).
+The new attempts ran sequentially on a shared Windows host with the core MCP
+catalog available. All five chose the CLI. The different source revisions and
+small samples limit attribution. B17 exercises an engine-specific recovery
+contract. Engine calls, retries, wire bytes, time to first verified preview,
+engine-only memory and underlying model-call counts remain unmeasured.
+[Recovery task](../tools/benchmark_prompts/B17.md)
+
+The harness confirmed stable inputs. A second read verified the recorded
+workspace files, setup evidence, requests, client results and transcripts for
+all ten attempts. The current report SHA-256 is
+`078e04c0a1475f5c6e81e652bd7aec4bea972881fa39471aba19147393172d61`.
+The tested release executable is
+`1e482847bc23bed84d9eaba719184605957e0b37d45b6d8bf036d0a16e45035c`.
 
 ## B02 at c7d9f30: initial five matched icon-sheet trials
 
@@ -436,6 +1992,155 @@ and `w2-breadth-sol-comparison-five-01`, with separate trace reviews and
 | Baseline report | `632a0f5dda0a8de1f951f1d415b94978c546674bf0d8b2010a4a09b835982a85` |
 | Matched comparison | `a3ef9a766ea7ecb721f77dbc871ab651ae4ddf9e631b06a7ee751d0e3ea5949d` |
 
+### B01 source rendering check
+
+The five original baseline SVGs each contain the exact supplied TrueType bytes
+in a font-face declaration. All retain two editable text labels, three
+rectangles and the requested frame coordinates. The supplied font and license
+beside each SVG also match the input hashes.
+
+The pinned resvg 0.47.0 freshly rendered each original SVG with system fonts
+disabled and the supplied typeface loaded. Every RGBA sample in all five
+128 × 56 renders matched the original diagram oracle, as did the five delivered
+PNGs. The five version-2 workflow failures remain in the table under their
+original source-format contract. The report SHA-256 is
+`e58a0060f8c86e377258251f72dd5c4c8ae9a42ea7cba0211e5e26fc776713f4`.
+
+Version 3 of the [diagram prompt](../tools/benchmark_prompts/B01.md) specifies
+how to deliver the supplied font beside the SVG and position the labels with
+standard SVG attributes. The follow-up kept the fixtures and judges fixed and
+specified five fresh attempts per arm before collecting results.
+
+## B01 at c5d9e13 font delivery
+
+Both arms delivered the requested 128 × 56 diagram in all five attempts.
+Every delivery passed the structure, font identity, pixel and source-preservation
+checks. All five Inkbolt snapshots passed the native editability check. Each
+baseline SVG retained the labels as text and shipped with the original font
+and license.
+
+| Measurement | Inkbolt | No-engine baseline |
+| --- | ---: | ---: |
+| Accepted artifacts and complete applicable workflows | 5/5 | 5/5 |
+| Median input + output tokens | 284,237 | 42,600 |
+| Token range, all attempts | 235,654–304,518 | 42,447–72,617 |
+| Median client execution, seconds | 54.0 | 28.0 |
+
+Three Inkbolt attempts created and published the diagram through the CLI.
+The other two used MCP for that work. Of their 21 and 20 recorded MCP calls,
+16 and 15 respectively were schema lookups. Each also imported the font,
+created a session, checked the document and published the snapshot and PNG.
+All five baseline attempts used the pinned renderer. For this task, the
+remaining measurable gap is the work required to discover and express the
+same diagram. The captures support measuring discovery calls in a follow-up.
+They do not isolate the share of token usage attributable to those calls.
+
+The baseline ran first on the shared Windows host. Both arms used Codex CLI
+0.160.0, externally selected `gpt-6.1-sol` with medium reasoning, the same
+prompt, fixtures and 600-second limit. The baseline used resvg 0.47.0 and
+Pillow 12.3.0. Each of the five pairs matched on fixture bytes, prompt and
+host. The diagram and baseline judges were unchanged from `8bc8982`. All
+ten attempts reported token usage and elapsed time. The ratio of median token
+counts was 6.67. Model-call counts and time to first verified preview remain
+unknown. Five successes give a 95% Wilson interval of 56.6%–100% in each arm.
+
+| Retained evidence | SHA-256 |
+| --- | --- |
+| Shared source fingerprint | `3e9c8fb47c724c4377d1c9b7d5b8044530b2b57959a26e03f1591ab602f435d8` |
+| Evaluated Windows executable | `a65136303002bffec6a55e966c89036b517cd70113539ec0586fc670b10be5d6` |
+| Inkbolt report | `0d6a54abb772c43eeb14566f87977ecb4b4316e1a7dd0310a4f39b78d8eef47b` |
+| Baseline report | `092c1d3dba59cc11edcef4cdfc0b59dc43f899ee4adf44fb2ca6dd07c68e6d5f` |
+| Matched comparison | `78c983039b7f6d64b96e4cf0121a63ca190358db504d464620854c6ea4e849d8` |
+
+### B01 with Luna
+
+With `gpt-6-luna`, all five Inkbolt attempts delivered the correct PNG and
+three passed the full diagram task. Two of five no-engine attempts passed.
+These ten fresh attempts used the same Windows host, source commit, binary,
+prompt, judges, Codex CLI 0.160.0, medium reasoning and baseline-first order
+as the Sol batch above. Model selection came from the external evaluation
+configuration. The source and PNG each had to pass their own checks.
+
+| Measurement | Inkbolt | No-engine baseline |
+| --- | ---: | ---: |
+| Accepted artifacts and complete workflows | 3/5 | 2/5 |
+| Delivered PNGs matching all 7,168 expected pixels | 5/5 | 2/5 |
+| Median input + output tokens across all attempts | 387,552 | 66,828 |
+| Median client execution, seconds | 83.2 | 26.8 |
+
+One Inkbolt attempt saved the CLI response envelope as `editable.json`, which
+the engine could not reopen as a document. Another delivered the five requested
+shapes and labels inside one SVG import group. The judge counted the group as
+a sixth object. We checked each child separately on copies of that snapshot.
+Removing each one left the other four intact, and every rendered pixel matched
+the expected drawing for all five edits. The recorded score retains the
+original item-count failure.
+
+All five baseline SVGs rendered correctly when the judge loaded the supplied
+font. Three attempts omitted the font file from their own rasterizer command.
+Each delivered PNG differed from the reference at 424 pixels. The repeated
+Sol batch above passed five times per arm. Only one Luna pair succeeded in
+both arms, so the comparison policy reports no paired token-cost ratio.
+
+The model and baseline reports have SHA-256
+`a11757b63af7862b08727a6d8c449c85752fe594595a5165f7fa3850988f230e` and
+`01e93fbdbc8071659fd87ea3496af9c2475c12a9df7ce28868396d1e4278b070`.
+The matched comparison has SHA-256
+`0a43bd67ada83cdcefd04cf194c14218b70b97903bb234b6f6cf4884feebbbf6`.
+The five independent child-edit checks have SHA-256
+`279c4e8c345dc78b06816c385412638e5e535498e0edc6a9efd68bec67221f75`.
+
+The corrected B01 judge counts drawing objects inside groups and checks their
+positions after applying parent transforms. We rejudged all twenty saved
+deliveries from these Sol and Luna comparisons with the original engine
+executable, renderer, fonts and transcripts. The grouped Luna drawing was
+the only result that changed. Luna scored **4/5 with Inkbolt and 2/5 with the
+baseline** on rejudgment. The malformed snapshot still failed. Sol retained
+5/5 in both arms. The original reports and token counts are preserved. The
+capture rejudgment report SHA-256 is
+`9607e0f93360ddd474f478a337fa97961941fb195a8b9ad371f0240d61ef870d`.
+
+### Testing a snapshot publication example with Luna
+
+At [`3fdf09d`](https://github.com/skulitom/Inkbolt/commit/3fdf09d), a
+`document.publish` lookup returned a complete request to save an editable
+snapshot. The `session.create` example also explained how to pass a saved
+revision to that command. Five new attempts per arm used the preceding Luna
+configuration, task, judges and run order. The engine returned the publication
+example in four attempts and the guidance about saved revisions in all five.
+
+| Measurement | Earlier Inkbolt | New Inkbolt | Earlier baseline | New baseline |
+| --- | ---: | ---: | ---: | ---: |
+| Complete tasks | 3/5 | 1/5 | 2/5 | 1/5 |
+| Exact delivered PNGs | 5/5 | 3/5 | 2/5 | 1/5 |
+| Editable JSON files that reopened | 4/5 | 4/5 | n/a | n/a |
+| Median input + output tokens | 387,552 | 684,904 | 66,828 | 64,423 |
+| Median completed shell commands | 13 | 21 | 3 | 3 |
+| Median client seconds | 83.2 | 116.3 | 26.8 | 25.9 |
+
+The new attempts saved zero CLI envelopes. One produced no editable JSON and
+another saved an empty session. Two used glyph baselines to place the labels
+correctly in the PNG. Their text items had identity transforms, so they failed
+the requested frame-position check. Four baseline
+attempts omitted the supplied font from the preview command. All attempts
+used the shell, so a shell-command count can include multiple engine calls.
+
+The example passed all 278 source checks on Windows and WSL2. It did not
+increase the number of snapshots that reopened. Median shell-command and token
+counts increased for Inkbolt. Five attempts per arm leave the cause uncertain.
+We removed the extra text from automatic discovery and kept the
+[tested publication request](../examples/publish-snapshot.json) in the
+workspace guide.
+
+The Inkbolt and baseline reports have SHA-256
+`a030bcdabda81010287361a6eac743c2dab86ec91ee7e30cdd281c3b12da55c2` and
+`a9913944a7bc12af1406476fabda203b806066ec1f4a7202f90fd7add19e630f`.
+The matched report has SHA-256
+`cebc61a059df976d5117568424c4a9fca9dffee99fede67b76f23d724fe77ae9`.
+The separate audit reopened the saved files from both batches, checked the
+PNG pixels and verified the captures stayed unchanged. Its SHA-256 is
+`edb82375137220719c5fbc246fb50485fda180afcd5b858b98e9ff68967050a2`.
+
 ## B04/B05 at dabe447: five matched pairs
 
 Five fresh repetitions per task and arm used the same external Codex CLI
@@ -531,9 +2236,16 @@ their original reports; no model was rerun and no attempt was added or discarded
 All five baseline B07 failures remain. Each mapping lists a Hebrew base glyph
 before its zero-advance mark within the shared scalar interval [2,4); the fixed
 oracle lists the mark first. The entries, glyph IDs, source intervals, origins
-and advances otherwise match. Review this within-cluster ordering convention
-before drawing general reliability conclusions. The results show no rendering
-advantage for either arm on this sheet.
+and advances otherwise match. Both arms rendered this sheet correctly.
+
+Independent shaping of the same font resolved the sequence question.
+HarfBuzz 8.3.0 on Windows and 2.7.4 on Linux shaped the Hebrew run
+right-to-left and emitted glyphs 18, 6, 17. The mark (6) and base (17)
+share the same source interval. Their positioned frame origins are (380, 50)
+and (320, 200), respectively. Sorting by x therefore reverses the pair.
+Prompt version 2 asks both arms for the shaped sequence and the positioned
+origins separately. The authored glyph records and full-image checks are
+unchanged.
 
 All twenty transcripts and generated command/script bodies were reviewed. No
 repository/judge reads, extra engines/models or baseline Inkbolt access were
@@ -1437,10 +3149,17 @@ All ten captures were imported and rejudged without launching a client or
 repairing artifacts. Original solve metrics and all 4,171 original evidence files
 were checked unchanged. The new reports retain the two remaining native failures:
 attempts 4 and 5 changed `/variants/base/1/value` from `true` to `false` in the
-required source base. This violates exact source/history preservation. Both runs
-retain all twelve observed delivery files unchanged; the reported immutable-file
-failure cascades from an earlier source assertion preventing complete inventory
-collection. It is not evidence that delivered files were overwritten.
+required source base. This violates exact source/history preservation.
+
+The judge now checks delivery-file preservation independently of the source and
+pixel comparisons. It reads the required names and hashes from each delivery's
+inventory, then rehashes every file observed at compilation, including optional
+diagnostics. Previously a source mismatch stopped the inventory collection.
+Rechecking this one criterion against the ten original captures passed for all
+112 observed files. It corrected the file-preservation result for native attempts
+4 and 5. Both still fail the editable-source checks, so workflow scores stay at
+3/5 for Inkbolt and 5/5 for the baseline. The retained recheck report has SHA-256
+`f853787f3329ff81bb01affc9a23704eee63f48aeac92e606fbc2bc03244d3a1`.
 
 ### Outcomes and costs
 
@@ -1544,6 +3263,9 @@ in its review inventory. Both sets remain available externally.
 
 ## B10/B17/B19 at 447bbc2: request-guidance follow-up
 
+The B10 counts below record the original judge. Reopening the same captures
+with their recorded tile stores gave 5/5 for both arms. [Corrected B10 results](#b10-rejudging-the-saved-photo-stores)
+
 Five native attempts per task and five B10 baseline attempts used unchanged
 prompts (B10/B17 version 1, B19 version 5) and the same external Codex CLI 0.160.0
 configuration, `gpt-6.1-sol` with medium reasoning. These are evaluation settings,
@@ -1594,6 +3316,12 @@ accepted usage. Attempts 2-5 pass the complete workflow. Attempt 5 repairs a
 missing `name` in `schema.lookup` with a subsequent `name:"session.create"`
 query. The earlier prompt-5 run was one failed pilot, so it cannot serve as a
 five-attempt before/after control.
+
+Across these five B19 captures, four agents first tried `op:"fill"` on the
+vector badge. The build rejected the edit, and all four then resubmitted its
+geometry with `op:"vector"`. Attempt 1 also requested interruption before
+the corrected edit succeeded. Source builds now let an agent change just the
+vector fill. The 4/5 result above belongs to the evaluated build.
 
 The four accepted B19 attempts have median 30 observed engine commands, 2.5
 invalid calls, three retries, 3,636.5 request bytes, 342,539 response bytes and

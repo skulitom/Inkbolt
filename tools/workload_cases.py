@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 import time
+import linux_process_memory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
@@ -47,11 +48,13 @@ class MemoryCounters(ctypes.Structure):
 
 
 def process_memory(process):
-    """Read OS lifetime high-water marks through the still-owned process handle.
+    """Read lifetime counters from an owned Windows process or Linux supervisor.
 
-    These are whole-process working set and commit, not sampled RSS, heap size,
+    Windows counters are whole-process working set and commit, not sampled RSS, heap size,
     child aggregation, system memory or the Python fixture/oracle process.
     """
+    if isinstance(process, linux_process_memory.Process):
+        return process.memory()
     if os.name != 'nt':
         return dict(available=False, reason='Only the Windows backend is verified')
     api = ctypes.WinDLL('psapi', use_last_error=True)
@@ -67,8 +70,12 @@ def process_memory(process):
                 peak_commit_bytes=counters.peak_commit)
 
 
-def run_process(argv, payload, timeout):
+def run_process(argv, payload, timeout, *, address_space_limit=None):
     """Only used for synchronous commands; these workloads never start job workers."""
+    if sys.platform == 'linux':
+        return linux_process_memory.run(argv, payload, timeout, address_space_limit=address_space_limit)
+    if address_space_limit is not None:
+        raise ValueError('The address-space budget requires Linux')
     start = time.perf_counter()
     with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE,
@@ -155,11 +162,13 @@ def check_pdf(path):
 
 
 class Case:
-    def __init__(self, executable, root, name, repetition, timeout=90, adapter=ADAPTERS[0]):
+    def __init__(self, executable, root, name, repetition, timeout=90, adapter=ADAPTERS[0],
+                 *, address_space_limit=None):
         if adapter not in ADAPTERS:
             raise ValueError('Unknown workload adapter')
         self.executable, self.root, self.timeout = executable, root, timeout
         self.adapter = adapter
+        self.address_space_limit = address_space_limit
         self.name, self.repetition = name, repetition
         root.mkdir()
         self.calls, self.checks, self.sources = [], [], {}
@@ -180,7 +189,7 @@ class Case:
         prefix = self.root / f'{len(self.calls):02d}-{step}'
         save(prefix.with_suffix('.request.json'), payload)
         metrics, stdout, stderr = run_process([str(self.executable), '--workspace', str(self.root)],
-                                             payload, self.timeout)
+                                             payload, self.timeout, address_space_limit=self.address_space_limit)
         save(prefix.with_suffix('.response.json'), stdout)
         save(prefix.with_suffix('.stderr.txt'), stderr)
         row = dict(step=step, command=command, request_bytes=len(payload), response_bytes=len(stdout),
@@ -238,6 +247,7 @@ class Case:
         success = success and all(row['status'] == 'pass' for row in self.checks)
         memory = [row['memory'] for row in self.calls if 'memory' in row]
         available = bool(memory) and all(value['available'] for value in memory)
+        resident = linux_process_memory.resident_summary(memory)
         result = dict(case=self.name, adapter=self.adapter, repetition=self.repetition, success=success,
             calls=self.calls, checks=self.checks, fixture_sources=self.sources,
             engine_seconds=sum(row.get('seconds', 0) for row in self.calls),
@@ -248,7 +258,8 @@ class Case:
             first_verified_png_engine_seconds=self.first_preview,
             memory_complete=available,
             peak_working_set_bytes=max(m['peak_working_set_bytes'] for m in memory) if available else None,
-            peak_commit_bytes=max(m['peak_commit_bytes'] for m in memory) if available else None)
+            peak_commit_bytes=max(m['peak_commit_bytes'] for m in memory) if available else None,
+            **resident)
         save_json(self.root / 'case.json', result)
         return result
 
@@ -381,5 +392,9 @@ def aggregate(rows):
                                                          if row['peak_commit_bytes'] is not None]),
             successful_peak_commit_bytes=statistics_of([row['peak_commit_bytes'] for row in successes
                                                         if row['peak_commit_bytes'] is not None]),
+            all_attempt_peak_resident_bytes=statistics_of([row['peak_resident_bytes'] for row in group
+                                                          if row.get('peak_resident_bytes') is not None]),
+            successful_peak_resident_bytes=statistics_of([row['peak_resident_bytes'] for row in successes
+                                                         if row.get('peak_resident_bytes') is not None]),
             response_bytes=statistics_of([row['response_bytes'] for row in group])))
     return results

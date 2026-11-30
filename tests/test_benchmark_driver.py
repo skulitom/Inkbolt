@@ -6,13 +6,15 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from test_cli import EXE,ROOT
 sys.path.insert(0,str(ROOT/'tools'))
 from benchmark_driver import run_external_task,workspace_files,model_run_complete,observations,execution_memory
+from benchmark_external_cli import cohort_sources, retained_engine
 from verify_process import MEMORY_SCOPE,MEMORY_METHOD
-from benchmark_tasks import TASKS,CHECKS,ARTIFACT_CHECKS,ENGINE_CHECKS
+from benchmark_tasks import TASKS,CHECKS,ARTIFACT_CHECKS,ENGINE_CHECKS,SUITE
 from benchmark_diagram import expected_picture
 from benchmark_baseline import svg_diagram
 from benchmark_runtime import TaskFailure
@@ -35,6 +37,107 @@ def fake_tools():
 
 
 class BenchmarkDriverTests(unittest.TestCase):
+    def test_cohort_replay_selects_original_trials_and_requires_one_build_and_configuration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            index = root/'cohorts.json'
+            index.write_text(json.dumps({'B18':'second','B01':'first'}))
+            client = driver()
+            identity = {'config_sha256':'fixture', 'files':{}}
+            inputs = dict(schema_version=1, suite=SUITE, arm='model', benchmark_variant='standard',
+                          conditions='Original fixture run', candidate_files={'test.py':'a'*64},
+                          candidate_sha256=sha(json.dumps({'test.py':'a'*64},separators=(',',':')).encode()),
+                          repetitions=5, driver=identity, client=client['client'], model=client['model'],
+                          driver_kind=client['kind'], baseline_tools=None, build={'executable_sha256':'f'*64})
+            for task, name in [('B01','first'),('B18','second')]:
+                (root/name).mkdir()
+                (root/name/'inputs.json').write_text(json.dumps(dict(inputs,selected_tasks=[task])))
+            args = SimpleNamespace(import_cohorts=index, tasks=None, arm='model', repetitions=5, variant='standard')
+            def select(output=root/'result'):
+                return cohort_sources(args, output, client, identity, None, None)
+            sources, pins = select()
+            self.assertEqual(list(sources), ['B01','B18'])
+            self.assertEqual(pins['inputs_sha256']['B18'], sha((root/'second/inputs.json').read_bytes()))
+            self.assertEqual(pins['index_sha256'], sha(index.read_bytes()))
+            with self.assertRaisesRegex(ValueError, 'outside'):
+                select(root/'first/01-B01/workspace/replay')
+            sibling = root/'sibling'
+            sibling.mkdir()
+            with self.assertRaisesRegex(ValueError, 'outside'):
+                select(sibling/'..'/'first'/'replay')
+            if (root/'FIRST').is_dir():
+                with self.assertRaisesRegex(ValueError, 'outside'):
+                    select(root/'FIRST'/'replay')
+            self.assertEqual(select(root/'first'/'..'/'sibling'/'replay')[0], sources)
+            for update in [{'build':{'executable_sha256':'e'*64}}, {'driver':{}}, {'arm':'baseline'},
+                           {'repetitions':4}, {'benchmark_variant':'photo-50mp-v1'}, {'selected_tasks':['B02']},
+                           {'conditions':' '}, {'candidate_sha256':'0'*64}, {'imported_cohorts':{}}]:
+                (root/'second/inputs.json').write_text(json.dumps({**inputs,'selected_tasks':['B18'],**update}))
+                with self.subTest(update=update), self.assertRaises(ValueError):
+                    select()
+            args.tasks = ['B01']
+            self.assertEqual(list(select()[0]), ['B01'])
+            args.tasks = ['B03']
+            with self.assertRaisesRegex(ValueError, 'no archived'):
+                select()
+
+    def test_retained_engine_reopens_exact_original_after_build_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            live=root/'live';live.mkdir()
+            replay=root/'replay';replay.mkdir()
+            binary=root/'compiled';binary.write_bytes(b'original bytes')
+            digest=sha(binary.read_bytes())
+            args=SimpleNamespace(import_engine=None,import_root=None,engine_from=None)
+            with patch('benchmark_external_cli.release_build',return_value=(binary,dict(executable_sha256=digest))):
+                launched,build=retained_engine(args,live)
+            self.assertEqual(launched,binary)
+            binary.write_bytes(b'new build')
+            # Exercise a directory alias even on hosts with canonical temp paths.
+            saved=replay/'..'/live.name/build['retained_file']
+            self.assertEqual(sha(saved.read_bytes()),digest)
+            (live/'inputs.json').write_text(json.dumps(dict(arm='model',git_commit='original',build=build)))
+            args.import_engine=saved;args.import_root=live
+            second,metadata=retained_engine(args,replay)
+            self.assertEqual(second,saved.resolve(strict=True))
+            self.assertEqual((replay/metadata['retained_file']).read_bytes(),saved.read_bytes())
+            self.assertEqual(metadata['original_commit'],'original')
+            with self.assertRaises(FileExistsError):retained_engine(args,replay)
+            args.import_engine=binary
+            with self.assertRaisesRegex(ValueError,'differs'):retained_engine(args,replay)
+
+    def test_fresh_trials_pin_an_earlier_build_without_replaying_its_transcripts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            previous = root/'previous'
+            previous.mkdir()
+            name = 'evaluated-inkbolt.exe' if os.name == 'nt' else 'evaluated-inkbolt'
+            binary = previous/name
+            binary.write_bytes(b'original release executable')
+            record = dict(arm='model', git_commit='previous-judge', build=dict(
+                original_commit='engine-commit', executable_sha256=sha(binary.read_bytes()), retained_file=name))
+            manifest = previous/'inputs.json'
+            args = SimpleNamespace(engine_from=previous, import_root=None, import_engine=None)
+            bad = root/'refused'
+            bad.mkdir()
+            for changes in [dict(retained_file='../outside'), dict(executable_sha256='0'*64)]:
+                manifest.write_text(json.dumps(dict(record, build=dict(record['build'], **changes))))
+                with self.assertRaises(ValueError):
+                    retained_engine(args, bad)
+                self.assertEqual(list(bad.iterdir()), [])
+            manifest.write_text(json.dumps(record))
+            fresh = root/'fresh'
+            fresh.mkdir()
+            with patch('benchmark_external_cli.release_build', side_effect=AssertionError('unexpected build')):
+                launched, evidence = retained_engine(args, fresh)
+            self.assertEqual(launched, fresh/name)
+            self.assertEqual(evidence['original_commit'], 'engine-commit')
+            self.assertEqual(evidence['source'], 'retained_engine')
+            self.assertEqual((fresh/'engine-inputs.json').read_bytes(), manifest.read_bytes())
+            self.assertEqual(evidence['source_inputs_sha256'], sha(manifest.read_bytes()))
+            binary.write_bytes(b'later build')
+            self.assertEqual(sha(launched.read_bytes()), record['build']['executable_sha256'])
+
     def test_diagram_accepts_relocated_custom_font_store_but_requires_intact_pinned_copies(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
@@ -76,6 +179,9 @@ class BenchmarkDriverTests(unittest.TestCase):
             self.assertEqual(memory['scope'],MEMORY_SCOPE)
             self.assertFalse(row['memory_complete'])
             self.assertIsNone(row['peak_commit_bytes'])
+            self.assertFalse(row['resident_memory_complete'])
+            self.assertIsNone(row['peak_resident_bytes'])
+            self.assertIsNone(row['server_memory'])
             execution=json.loads((root/'live/evidence/execution.json').read_text())
             self.assertEqual(memory,execution['memory'])
             before=workspace_files(root/'live/workspace')
@@ -86,6 +192,8 @@ class BenchmarkDriverTests(unittest.TestCase):
             self.assertEqual(before,workspace_files(root/'imported/workspace'))
             self.assertTrue(imported['driver']['imported'])
             self.assertEqual(imported['external_process_tree_memory'],memory)
+            self.assertFalse(imported['resident_memory_complete'])
+            self.assertIsNone(imported['peak_resident_bytes'])
             capture_path=root/'live/evidence/capture.json'
             capture=json.loads(capture_path.read_text())
             capture['execution'].pop('memory')
@@ -114,9 +222,37 @@ class BenchmarkDriverTests(unittest.TestCase):
         for bad in (None,{},dict(valid,available=False),dict(valid,method=None)):
             with self.subTest(bad=bad),self.assertRaises(TaskFailure):
                 execution_memory(dict(memory=bad))
-        for key in ('memory','peak_commit_bytes','external_process_tree_memory'):
+        for key in ('memory','peak_commit_bytes','external_process_tree_memory',
+                    'resident_memory_complete','peak_resident_bytes','server_memory'):
             with self.subTest(client_key=key),self.assertRaises(TaskFailure):
                 observations(dict(observations=dict(source='client_reported',**{key:valid})))
+
+    def test_preview_event_samples_require_declared_files_unique_hashes_and_ordered_client_times(self):
+        sample=dict(file='preview.png',sha256='a'*64,seconds=.5)
+        later=dict(sample,sha256='b'*64,seconds=.7)
+        def observe(samples,subfolders=False,**extra):
+            return observations(dict(observations=dict(source='client_reported',agent_seconds=1,
+                                completed_event_previews=samples,**extra)), ('preview.png',),subfolders=subfolders)
+        self.assertEqual(observe([sample,later])['completed_event_previews'],[sample,later])
+        no_images = dict(source='client_reported', agent_seconds=1, completed_event_previews=[])
+        self.assertEqual(observations(dict(observations=no_images))['completed_event_previews'], [])
+        with self.assertRaises(TaskFailure):
+            observations(dict(observations=dict(no_images, completed_event_previews=[sample])))
+        for invalid in ([sample,sample],[later,sample],[dict(sample,file='../preview.png')],
+                        [dict(sample,seconds=2)],[dict(sample,seconds=True)],[dict(sample,seconds=float('nan'))],
+                        [dict(sample,sha256='x'*64)], [sample]*65):
+            with self.subTest(invalid=invalid[0]),self.assertRaises(TaskFailure):
+                observe(invalid)
+        with self.assertRaises(TaskFailure):
+            observe([sample],first_preview_seconds=.1,first_preview_sha256=sample['sha256'])
+        nested=dict(sample,file='print output/preview.png')
+        self.assertEqual(observe([nested],subfolders=True)['completed_event_previews'],[nested])
+        with self.assertRaises(TaskFailure):
+            observe([nested])
+        for file in ('/preview.png','../preview.png','a/./preview.png','a//preview.png',
+                     'C:/preview.png','a\\b/preview.png','a/other.png'):
+            with self.subTest(file=file),self.assertRaises(TaskFailure):
+                observe([dict(sample,file=file)],subfolders=True)
 
     def test_baseline_runs_without_an_engine_and_marks_engine_checks_not_applicable(self):
         with tempfile.TemporaryDirectory() as directory:

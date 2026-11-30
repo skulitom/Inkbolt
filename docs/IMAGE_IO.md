@@ -40,7 +40,18 @@ normalized content-addressed store entry.
 
 ## Export
 
-`document.export` and `artboard.export` accept `format:"jpeg"` or `format:"tiff"` plus optional `image_options`. `document.publish` and `session.publish` accept the same options inside `output`. PNG, SVG and snapshot formats reject a supplied image-options object. Unknown fields and inapplicable settings fail explicitly.
+`document.export` and `artboard.export` accept format-specific `image_options`. For `document.publish` and `session.publish`, place them inside `output`.
+
+PNG writes 8-bit RGBA with straight alpha. Source builds after v0.85.1 accept
+any nonempty subset of the three settings shown below. Omitting
+`image_options` produces identical bytes.
+
+```json
+{"format":"png","image_options":{"depth":"u8","channels":"rgba","alpha":"unassociated"}}
+```
+
+SVG and snapshot exports reject image options. For higher-precision samples
+or associated alpha, use the TIFF settings below.
 
 ```json
 {"format":"jpeg","scale":1,"image_options":{"quality":95,"chroma":"full","matte":[245,245,245]}}

@@ -24,7 +24,19 @@ pub use crate::limits::mcp::MAX_RESPONSE_BYTES;
 use crate::limits::mcp::PAGE;
 
 pub use crate::limits::mcp::CORE_CATALOG_BYTES;
+pub use crate::limits::mcp::{ESSENTIALS_CATALOG_BYTES, ESSENTIALS_TOOLS};
 pub const CORE_ENTRY_POINTS: &[&str] = &["inkbolt_schema_lookup", "inkbolt_run"];
+const ESSENTIALS: &[&str] = &[
+    "schema.lookup",
+    "session.create",
+    "session.apply",
+    "document.inspect.page",
+    "document.preview",
+    "document.check",
+    "session.publish",
+    "asset.import",
+    "font.import",
+];
 const CORE: &[&str] = &[
     "schema.lookup",
     "document.create",
@@ -53,6 +65,7 @@ const CORE: &[&str] = &[
 pub enum CatalogMode {
     Full,
     Core,
+    Essentials,
 }
 
 impl CatalogMode {
@@ -60,6 +73,7 @@ impl CatalogMode {
         match self {
             Self::Full => "inkbolt-tools-v1:",
             Self::Core => "inkbolt-tools-core-v2:",
+            Self::Essentials => "inkbolt-tools-essentials-v1:",
         }
     }
 }
@@ -131,7 +145,7 @@ fn description(command: &str) -> String {
             "Return a new editable document, artboard parent ID, exact preset identity, preview and delivery settings. Requires a supported version and explicit background or print color. Writes no files. Save through session.create, add artwork under content_parent_id, review, preflight and publish to a new destination."
         }
         "session.dry_run" => {
-            "Evaluate any session action on the expected head without changing the database. Returns a content-bound proposal, predicted receipt, structural differences and optional PNG/pixel comparison. Use session.apply_proposal with the same action to commit after review."
+            "Review an action on the expected head without changing the session. Optional review_output saves the full result to a new JSON file and returns the proposal and change summary. Commit with session.apply_proposal and the same action."
         }
         "session.apply_proposal" => {
             "Commit a reviewed dry-run proposal only if revision, action and before/after content still match. Preserves atomic history, resource checks and durable retry receipts; no source or output is overwritten."
@@ -152,10 +166,10 @@ fn description(command: &str) -> String {
             return format!("Review up to {} focused views of one document in a bounded PNG contact sheet. Row-major thumbnails retain explicit world/sheet coordinate maps and source identities. Nearest-neighbor reduction can omit thin details; use document.preview for full-resolution review. Read-only.", crate::limits::contact_sheets::MAX_VIEWS);
         }
         "schema.lookup" => {
-            "Discover command arguments and shared graphics types. Use name index for available names. Large schemas return an outline; select a listed variant or definition, or use full:true for all reachable definitions. Read-only. The original schema command still returns the entire engine schema."
+            "Use name index for discovery, command.fields for command inputs and operation.fields with part of an edit name for matching operations and inputs. Look up a command or type for details. Select field:NAME, a variant or a nested path with /. Use full:true for a validation schema."
         }
         "layered.import" => {
-            "Read a bounded local layered RGB file into editable native pixels, normal/pass-through groups and authored scalar masks. Preserves source bytes and uses explicit color policy. Inspect capabilities.layered_interchange for exact limits. Optional text_fonts checks pinned font choices; adding reconstruction:engine_layout imports the declared editable point-text subset. Unsupported appearance semantics fail explicitly; no flattened-cache substitution."
+            "Read a bounded local layered RGB file into editable pixels, isolated or pass-through groups and authored scalar masks. Explicit storage retains pixel layers in native blocks; resource_profile:large_raster admits larger canvases. Preserves source bytes and uses explicit color policy. Inspect capabilities.layered_interchange for exact limits. Optional text_fonts checks pinned font choices; adding reconstruction:engine_layout imports the declared editable point-text subset. Unsupported appearance semantics fail explicitly; no flattened-cache substitution."
         }
         "color.convert" => {
             return format!("Convert up to {} finite device RGB, grayscale, CMYK or physical D50 Lab samples through explicit profiles. Returns directional table identities, PCS values and clipped component counts. Untagged RGB needs explicit assume_srgb; other device spaces require matching profiles. Original components and profile bytes remain unchanged. No document edit or publication is performed.", crate::limits::profiles::MAX_CONVERSION_SAMPLES);
@@ -248,6 +262,8 @@ fn description(command: &str) -> String {
         "vector.import" => {
             "Import supported native vector layers, closed RGB line/cubic paths and shared artboards from a local file. Requires an explicit encoded_srgb color interpretation. Returns editable objects and source hashes without writing files. Uses the editable data stream, never PDF preview artwork; unknown semantics and malformed framing fail explicitly. Native delivery and broader interoperability remain incomplete."
         }
+        "pdf.import" => "Open a selected PDF page. Use as_placement:true for one transferable clipped frame. Supply source_path, optional page_index and color_policy encoded_srgb. For PDF_FONT_NOT_BOUND, bind embedded_sha256 to a licensed font.import descriptor using font_bindings and font_root. Returns editable artwork and source provenance.",
+        "eps.import" => "Open a local plain-text EPS 3.0 drawing of filled paths as one movable clipped frame. Supply source_path and color_policy encoded_srgb. Process-only CMYK drawings retain editable inks. Use placement.item_id with the transfer edit to place it in a document.",
         "capabilities" => {
             "Inspect implemented graphics features, command names, limits and explicit unsupported semantics before planning work."
         }
@@ -273,7 +289,7 @@ fn description(command: &str) -> String {
             "Export a saved scalar channel as grayscale PNG or a named-ink alternate-color preview, retaining channel identity in structured metadata. Does not change the artwork."
         }
         "document.boolean" => {
-            "Combine the filled geometry of explicit vector IDs with union, intersection, difference or xor. Returns a new editable path or an explicit empty result, exact polygon area, tolerance and topology diagnostics. Sources stay unchanged; styles/effects do not define the operands."
+            "Combine filled vector geometry with union, intersection, difference or xor. The default retains editable cubic spans and reports the integrated curve area. Request output polygon for straight boundaries. Empty results and precision limits are explicit. Sources stay unchanged."
         }
         "document.measure" => {
             "Measure exact RGBA8 composite histograms, statistics and pixel samples; optionally weight by selection and alpha. Returns structured numerical evidence without changing the document."
@@ -321,7 +337,7 @@ fn description(command: &str) -> String {
             "Commit one atomic edit, undo/redo, named snapshot action or resource-binding change. Requires expected_revision and a unique request_id; same-payload retries return the original receipt without reapplying."
         }
         "session.receipt" => {
-            "Recover the original committed document and receipt by request_id after a lost response. Current head fields are separate from the historical result."
+            "Recover a committed receipt by request_id after a lost response. Set response_mode to receipt_only for just the original receipt with every change. The default also returns the historical document and current head."
         }
         "session.history" => {
             return format!("Page committed history receipts in revision order. Set limit 1..{} and pass next_after_revision as after_revision for the next page.", crate::limits::sessions::MAX_PAGE_RECEIPTS);
@@ -450,11 +466,28 @@ pub fn catalog_in_workspace(
         if mode == CatalogMode::Core && !CORE.contains(&command) {
             continue;
         }
-        let mut input = crate::schema::arguments(command, mode == CatalogMode::Core).unwrap();
+        if mode == CatalogMode::Essentials && !ESSENTIALS.contains(&command) {
+            continue;
+        }
+        let mut input = if mode == CatalogMode::Essentials {
+            crate::schema::essential_arguments(command).unwrap()
+        } else {
+            crate::schema::arguments(command, mode == CatalogMode::Core).unwrap()
+        };
         if workspace {
-            crate::workspace::describe(&mut input);
+            if mode == CatalogMode::Essentials {
+                crate::workspace::describe_essentials(&mut input);
+            } else {
+                crate::workspace::describe(&mut input);
+            }
         }
         input["properties"]["response_format"] = json!({"type":"string","enum":["json","markdown","structured","preview"],"default":"json","description":"JSON/Markdown include a metadata envelope in text. Structured/preview use summary text. All formats send PNG bytes once with payload references."});
+        if mode == CatalogMode::Essentials {
+            input["properties"]["response_format"]["description"] = json!(
+                "JSON/Markdown: envelope text. Structured/preview: summary. PNG bytes sent once."
+            );
+            crate::schema::strip_catalog_metadata(&mut input);
+        }
         portable_schema(&mut input);
         let name = format!("inkbolt_{}", command.replace('.', "_"));
         let mutable = matches!(
@@ -468,6 +501,7 @@ pub fn catalog_in_workspace(
                 | "session.continue"
                 | "session.recover"
                 | "session.apply"
+                | "session.dry_run"
                 | "session.apply_proposal"
                 | "session.publish"
                 | "document.publish"
@@ -483,7 +517,7 @@ pub fn catalog_in_workspace(
         let tool = json!({"name":name,"description":description(command),"inputSchema":input,"outputSchema":{"type":"object","properties":{"ok":{"type":"boolean"},"result":{"type":"object","additionalProperties":true},"error":{"type":"object"}},"required":["ok"],"additionalProperties":false},"annotations":{"readOnlyHint":!mutable,"destructiveHint":matches!(command,"session.apply"|"session.apply_proposal"),"idempotentHint":command!="job.resume","openWorldHint":false},"execution":{"taskSupport":"forbidden"}});
         tools.insert(name, (command.to_owned(), tool));
     }
-    if mode == CatalogMode::Core {
+    if mode != CatalogMode::Full {
         let tool = json!({
             "name":"inkbolt_run",
             "description":"Run any engine command through the same validated executor. Discover names and arguments with inkbolt_schema_lookup. Arguments omit command. Editing retains revision checks and durable retry receipts; source files and existing outputs are preserved.",
@@ -684,7 +718,7 @@ pub fn run_in_workspace(
     });
     let tools = catalog_in_workspace(mode, workspace.is_some());
     let mut listed_tools: Vec<_> = tools.values().map(|(_, tool)| tool).collect();
-    if mode == CatalogMode::Core {
+    if mode != CatalogMode::Full {
         // Stable sorting preserves alphabetical order after the entry points.
         // Even a client inspecting one page can discover and run every command.
         listed_tools.sort_by_key(|tool| {
@@ -824,7 +858,7 @@ pub fn run_in_workspace(
                 initialized = true;
                 send(
                     &output,
-                    &json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":PROTOCOL,"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"inkbolt","version":env!("CARGO_PKG_VERSION")},"instructions":format!("Local graphics engine. Use schema.lookup with name index to discover commands; request one command or type and select a listed variant/definition. Large schemas are outlined unless full:true. {} Preserve source files. Use durable session request IDs and expected revisions for safe edits. Export publication is create-only. Read tool errors and unsupported semantics. Stdio has no network listener; paths run with the launching user's permissions.", if mode == CatalogMode::Core { "This compact catalog defers shared types; inkbolt_run reaches every engine command with unchanged arguments and validation." } else { "Every engine command has a direct tool. A compact catalog is available with mcp --tools core." })}}),
+                    &json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":PROTOCOL,"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"inkbolt","version":env!("CARGO_PKG_VERSION")},"instructions":format!("Local graphics engine. Use schema.lookup with name index to discover commands; request one command or type and select a listed variant/definition. Large schemas are outlined unless full:true. {} Preserve source files. Use durable session request IDs and expected revisions for safe edits. Export publication is create-only. Read tool errors and unsupported semantics. Stdio has no network listener; paths run with the launching user's permissions.", if mode != CatalogMode::Full { "This compact catalog defers shared types; inkbolt_run reaches every engine command with unchanged arguments and validation." } else { "Every engine command has a direct tool. Smaller catalogs are available with mcp --tools essentials or core." })}}),
                 )?;
                 continue;
             }

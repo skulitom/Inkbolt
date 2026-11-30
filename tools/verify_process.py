@@ -1,5 +1,6 @@
 """Run one verification command in an owned process tree with a deadline."""
 import ctypes
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -146,11 +147,43 @@ class WindowsJob:
         return memory if observe_memory else None
 
 
-def run(argv, root, timeout=None, env=None, observe_memory=False):
+def wait_for_group_exit(pgid):
+    """Wait for signalled group members to finish their last filesystem work."""
+    deadline = time.monotonic() + 3
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return
+        if sys.platform.startswith('linux'):
+            # An init process can retain zombies, which still have a group ID.
+            # Their file descriptors are closed and they cannot run again.
+            for path in Path('/proc').iterdir():
+                if not path.name.isdecimal():
+                    continue
+                try:
+                    if os.getpgid(int(path.name)) != pgid:
+                        continue
+                    # The parenthesized command name can itself contain ')'.
+                    fields = (path / 'stat').read_bytes().rsplit(b')', 1)[1].split()
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                except PermissionError:
+                    break  # Cannot confirm this member has finished.
+                if int(fields[2]) == pgid and fields[0] not in (b'Z', b'X'):
+                    break
+            else:
+                return
+        if time.monotonic() >= deadline:
+            raise TimeoutError('Owned process group did not finish cleanup within three seconds')
+        time.sleep(.01)
+
+
+def run(argv, root, timeout=None, env=None, observe_memory=False, *, separate_stderr=False):
     """Return captured output/status; timeout never grants a passing result.
 
     Close the entire owned tree even on ordinary completion (fixtures must clean
-    up their own persistent workers). No process lookup or name-based killing.
+    up their own persistent workers). Signals target the owned job or group.
     Optional memory covers the whole command tree, including this Python launcher
     and client, through cleanup. It is not an engine-only or resident-set metric.
     """
@@ -163,11 +196,13 @@ def run(argv, root, timeout=None, env=None, observe_memory=False):
     job = WindowsJob() if os.name == 'nt' else None
     memory = unavailable_memory('Owned process tree commit peaks are unavailable on this platform')
     process = None
-    with tempfile.TemporaryFile() as output:
+    with ExitStack() as files:
+        output = files.enter_context(tempfile.TemporaryFile())
+        error = files.enter_context(tempfile.TemporaryFile()) if separate_stderr else subprocess.STDOUT
         try:
             process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--child'],
                                        cwd=root, env=env, stdin=subprocess.PIPE, stdout=output,
-                                       stderr=subprocess.STDOUT, start_new_session=os.name != 'nt',
+                                       stderr=error, start_new_session=os.name != 'nt',
                                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
             if job:
                 job.assign(process)
@@ -192,9 +227,18 @@ def run(argv, root, timeout=None, env=None, observe_memory=False):
                 process.wait(timeout=5)
                 if process.stdin and not process.stdin.closed:
                     process.stdin.close()
-        output.seek(0)
+                if not job:
+                    wait_for_group_exit(process.pid)
+        # unittest writes its verbose status and count on stderr. A test can
+        # print between those writes. Keep complete lines from both streams.
+        parts = []
+        for captured in ([error, output] if separate_stderr else [output]):
+            captured.seek(0)
+            data = captured.read().decode('utf-8', 'replace')
+            if data:
+                parts.append(data)
         result = dict(status=status, exit_code=code, seconds=time.monotonic() - started,
-                      output=output.read().decode('utf-8', 'replace'))
+                      output='\n'.join(parts))
         if observe_memory:
             result['memory'] = memory
         return result

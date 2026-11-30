@@ -25,9 +25,11 @@ standing authorization.
 | Workstream | Current status | Next action |
 | --- | --- | --- |
 | W0 | Complete and closed | Change limits only with a capability or safety change that needs them; no further consolidation campaign |
-| W1 | Full hosted Windows/Linux/macOS matrix passed at `2793896`, including the corrected idle-exit contention/retry fixture, native repair, masks, selections and shared patch preparation. All 265 stages ran fresh per platform, with explicit platform skips; [reports and source identities are retained](docs/PLATFORMS.md) | Revalidate subsequent native-region/proxy selection and the exact release candidate before another release. Unix jobs and process-memory verification remain open |
-| W2 | All twenty tasks have external lifecycles/capture import and matched reporting. [Retained evidence](docs/BENCHMARK_RESULTS.md) includes five-attempt follow-ups: B10 workflows 3/5 versus 5/5 baseline, B17 4/5, B19 4/5. B03/B16 still use 4.62x/5.20x baseline tokens; B20 remains 3/5 versus 5/5. No general diagnostic-efficiency gain is established | Retain failures and stop diagnostic expansion. Keep storage-context, receipt-format and protocol usability, missing metrics, B01/B07 caveats, full-suite model acceptance, B10 Linux memory and the separate sister-project comparison open |
+| W1 | [v0.86.0 platform checks](docs/PLATFORMS.md#v0860-platform-checks) passed all 299 source stages and 294 installed test modules on Windows x64, Linux x64 and both Mac architectures. The Windows and Linux downloads exchanged a saved layout containing clipped PDF and EPS frames. The [v0.85.1 checks](docs/PLATFORMS.md#v0851-platform-checks) cover 320 concurrent export and history calls per host. | Unix jobs, actual-model/macOS memory, Linux B10 peak commit and broader performance gates remain open |
+| W2 | [One-build comparison and losing tasks](docs/BENCHMARK_RESULTS.md#twenty-tasks-on-one-inkbolt-build) complete. Standard batches passed 100/100 Inkbolt workflows and 82/85 applicable baseline deliveries. Including five earlier bridge failures gives 100/105 Inkbolt successes. The baseline matched artifacts on 16 tasks and used fewer median tokens on all 17 comparable tasks. | Keep the [B12 hints](docs/BENCHMARK_RESULTS.md#finding-the-layout-variant-operations) and [B08 operation lookup](docs/BENCHMARK_RESULTS.md#finding-the-edits-for-a-foreground-mask). The [explicit PNG settings](docs/BENCHMARK_RESULTS.md#when-agents-declare-the-png-pixel-format) admit requests previously rejected on five tasks. Preserve print and recovery coverage. Prioritize required interchange work and measured failures. Inference-call counts, Linux B10 peak commit and broader [Cutbolt comparison](docs/BENCHMARK_COMPARISON.md) remain open. |
+| W5.2 | [Ten-tool essentials catalog](docs/AGENT_DISCOVERY.md) passes its 24 KiB budget and all 273 fresh Windows/Linux stages; core/full definitions remain unchanged. [Five-attempt evaluation](docs/BENCHMARK_ESSENTIALS.md) preserves correctness but gives mixed tokens versus core: -12.8% on layout, +13.3% on text repair. All repeated engine attempts chose the CLI | Keep further schema deferral paused. W5.4 completes the bounded CLI-example follow-up below; general efficiency, MCP-specific evidence and full W5 remain open |
 | W5.1 | Complete: single-copy PNG delivery, structured responses and measured traffic reductions; fresh Windows/Linux acceptance passed | Keep the transport contract; use W2 evidence to prioritize W5.2+ |
+| W5.4 | [Seven focused schema examples and CLI workspace defaults](docs/DEVELOPMENT_STATUS.md#implementation-and-retained-checks-26-october-2026) pass fresh Windows/Linux acceptance with unchanged schemas/catalogs. [Five matched B16 pairs](docs/BENCHMARK_CLI_EXAMPLES.md) pass all applicable checks; engine median tokens fall to 377,956, still 2.94x baseline. Every engine attempt received examples; two initially missed workspace selection | The [snapshot publication trial](docs/BENCHMARK_RESULTS.md#testing-a-snapshot-publication-example-with-luna) left four of five files reopenable in both batches. Complete Luna workflows fell from 3/5 to 1/5 and median tokens rose. Keep the tested request in the workspace guide and stop expanding automatic examples on this evidence. Complete operation coverage, complete call/traffic metrics and full W5 remain open |
 | W3a.1-3 | Arcs, rounded rectangles and embedded styles complete within their declared import contracts. Fresh Windows/Linux acceptance passed all 244 stages for the CSS milestone, including cascade, pixel, insertion and refusal checks | Retain this verified contract; broader unsupported semantics remain explicit |
 | W3a.4 | Complete within the [reusable SVG contract](docs/SVG_IMPORT.md): local `use`, symbol viewports, compatible native components and cloned resource scopes. Fresh Windows/Linux acceptance passed all 248 stages on matching inputs; explicit unrelated skips remain | Retain this verified contract; broader unsupported semantics remain explicit |
 | W3a.5 | Complete within the [nested viewport contract](docs/SVG_IMPORT.md): placement, aspect mapping, clipping, percentage contexts and reuse. Fresh Windows/Linux acceptance passed all 249 stages on matching inputs | Retain this verified contract; broader unsupported semantics remain explicit |
@@ -35,8 +37,14 @@ standing authorization.
 | W3a.7 | Complete within the [editable span-range contract](docs/SVG_IMPORT.md#editable-span-ranges): nested styles, absolute/relative positioning, whitespace, scopes, source mappings and atomic insertion/history. [Full Windows/Linux acceptance](docs/DEVELOPMENT_STATUS.md#w3a7-complete-within-the-span-range-contract) passed all 252 stages fresh per platform on matching inputs | Retain this verified contract; broader unsupported semantics remain explicit |
 | W3a.8 | Complete within the [explicit omission contract](docs/SVG_IMPORT.md#explicit-omission-reports): located losses, dependency handling, bounded retries and historical strict SVG session identities. [Fresh full Windows/Linux acceptance](docs/DEVELOPMENT_STATUS.md#w3a8-complete-within-the-explicit-omission-contract) passed all 254 stages on matching inputs | Retain strict failure by default and historical retry compatibility |
 | W3b | Atomic SVG insertion complete within its declared contract; fresh Windows/Linux full acceptance passed at `e9c493e` | Measure B01/B02 usability through W2 |
-| W3c / W4 / W5.2+ / W6 | Open; substantial work. [Verified raster increments](docs/DEVELOPMENT_STATUS.md) cover native storage, bounded image I/O, masks, selections and local repair within their contracts. [Proxy/refine selection](docs/PROXY_SEGMENTATION.md) now passes fresh full Windows/Linux acceptance and independent whole-image mask/history/TIFF checks at 50 MP and 8192 x 8192 | Next: larger W4.6 operation regions, the complete 50 MP workflow, larger layered-file handling, repeated scale-v2 gates and verified Unix memory. Full W4 and original interchange/curve checkpoints remain open |
-| W7 / W8 | [v0.82.0](https://github.com/skulitom/Inkbolt/releases/tag/v0.82.0) published from `133ebee`. Full candidate CI, release builds, checksums, attestations, downloaded Windows bundle and Windows/Linux runtime checks passed. README describes supported workflows and limits | Continue distribution work: SBOM, macOS x64, full distribution acceptance and comparable published model evidence remain open. Registry publication remains separate |
+| W3c | The original advanced Boolean criterion is verified. New edits preserve Bézier handles by default across shared boundaries, self-intersections, disjoint regions and declared approximate tangencies. [Geometry and workflow evidence](docs/DEVELOPMENT_STATUS.md#curved-boolean-checkpoint-evidence) · [Precision and atomic edits](docs/BOOLEANS.md) · [Performance limits](docs/BOOLEAN_PERFORMANCE.md) | Preserve the declared strict refusals, historical retries and explicit polygon option. Evaluate model efficiency in W2 |
+| W4 / W5.2+ / W6 | The four [scale workflows](docs/SCALE_WORKLOADS.md) pass five repeats on Windows and Linux. Windows measures peak commit. Linux measures RSS under a 512 MiB address-space limit. [Layered import](docs/LAYERED_NATIVE_IMPORT.md#seekable-input-acceptance-23-october-2026) has independent 8192 x 8192 sample checks. The [Linux B10 reference](docs/B10_LARGE.md#linux-address-space-experiment) passes over MCP and CLI. | The [field-discovery experiment](docs/B10_LARGE.md#finding-the-publication-inputs) is complete. Both arms delivered 5/5, with zero full publication-schema fetches and 8.82× median tokens for Inkbolt. Carry overall interaction cost into W2. Linux peak commit, layered input/output beyond the verified RGB8 and metadata contracts, full W4 and three original interchange checkpoints remain open. [Raster milestone evidence](docs/DEVELOPMENT_STATUS.md) |
+| W6a.1 | [Searchable PDF text](docs/PDF.md#searchable-text) embeds permitted static TrueType and CFF fonts, [CFF2 instances](docs/PDF.md#searchable-cff2-text) and [variable TrueType instances](docs/PDF.md#searchable-variable-truetype-instances). Left-to-right ligatures and combining accents retain source text and glyph placement. [Gradient text](docs/DEVELOPMENT_STATUS.md#searchable-gradient-text-in-exported-pdfs) retains painted contours. [Plain right-to-left lines](docs/PDF.md#searchable-right-to-left-labels) preserve reading order, word selection and overlapping translucent glyphs. | Extend right-to-left selection to marked clusters and mixed-direction lines. Check word bounds and logical copy order in independent readers. Whole-program variable fonts and extended page interchange remain open |
+| W6a.2 / W6a.3 | Working-RGB PDFs preserve [nested knockout groups](docs/PDF.md#knockout-groups) with independently faded descendants and [pass-through blends against surrounding artwork](docs/DEVELOPMENT_STATUS.md#blending-against-the-artwork-behind-a-knockout-group), including masked images, frames and zero-opacity cutouts. [Native CMYK and spot knockout](docs/DEVELOPMENT_STATUS.md#native-cmyk-and-spot-knockout) covers normal blending on marked and unmarked pages, including [overprint against existing page inks](docs/DEVELOPMENT_STATUS.md#overprint-against-existing-page-inks). Vector delivery also supports [artwork masks](docs/PDF.md#masks-made-from-editable-artwork), [grayscale grids](docs/PDF.md#opacity-masks-on-shapes-and-groups), [gradient opacity](docs/PDF.md#gradients-that-fade-to-transparent) and [standard RGB blends](docs/PDF.md#rgb-blend-modes) | Working-RGB and native CMYK transparency are verified within these contracts. [Page and form compression](docs/PDF.md#content-compression) is implemented. Calibrated native knockout remains open |
+| W6a.4 | [Marked vector pages](docs/DEVELOPMENT_STATUS.md#marked-vector-print-pages) retain paths and named inks with independent media, bleed and trim boxes. All 55 plate comparisons passed across eleven sheets, including the A4 print fixture. [Marked RGB transparency](docs/DEVELOPMENT_STATUS.md#marked-rgb-transparency) supports full-bleed document paper or a selected export matte. [Searchable marked sheets](docs/PDF.md#selectable-labels-on-marked-sheets) retain word selection and registration across all 54 tested process and spot plates. | Clear partial-page RGB blending with marks remains open. Editable page import is tracked in W6a.5 |
+| W6a.5 | [Editable PDF import](docs/PDF.md#reopen-a-page-for-editing) covers paths, clipping, RGB blends, palette and JPEG images, and [positioned text](docs/DEVELOPMENT_STATUS.md#reopening-searchable-labels-for-editing), including quoted lines, character and word spacing, and [editable CMYK and spot labels](docs/PDF.md#editing-a-print-label). [Profiled Gray, RGB and CMYK fills](docs/PDF.md#editing-fills-with-embedded-color-profiles) retain editable ICC components and source page blending. [Two of four agent attempts](docs/PDF.md#agent-trials-on-a-profiled-pdf) delivered the requested calibrated PDF and snapshot. [Spot tints with embedded profiles](docs/PDF.md#editing-a-spot-tint-with-a-profiled-alternate) retain their named plate and per-paint rendering policy. Process and spot artwork retains [fill and group opacity and opaque path overprint](docs/PDF.md#editing-process-and-spot-fills). Both models placed and moved [clipped PDF and EPS frames](docs/PAGE_PLACEMENT.md#agent-trials-on-windows). A [Windows–Linux–Windows transfer and two model trials](docs/PAGE_PLACEMENT.md#moving-a-cmyk-frame-on-a-spot-ink-sheet) preserved a CMYK frame and its printing plates across moves and repeated PDF exports. [CMYK EPS fills](docs/PAGE_PLACEMENT.md#cmyk-fills) retain editable process inks. The [print-sheet trials](docs/PAGE_PLACEMENT.md#native-print-sheet-trials) cover delivery, saved revisions and recovery from a rejected save. | [31 of 35 earlier print proofs](docs/PDF.md#editable-vector-soft-masks-on-print-pages) reopen and export with exact RGB and plate values. [Both agents placed editable registration marks](docs/PDF.md#editing-registration-marks) on a two-spot sheet and delivered a matching print PDF and snapshot. Gray mask backdrops are supported. [Both models edited one of 15 overprinted patches](docs/PDF.md#editing-process-and-spot-fills) and retained its explicit process-plate selection. All four remaining proofs first need nested soft masks. More text positioning, ordinary process overprint inside isolated or faded forms, and knockout groups remain open. |
+| W6b.2 | Both RGB8 containers preserve [blend modes](docs/LAYERED.md#editable-blend-modes), [layer clipping](docs/LAYERED.md#editable-layer-clipping), [folder fill](docs/LAYERED.md#editable-folder-fill) and [pixel-layer knockout](docs/LAYERED.md#editable-pixel-layer-knockout) over [visible or hidden opaque backgrounds](docs/LAYERED.md#editable-opaque-backgrounds). Native blocks can be delivered within the existing layered output limits. | Resolve backdrop-dependent intermediate pass-through fill, remaining knockout owners and partial protections on off-canvas background candidates. |
+| W7 / W8 | [v0.86.0](https://github.com/skulitom/Inkbolt/releases/tag/v0.86.0) shipped four native archives, dependency inventories, checksums and a Windows extension. The downloads passed [platform and provenance checks](docs/PLATFORMS.md#v0860-platform-checks). The README includes a postcard and a [runnable SVG edit](docs/SVG_EDIT_EXAMPLE.md), verified with the Windows and Linux downloads. | Keep installation and platform evidence current. Publish comparable model outcomes as W2 advances. Registry publication remains separate |
 | W9 | Deferred, outside active scope | No learned-model plugin work |
 
 Keep this table current in place. Detailed milestone evidence belongs in
@@ -684,16 +692,27 @@ with the admission it enables.
 
 ### W6a. Page exchange (`vector.pages.extended`)
 
-Current state (`src/pdf.rs` and the `src/pdf/` submodules):
-
-- **Text** is painted as glyph outlines (~558-576). There is no font embedding,
-  subsetting or ToUnicode.
-- **Streams** are unfiltered (~124).
-- **Preflight** refuses non-normal blends, knockout, active masks, effects and
-  more (~464-523).
-- **BleedBox** always equals MediaBox (~954-974).
-- **No PDF import.** The only reader, `src/vector_native/pdf_read.rs`, is a
-  bounded container reader that never executes content.
+- **Text** defaults to glyph outlines. Opt-in [searchable delivery](docs/PDF.md#searchable-text)
+  embeds static TrueType and CFF programs, permitted variable TrueType
+  instances and [CFF2 instances](docs/PDF.md#searchable-cff2-text) with Unicode mappings. Axial and radial fills retain their gradient
+  through positioned color glyphs. Supported multi-glyph clusters copy as one
+  logical range. Plain right-to-left lines retain word selection. Mixed or
+  marked right-to-left lines and variable fonts that require whole-program
+  embedding still use outlines.
+- **Drawing streams** use [lossless compression](docs/PDF.md#content-compression)
+  when it reduces the stored size of a page or reusable form.
+- **Preflight** admits standard blends on working-RGB display pages, including marked artwork on full-bleed paper.
+  It checks knockout group contents against the [supported footprint and
+  backdrop rules](docs/PDF.md#knockout-groups). Unsupported blend modes and
+  effects still fail explicitly.
+- **Page boxes:** vector pages and flattened native prepress both separate
+  the bleed box from the marked sheet. See the
+  [marked vector checks](docs/DEVELOPMENT_STATUS.md#marked-vector-print-pages).
+- **Editable import** recovers a selected PDF page within the
+  [documented drawing, image, ink and text contracts](docs/PDF.md#reopen-a-page-for-editing).
+  A [selected PDF page or bounded EPS drawing](docs/PAGE_PLACEMENT.md) can be
+  placed as a single clipped frame. The EPS reader also handles relative
+  paths and rotated coordinates in source builds after v0.86.0.
 
 Tasks:
 
@@ -708,12 +727,19 @@ Tasks:
    - Keep outline mode as an option. Verify with the independent test PDF reader
      (`tests/pdf_reader.py`): extracted text matches the source, glyph positions
      match, and the fonts are subset and embedded.
-2. **Compression.** Flate-compress content streams (flate2 is already locked).
+2. **Compression.** The writer uses the locked Flate encoder for page and form
+   content and charges the original object size against its byte budget.
 3. **Transparency.**
-   - Soft masks from engine masks.
-   - `/BM` for the blend modes PDF defines; flatten or refuse the rest
-     explicitly per mode.
-   - Knockout groups and gradients with varying alpha.
+   - Inline and stored grayscale masks retain their prepared coverage on items
+     and groups. Artwork-source masks retain vector paths, outlined glyphs
+     and source opacity in both alpha and luminance modes.
+   - Working-RGB display pages retain the standard `/BM`
+     operators. Other modes fail explicitly.
+   - Axial and radial pad gradients retain varying alpha in fills and strokes.
+   - Isolated and pass-through knockout groups preserve masks and the intrinsic
+     footprints of independently faded descendants through nested groups
+     and frames. Working-RGB blends and native CMYK or spot overprints can
+     use the surrounding artwork at group entry. See the [PDF contract](docs/PDF.md#knockout-groups).
 4. **Page boxes.** Make BleedBox independent of MediaBox when marks or slug
    extend the media.
 5. **Bounded reimport and encapsulated pages.** Write an original content-stream
@@ -725,19 +751,20 @@ Tasks:
 
    Every other operator is refused or reported as a located loss. First target:
    editable reimport of the engine's own PDF output. Then admit a bounded
-   encapsulated-page subset as a placed object. Confirm with the owner that this
-   interpretation meets the unchanged acceptance text before claiming it.
+   encapsulated-page subset as a placed object. On 29 November 2026 the owner
+   confirmed that this requires **both a selected PDF page and a bounded EPS
+   file**. Each must be placeable as one movable, clipped object. Verify the
+   crop, the surrounding artwork and the original file after moving it. Both
+   formats and the other original page criteria must pass before awarding credit.
 
 ### W6b. Native layered (`raster.interchange.extended`)
 
 Current state:
 
-- **Canvas size:** imports are capped at 1 MP (see W4.8).
+- **Canvas size:** inline import accepts 1,048,576 pixels. [Native RGB8 import](docs/LAYERED_NATIVE_IMPORT.md#seekable-input-acceptance-23-october-2026) has passed independent checks at 8192 × 8192 on Windows and Linux. Export from the native sample store remains open.
 - **Masks:** only authored gray8. Refused: feather, inverted/derived, vector-mask
   parameters, combined masks (`src/layered/mask.rs` ~45-118).
-- **Groups:** only normal isolated and pass-through. Refused: non-normal blends,
-  clipping, fill opacity, knockout, unknown tags such as effects and vector masks
-  (`src/layered/read.rs` ~79-280).
+- **Groups:** [15 editable blend modes](docs/LAYERED.md#editable-blend-modes) on isolated folders and pixel layers, plus Normal pass-through folders. Pixel-layer clipping and isolated folder bases are supported. Folder fill and opacity round-trip independently for isolated groups and for pass-through groups with backdrop-independent children. Individual pixel layers retain shallow and deep knockout targets. Backdrop-dependent intermediate pass-through fill, knockout on other layer types, effects and vector masks remain open.
 - **Text:** editable only as a single horizontal unwrapped point line
   (`docs/LAYERED_TEXT_IMPORT.md:46-59`).
 

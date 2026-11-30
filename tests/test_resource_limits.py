@@ -78,6 +78,8 @@ BINDINGS = {
     'svg_import/validation_limits/miter_limit/1': 'strokes.MAX_MITER_LIMIT',
     'svg_import/validation_limits/font_size/0': 'text.MIN_FONT_SIZE',
     'svg_import/validation_limits/font_size/1': 'text.MAX_FONT_SIZE',
+    'pdf/content_streams/minimum_bytes': 'pdf.MIN_FLATE_CONTENT_BYTES',
+    'pdf/text_delivery/cff2/maximum_curve_error_per_axis_font_units': 'pdf.MAX_CFF2_CURVE_ERROR',
     'pdf/mark_limits/gap_pt/0': 'pdf_marks.MIN_GAP',
     'pdf/mark_limits/gap_pt/1': 'pdf_marks.MAX_GAP',
     'pdf/mark_limits/defaults/gap_pt': 'pdf_marks.DEFAULT_GAP',
@@ -127,6 +129,12 @@ BINDINGS = {
     'objects/max_rendered_objects': 'objects.MAX_RENDERED_OBJECTS',
     'objects/surface_scale/1': 'render_quality.MAX_SCALE',
     'pdf/image_pixels': 'pdf.MAX_IMAGE_PIXELS',
+    'pdf/editable_import/images/max_pixels_per_image': 'pdf.MAX_IMAGE_PIXELS',
+    'pdf/editable_import/print_fills/max_calculator_bytes': 'vector_native_pdf_read.MAX_TINT_FUNCTION_BYTES',
+    'pdf/knockout_groups/max_attenuation_depth_including_ancestors': 'pdf.MAX_KNOCKOUT_DEPTH',
+    'pdf/knockout_groups/max_external_backdrop_form_visits': 'pdf.MAX_BACKDROP_FORM_VISITS',
+    'pdf/knockout_groups/max_form_and_mask_depth': 'pdf.MAX_KNOCKOUT_FORM_DEPTH',
+    'pdf/grid_masks/shared_image_and_grid_sample_budget': 'pdf.MAX_IMAGE_PIXELS',
     'pdf/maximum_page_coordinate': 'pdf.MAX_PAGE_COORDINATE',
     'pdf/maximum_user_unit': 'pdf.MAX_USER_UNIT',
     'pdf/objects': 'pdf.MAX_OBJECTS',
@@ -344,7 +352,8 @@ BINDINGS = {
     'retouch/default_iterations_per_channel': 'retouch.DEFAULT_ITERATIONS',
     'retouch/default_residual_tolerance': 'retouch.DEFAULT_RESIDUAL_TOLERANCE',
     'retouch/maximum_processing_memory_bytes': 'retouch.MAX_MEMORY_BYTES',
-    'retouch/maximum_region_pixels': 'sample_store.MAX_REGION_PIXELS',
+    'retouch/maximum_region_pixels': 'retouch.MAX_NATIVE_REGION_PIXELS',
+    'retouch/legacy_region_pixels': 'sample_store.MAX_REGION_PIXELS',
     'retouch/residual_tolerance/0': 'retouch.MIN_RESIDUAL_TOLERANCE',
     'retouch/residual_tolerance/1': 'retouch.MAX_RESIDUAL_TOLERANCE',
     'retouch/screening/1': 'retouch.MAX_SCREENING',
@@ -376,6 +385,9 @@ BINDINGS = {
     'filters/creative_limits/value_octaves/1': 'creative_filters.MAX_OCTAVES',
     'booleans/curve_tolerance/1': 'booleans.MAX_CURVE_TOLERANCE',
     'booleans/default_curve_tolerance': 'booleans.DEFAULT_CURVE_TOLERANCE',
+    'booleans/auto_curve_work': 'booleans.AUTO_CURVE_WORK',
+    'booleans/maximum_output_snap_passes': 'booleans.MAX_OUTPUT_SNAP_PASSES',
+    'booleans/maximum_quadratic_directions': 'booleans_topology_algebraic.MAX_QUADRATIC_DIRECTIONS',
     'warps/perspective_weights/1': 'warps.MAX_PERSPECTIVE_WEIGHT',
     'warps/tolerance/0': 'warps.MIN_TOLERANCE',
     'warps/tolerance/1': 'warps.MAX_TOLERANCE',
@@ -590,6 +602,8 @@ BINDINGS = {
     'durable_publication/maximum_history_bytes': 'sessions.MAX_DATABASE_BYTES',
     'agent_discovery/large_schema_outline_bytes': 'schema.OUTLINE_BYTES',
     'agent_discovery/mcp_compact_budget_bytes': 'mcp.CORE_CATALOG_BYTES',
+    'agent_discovery/mcp_essentials_budget_bytes': 'mcp.ESSENTIALS_CATALOG_BYTES',
+    'agent_discovery/mcp_essentials_max_tools': 'mcp.ESSENTIALS_TOOLS',
     'paged_inspection/maximum_records': 'inspection.MAX_PAGE_ITEMS',
     'paged_inspection/maximum_result_bytes': 'inspection.MAX_PAGE_BYTES',
     'metadata/record_bytes': 'metadata.MAX_RECORD_BYTES',
@@ -680,6 +694,12 @@ BINDINGS = {
     'layered_interchange/file_bytes': 'layered.MAX_FILE_BYTES',
     'layered_interchange/maximum_layers': 'model.MAX_ITEMS',
     'layered_interchange/stored_pixels': 'model.MAX_STORED_PIXELS',
+    'layered_interchange/native_import/file_bytes': 'layered.MAX_NATIVE_FILE_BYTES',
+    'layered_interchange/native_import/metadata_bytes': 'layered.MAX_FILE_BYTES',
+    'layered_interchange/native_import/canvas_pixels': 'layered.MAX_NATIVE_PIXELS',
+    'layered_interchange/native_import/aggregate_retained_pixels': 'layered.MAX_NATIVE_PIXELS',
+    'layered_interchange/native_import/aggregate_decode_bytes': 'layered.MAX_NATIVE_DECODED_BYTES',
+    'layered_interchange/native_import/maximum_tiles_per_layer': 'sample_store.MAX_TILES',
     'layered_interchange/embedded_objects/limits/nesting': 'objects.MAX_NESTING',
     'layered_interchange/embedded_objects/limits/decoded_sample_bytes': 'layered.MAX_DECODED_BYTES',
     'layered_interchange/embedded_objects/limits/source_snapshot_bytes': 'model.MAX_DOCUMENT_BYTES',
@@ -689,7 +709,8 @@ BINDINGS = {
     'layered_interchange/text_diagnostics/font_bindings/maximum_faces': 'fonts.MAX_FONTS',
     'pixel_brushes/maximum_source_preparation_work': 'native_pixels.MAX_PREPARATION_WORK',
     'retouch/maximum_source_preparation_work': 'native_pixels.MAX_PREPARATION_WORK',
-    'pixel_brushes/maximum_window_pixels': 'sample_store.MAX_REGION_PIXELS',
+    'pixel_brushes/maximum_window_pixels': 'pixel_brush.MAX_NATIVE_WINDOW_PIXELS',
+    'pixel_brushes/legacy_window_pixels': 'sample_store.MAX_REGION_PIXELS',
     'pixel_brushes/maximum_processing_memory_bytes': 'pixel_brush.MAX_MEMORY_BYTES',
     'pixel_assistance/maximum_pixels': 'assistance_segment.MAX_PIXELS',
     'pixel_assistance/maximum_work': 'assistance_segment.MAX_WORK',
@@ -821,10 +842,17 @@ class ResourceLimitTests(unittest.TestCase):
                  'native_sample_store_library/block_edits/storage_version':2,
                  'native_sample_store_library/block_edits/default_import_storage_version':2,
                  'objects/surface_scale/0':1, 'pdf/scale':1,
+                 'pdf/grid_masks/prepared_sample_bits':16,
+                 'pdf/editable_import/images/jpeg/depth':8,
+                 'pdf/editable_import/indexed_fills/entries':256,
+                 'pdf/editable_import/images/jpeg/color_transform/0':0,
+                 'pdf/editable_import/images/jpeg/color_transform/1':1,
                  'render_quality/padding_document_units/0':0,
                  'render_quality/supersample_factors/0':2,
                  'svg_import/validation_limits/stroke_width/0':0,
                  'print_proof/delta_e76_threshold/0':0}
+        fixed.update({f'pdf/editable_import/images/bits_per_component/{i}': bits
+                      for i, bits in enumerate([1, 2, 4, 8])})
         for path, expected in fixed.items():
             value = capabilities()
             for part in path.split('/'):
@@ -1053,10 +1081,15 @@ class ResourceLimitTests(unittest.TestCase):
 
         prefix = 'layered_interchange'
         reported = numeric_fields(capabilities()[prefix], prefix)
-        # Version/code enumerations and the single selected frame are format
-        # semantics, not tunable allocation or traversal ceilings.
+        # Fixed format fields have their own expectations outside resource budgets.
+        background = capabilities()[prefix]['opaque_background']
+        self.assertEqual(background['visible_merged_channels'], 3)
+        self.assertEqual(background['hidden_merged_channels'], 4)
         semantics = {
             'file_version', 'additional_file_versions/0',
+            'opaque_background/visible_merged_channels',
+            'opaque_background/hidden_merged_channels',
+            'native_import/storage_version',
             'embedded_objects/export_source_record_version',
             *(f'embedded_objects/source_record_versions/{i}' for i in range(8)),
             'text_diagnostics/global_story/versions/0',

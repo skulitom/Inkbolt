@@ -74,6 +74,26 @@ class CodexDriverTests(unittest.TestCase):
             self.contract['model']['id'] = value; self.bind()
             with self.assertRaises(ValueError): driver.prepare(self.request, Path(sys.executable))
 
+    def test_large_photo_streamed_identity_is_variant_specific_and_bounded(self):
+        source=self.workspace/'original.tiff'
+        with source.open('xb') as stream:stream.truncate(129*1024*1024)
+        self.contract['fixtures']={'original.tiff':driver.file_digest(source,130*1024*1024)}
+        self.contract['task']='B10';self.bind()
+        with self.assertRaisesRegex(ValueError,'oversized'):driver.prepare(self.request,Path(sys.executable))
+        self.contract['benchmark_variant']='photo-50mp-v1';self.bind()
+        original=Path.read_bytes
+        def read(path):
+            self.assertNotEqual(path,source,'Large fixture must be hashed as a stream')
+            return original(path)
+        with patch.object(Path,'read_bytes',read):driver.prepare(self.request,Path(sys.executable))
+        self.contract['fixtures']['original.tiff']='0'*64;self.bind()
+        with self.assertRaisesRegex(ValueError,'Fixture identity'):driver.prepare(self.request,Path(sys.executable))
+        self.contract['task']='B02';self.bind()
+        with self.assertRaisesRegex(ValueError,'variant'):driver.prepare(self.request,Path(sys.executable))
+        with source.open('r+b') as stream:stream.truncate(8192*6144*8+1024*1024+1)
+        self.contract['task']='B10';self.bind()
+        with self.assertRaisesRegex(ValueError,'oversized'):driver.prepare(self.request,Path(sys.executable))
+
     def test_unknown_settings_cannot_be_silently_ignored(self):
         for settings in ({}, {'reasoning_effort':''}, {'reasoning_effort':'medium','temperature':1}):
             self.contract['model']['settings'] = settings; self.bind()
@@ -90,8 +110,10 @@ class CodexDriverTests(unittest.TestCase):
         self.assertNotIn('engine_executable', prompt)
         approved, _, _ = driver.prepare(self.request, Path(sys.executable), 'approve')
         self.assertEqual(approved, argv)  # Identical paired configuration grants no baseline engine.
+        self.assertEqual(driver.prepare(self.request, Path(sys.executable), 'approve', 'essentials'),
+                         driver.prepare(self.request, Path(sys.executable), 'approve'))
         if sys.platform == 'win32': self.assertIn('windows.sandbox="elevated"',argv)
-        for field in ('mcp_config', 'engine_executable'):
+        for field in ('mcp_config', 'engine_executable', 'engine_cli_argv'):
             bad = dict(self.request, **{field:'unexpected'})
             with self.assertRaises(ValueError): driver.prepare(bad, Path(sys.executable))
 
@@ -113,6 +135,23 @@ class CodexDriverTests(unittest.TestCase):
         self.assertIn('workspace-write', approved)
         self.assertEqual(prompt, driver.prepare(self.request, engine)[1])
         self.assertEqual(set(approved)-set(argv), {'mcp_servers.inkbolt.default_tools_approval_mode="approve"'})
+        smaller, same_prompt, _ = driver.prepare(self.request, engine, 'approve', 'essentials')
+        changed = 'mcp_servers.inkbolt.args=' + json.dumps([*mcp['mcpServers']['inkbolt']['args'][:-1], 'essentials'])
+        self.assertIn(changed, smaller)
+        self.assertEqual(same_prompt, prompt)
+        self.assertEqual(set(smaller)-set(approved), {changed})
+        prefix = [str(engine), '--workspace', str(self.workspace)]
+        scoped = dict(self.request, engine_cli_argv=prefix)
+        scoped_args, scoped_prompt, _ = driver.prepare(scoped, engine)
+        self.assertEqual(scoped_args, argv)
+        descriptor = json.loads(scoped_prompt.split('Available tools and arm:\n', 1)[1].split('\n\n',1)[0])
+        self.assertEqual(descriptor['engine_cli_argv'], prefix)
+        self.assertNotIn('engine_executable', descriptor)
+        for invalid in ([str(engine)], [*prefix, '--result-only'], [str(engine),'--workspace',str(self.evidence)]):
+            with self.assertRaisesRegex(ValueError, 'CLI launch'):
+                driver.prepare(dict(scoped, engine_cli_argv=invalid), engine)
+        with self.assertRaisesRegex(ValueError, 'Unknown MCP catalog'):
+            driver.prepare(self.request, engine, 'approve', 'full')
         self.contract['engine_sha256'] = '0'*64; self.bind()
         with self.assertRaisesRegex(ValueError,'Engine executable identity'):
             driver.prepare(self.request, engine, 'approve')
@@ -124,7 +163,7 @@ class CodexDriverTests(unittest.TestCase):
         with patch.object(driver, 'run') as run:
             self.assertEqual(driver.main(['--client-executable', sys.executable,
                 '--mcp-approval-mode', 'approve', str(self.request_path)]), 0)
-            run.assert_called_once_with(self.request_path, Path(sys.executable), 'approve')
+            run.assert_called_once_with(self.request_path, Path(sys.executable), 'approve', 'core')
         with self.assertRaisesRegex(ValueError,'Unknown MCP approval mode'):
             driver.prepare(self.request, Path(sys.executable), 'unexpected')
 
@@ -144,6 +183,9 @@ class CodexDriverTests(unittest.TestCase):
             dict(type='item.completed',item=dict(type='agent_message',text='A synthetic result.')),
             dict(type='turn.completed',usage=dict(input_tokens=120,output_tokens=30,
                 cached_input_tokens=90,reasoning_output_tokens=10))]
+        self.request['preview_files'] = ['board-1.png']
+        self.bind()
+        (self.workspace/'board-1.png').write_bytes(b'delivered bytes')
         _, launch = self.invoke(events)
         result = json.loads((self.evidence/'driver-result.json').read_bytes())
         self.assertEqual(result['kind'],'synthetic')
@@ -151,14 +193,76 @@ class CodexDriverTests(unittest.TestCase):
         self.assertEqual(result['observations']['token_usage'],dict(input_tokens=120,output_tokens=30,
             cached_input_tokens=90,reasoning_tokens=10))
         self.assertIsNone(result['observations']['model_calls'])
+        samples = result['observations']['completed_event_previews']
+        self.assertEqual(len(samples), 1)
+        self.assertEqual((samples[0]['file'], samples[0]['sha256']), ('board-1.png', driver.digest(b'delivered bytes')))
+        self.assertLessEqual(samples[0]['seconds'], result['observations']['agent_seconds'])
         transcript = [json.loads(line) for line in (self.evidence/result['transcript']).read_bytes().splitlines()]
         self.assertEqual(transcript[1:],events)
         self.assertEqual(transcript[0]['contract_sha256'],self.request['contract_sha256'])
+        self.assertNotIn('board-1.png', transcript[0]['prompt'])
         self.assertNotIn('shell',launch.call_args.kwargs)
         self.assertEqual(launch.call_args.kwargs['cwd'],self.workspace)
 
+    def test_preview_revisions_keep_first_observation_and_skip_oversized_or_unsafe_paths(self):
+        path = self.workspace/'board.png'
+        sampler = driver.PreviewSampler(self.workspace, ['board.png'])
+        for invalid in [['../board.png'], ['C:/board.png'], ['board.png','board.png'], ['source.json']]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                driver.PreviewSampler(self.workspace, invalid)
+        with patch.object(driver, 'MAX_PREVIEW_BYTES', 8), patch.object(driver.time, 'perf_counter', side_effect=[11, 14, 18]):
+            for data in (b'oversized file', b'first', b'first', b'second', b'first'):
+                if not path.exists() or data != path.read_bytes():
+                    path.write_bytes(data)
+                sampler.sample(10)
+        self.assertEqual(sampler.observations(), [
+            dict(file='board.png',sha256=driver.digest(b'first'),seconds=1),
+            dict(file='board.png',sha256=driver.digest(b'second'),seconds=4)])
+
     def test_missing_usage_stays_unknown(self):
         self.assertIsNone(driver.observed_usage([dict(type='turn.started'),dict(type='turn.completed')]))
+
+    def test_folder_observations_bind_the_path_and_ignore_directory_links(self):
+        sampler = driver.PreviewSampler(self.workspace, ['preview.png'], subfolders=True)
+        root_only = driver.PreviewSampler(self.workspace, ['preview.png'])
+        first = self.workspace/'first copy'/'preview.png'
+        final = self.workspace/'pages'/'print sheet'/'preview.png'
+        first.parent.mkdir()
+        final.parent.mkdir(parents=True)
+        first.write_bytes(b'accepted pixels')
+        first_digest = driver.digest(first.read_bytes())
+        outside = self.workspace.parent/'other print'
+        outside.mkdir()
+        (outside/'preview.png').write_bytes(b'outside')
+        link = self.workspace/'alias'
+        if sys.platform == 'win32':
+            subprocess.run(['cmd','/d','/c','mklink','/J',str(link),str(outside)],
+                           check=True,capture_output=True,timeout=10)
+        else:
+            link.symlink_to(outside,target_is_directory=True)
+        with patch.object(driver.time,'perf_counter',side_effect=[11,14,17]):
+            sampler.sample(10)
+            final.write_bytes(b'draft')
+            sampler.sample(10)
+            final.write_bytes(first.read_bytes())
+            sampler.sample(10)
+            root_only.sample(10)
+        self.assertEqual(sampler.observations(),[
+            dict(file='first copy/preview.png',sha256=first_digest,seconds=1),
+            dict(file='pages/print sheet/preview.png',sha256=driver.digest(b'draft'),seconds=4),
+            dict(file='pages/print sheet/preview.png',sha256=first_digest,seconds=7)])
+        self.assertEqual(root_only.observations(),[])
+        with patch.object(driver,'MAX_PREVIEW_SEARCH_ENTRIES',0):
+            limited = driver.PreviewSampler(self.workspace,['preview.png'],subfolders=True)
+            limited.sample(10)
+            self.assertEqual(limited.observations(),[])
+
+    def test_receipt_only_task_omits_image_observations(self):
+        self.request['preview_files'] = []
+        self.bind()
+        self.invoke([dict(type='turn.started'), dict(type='turn.completed', usage=dict(input_tokens=2))])
+        result = json.loads((self.evidence / 'driver-result.json').read_bytes())
+        self.assertNotIn('completed_event_previews', result['observations'])
 
     def test_failed_incomplete_duplicate_and_malformed_usage_cannot_pass(self):
         start = dict(type='turn.started'); done = dict(type='turn.completed',usage=dict(input_tokens=2))

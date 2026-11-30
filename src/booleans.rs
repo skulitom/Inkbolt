@@ -10,6 +10,12 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 mod curves;
+mod output;
+pub use output::Output;
+mod ellipses;
+mod evaluation;
+mod spatial;
+mod tolerance;
 mod topology;
 
 pub use crate::limits::booleans::MAX_ATOMS;
@@ -27,14 +33,43 @@ pub enum Mode {
     Difference,
     Xor,
 }
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Precision {
+    Exact,
+    #[default]
+    Auto,
+    Tolerance,
+}
+impl Precision {
+    pub fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub precision: Precision,
+    pub curve_tolerance: f64,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            precision: Precision::Auto,
+            curve_tolerance: default_tolerance(),
+        }
+    }
+}
 type P = [R; 2];
 type Segment = [P; 2];
 type Cubic = [P; 4];
+#[derive(Clone)]
 struct Operand {
     edges: Vec<Segment>,
     cubics: Vec<Cubic>,
     rule: FillRule,
     maximum: R,
+    snapping: R,
+    conversion: Option<Value>,
 }
 fn r(x: f64) -> R {
     R::from_float(x).expect("validated finite coordinates")
@@ -73,14 +108,22 @@ fn split(c: &Cubic) -> (Cubic, Cubic) {
     let g = lerp(&e, &f, &t);
     ([c[0].clone(), a, e, g.clone()], [g, f, d, c[3].clone()])
 }
-#[derive(Default)]
 struct Budget {
     used: usize,
+    maximum: usize,
+}
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            used: 0,
+            maximum: MAX_WORK,
+        }
+    }
 }
 impl Budget {
     fn spend(&mut self, v: usize) -> Result<(), Error> {
         self.used = self.used.saturating_add(v);
-        if self.used > MAX_WORK {
+        if self.used > self.maximum {
             Err(limit("Boolean arrangement exceeds its exact-work budget"))
         } else {
             Ok(())
@@ -98,7 +141,7 @@ fn emit_edge(edges: &mut Vec<Segment>, a: P, b: P) -> Result<(), Error> {
     }
     Ok(())
 }
-fn input(document: &Document, index: usize) -> Result<Operand, Error> {
+fn input(document: &Document, index: usize, precision: Precision) -> Result<Operand, Error> {
     let (Content::Vector {
         geometry,
         fill_rule,
@@ -137,9 +180,11 @@ fn input(document: &Document, index: usize) -> Result<Operand, Error> {
             cubics: vec![],
             rule: *fill_rule,
             maximum: R::zero(),
+            snapping: R::zero(),
+            conversion: None,
         });
     }
-    if matches!(geometry, Geometry::Ellipse { .. }) {
+    if precision == Precision::Exact && matches!(geometry, Geometry::Ellipse { .. }) {
         return Err(Error::new(
             "UNSUPPORTED",
             "Convert analytic ellipses explicitly to paths before combining; quarter-cubic conversion has its own disclosed error",
@@ -171,11 +216,14 @@ fn input(document: &Document, index: usize) -> Result<Operand, Error> {
         let end = c.edges.last().unwrap().to;
         emit_edge(&mut out, mapped(end, m), mapped(c.start, m))?;
     }
+    let conversion = ellipses::certificate(geometry, m, &cubics);
     Ok(Operand {
         edges: out,
         cubics,
         rule: *fill_rule,
         maximum: R::zero(),
+        snapping: R::zero(),
+        conversion,
     })
 }
 fn unit(t: &R) -> bool {
@@ -186,6 +234,24 @@ fn parameter(p: &P, e: &Segment) -> R {
     (&p[axis] - &e[0][axis]) / (&e[1][axis] - &e[0][axis])
 }
 fn intersections(a: &Segment, b: &Segment) -> Vec<(R, R)> {
+    if a == b {
+        return vec![(n(0), n(0)), (n(1), n(1))];
+    }
+    if a[0] == b[1] && a[1] == b[0] {
+        return vec![(n(0), n(1)), (n(1), n(0))];
+    }
+    for (i, endpoint) in a.iter().enumerate() {
+        if let Some(j) = b.iter().position(|p| p == endpoint) {
+            // To overlap beyond a common endpoint the two segments must
+            // extend along the same ray, with the same sign on both axes.
+            let same_direction = (0..2).all(|axis| {
+                a[1 - i][axis].cmp(&endpoint[axis]) == b[1 - j][axis].cmp(&endpoint[axis])
+            });
+            if !same_direction {
+                return vec![(n(i as i32), n(j as i32))];
+            }
+        }
+    }
     let u = sub(&a[1], &a[0]);
     let v = sub(&b[1], &b[0]);
     let offset = sub(&b[0], &a[0]);
@@ -213,14 +279,24 @@ fn intersections(a: &Segment, b: &Segment) -> Vec<(R, R)> {
     out.into_iter().collect()
 }
 fn winding(point: &P, edges: &[Segment]) -> i32 {
+    winding_axis(point, edges, 1)
+}
+fn winding_axis(point: &P, edges: &[Segment], axis: usize) -> i32 {
     let mut value = 0;
+    let direction = if axis == 1 { 1 } else { -1 };
     for e in edges {
-        let side = cross(&sub(&e[1], &e[0]), &sub(point, &e[0]));
-        if e[0][1] <= point[1] && point[1] < e[1][1] && side > R::zero() {
-            value += 1;
+        let forward = e[0][axis] <= point[axis] && point[axis] < e[1][axis];
+        let reverse = e[1][axis] <= point[axis] && point[axis] < e[0][axis];
+        if !forward && !reverse {
+            continue;
         }
-        if e[1][1] <= point[1] && point[1] < e[0][1] && side < R::zero() {
-            value -= 1;
+        let side = cross(&sub(&e[1], &e[0]), &sub(point, &e[0]));
+        let side = if axis == 1 { side } else { -side };
+        if forward && side > R::zero() {
+            value += direction;
+        }
+        if reverse && side < R::zero() {
+            value -= direction;
         }
     }
     value
@@ -240,13 +316,22 @@ fn truth(states: &[bool], mode: Mode) -> bool {
     }
 }
 // Pick a rational point strictly in the edge's left face, before the nearest normal-ray event.
-fn left_sample(edge: &Segment, raw: &[Segment], budget: &mut Budget) -> Result<P, Error> {
+fn left_sample(
+    edge: &Segment,
+    raw: &[Segment],
+    index: &spatial::Index,
+    budget: &mut Budget,
+) -> Result<P, Error> {
     let mid = lerp(&edge[0], &edge[1], &R::new(1.into(), 2.into()));
     let d = sub(&edge[1], &edge[0]);
     let normal = [-d[1].clone(), d[0].clone()];
     let square = dot(&normal, &normal);
-    let mut nearest: Option<R> = None;
-    for other in raw {
+    // A point at parameter one is sufficient when no positive event occurs
+    // before two. Restricting the search avoids traversing distant contours.
+    let maximum = n(2);
+    let mut nearest = maximum.clone();
+    for i in index.query(|b| b.ray(&mid, &normal, Some(&maximum)), budget)? {
+        let other = &raw[i];
         budget.spend(1)?;
         let v = sub(&other[1], &other[0]);
         let offset = sub(&other[0], &mid);
@@ -266,12 +351,12 @@ fn left_sample(edge: &Segment, raw: &[Segment], budget: &mut Budget) -> Result<P
             if unit(&s) { vec![t] } else { vec![] }
         };
         for t in candidates {
-            if t > R::zero() && nearest.as_ref().is_none_or(|v| t < *v) {
-                nearest = Some(t);
+            if t > R::zero() && t < nearest {
+                nearest = t;
             }
         }
     }
-    let step = nearest.map_or(n(1), |v| v / n(2));
+    let step = nearest / n(2);
     Ok([&mid[0] + &normal[0] * &step, &mid[1] + &normal[1] * step])
 }
 fn half(p: &P) -> bool {
@@ -294,7 +379,11 @@ fn area(points: &[P]) -> R {
 fn topology(message: &str) -> Error {
     Error::new("TOPOLOGY_ERROR", message)
 }
-fn trace(boundary: &[Segment], budget: &mut Budget) -> Result<Vec<Vec<P>>, Error> {
+fn trace(
+    boundary: &[Segment],
+    preserve_knots: bool,
+    budget: &mut Budget,
+) -> Result<Vec<Vec<P>>, Error> {
     let mut outgoing: BTreeMap<P, Vec<usize>> = BTreeMap::new();
     let mut degree: BTreeMap<P, usize> = BTreeMap::new();
     for (i, e) in boundary.iter().enumerate() {
@@ -346,19 +435,21 @@ fn trace(boundary: &[Segment], budget: &mut Budget) -> Result<Vec<Vec<P>>, Error
             points.push(boundary[i][0].clone());
             i = next[i];
         }
-        loop {
-            let remove = (0..points.len()).find(|&i| {
-                let prev = &points[(i + points.len() - 1) % points.len()];
-                let p = &points[i];
-                let next = &points[(i + 1) % points.len()];
-                let a = sub(p, prev);
-                let b = sub(next, p);
-                degree[p] == 2 && cross(&a, &b).is_zero() && dot(&a, &b) > R::zero()
-            });
-            if let Some(i) = remove {
-                points.remove(i);
-            } else {
-                break;
+        if !preserve_knots {
+            loop {
+                let remove = (0..points.len()).find(|&i| {
+                    let prev = &points[(i + points.len() - 1) % points.len()];
+                    let p = &points[i];
+                    let next = &points[(i + 1) % points.len()];
+                    let a = sub(p, prev);
+                    let b = sub(next, p);
+                    degree[p] == 2 && cross(&a, &b).is_zero() && dot(&a, &b) > R::zero()
+                });
+                if let Some(i) = remove {
+                    points.remove(i);
+                } else {
+                    break;
+                }
             }
         }
         if points.len() < 3 || area(&points).is_zero() {
@@ -385,6 +476,13 @@ fn on_boundary(p: &P, edges: &[Segment]) -> bool {
         .any(|e| cross(&sub(&e[1], &e[0]), &sub(p, &e[0])).is_zero() && unit(&parameter(p, e)))
 }
 fn rounding(loops: &[Vec<P>], budget: &mut Budget) -> Result<(Vec<Vec<Point>>, R), Error> {
+    round_junctions(loops, None, budget)
+}
+fn round_junctions(
+    loops: &[Vec<P>],
+    positions: Option<&BTreeMap<P, P>>,
+    budget: &mut Budget,
+) -> Result<(Vec<Vec<Point>>, R), Error> {
     let error = || {
         Error::new(
             "PRECISION_LOSS",
@@ -400,9 +498,10 @@ fn rounding(loops: &[Vec<P>], budget: &mut Budget) -> Result<(Vec<Vec<Point>>, R
         let mut output = Vec::new();
         let mut rational = Vec::new();
         for p in points {
+            let target = positions.and_then(|m| m.get(p)).unwrap_or(p);
             let q = [
-                p[0].to_f64().ok_or_else(error)?,
-                p[1].to_f64().ok_or_else(error)?,
+                target[0].to_f64().ok_or_else(error)?,
+                target[1].to_f64().ok_or_else(error)?,
             ];
             if q.iter().any(|v| !v.is_finite() || v.abs() > MAX_COORDINATE) {
                 return Err(invalid(
@@ -428,8 +527,19 @@ fn rounding(loops: &[Vec<P>], budget: &mut Budget) -> Result<(Vec<Vec<Point>>, R
     }
     let old_edges: Vec<_> = loops.iter().flat_map(|p| loop_edges(p)).collect();
     let new_edges: Vec<_> = exact.iter().flat_map(|p| loop_edges(p)).collect();
+    let index = spatial::Index::new(
+        new_edges
+            .iter()
+            .map(|e| spatial::Bounds::points(e))
+            .collect(),
+        budget,
+    )?;
     for i in 0..new_edges.len() {
-        for j in i + 1..new_edges.len() {
+        for j in index
+            .query(|b| b.overlaps(index.bounds(i)), budget)?
+            .into_iter()
+            .filter(|&j| j > i)
+        {
             budget.spend(1)?;
             let intersections = intersections(&new_edges[i], &new_edges[j]);
             if intersections.len() > 1 {
@@ -466,16 +576,26 @@ fn rounding(loops: &[Vec<P>], budget: &mut Budget) -> Result<(Vec<Vec<Point>>, R
             return Err(error());
         }
     }
+    let old_loops: Vec<_> = loops.iter().map(|p| loop_edges(p)).collect();
+    let new_loops: Vec<_> = exact.iter().map(|p| loop_edges(p)).collect();
+    let index = spatial::Index::new(
+        loops
+            .iter()
+            .zip(&exact)
+            .map(|(a, b)| spatial::Bounds::points(a).union(&spatial::Bounds::points(b)))
+            .collect(),
+        budget,
+    )?;
     for i in 0..loops.len() {
-        for j in 0..loops.len() {
+        for j in index.query(|b| b.overlaps(index.bounds(i)), budget)? {
             if i == j {
                 continue;
             }
-            let a = loop_edges(&loops[j]);
-            let b = loop_edges(&exact[j]);
+            let a = &old_loops[j];
+            let b = &new_loops[j];
             budget.spend(a.len() * loops[i].len())?;
-            if let Some(k) = loops[i].iter().position(|p| !on_boundary(p, &a))
-                && winding(&loops[i][k], &a) != winding(&exact[i][k], &b)
+            if let Some(k) = loops[i].iter().position(|p| !on_boundary(p, a))
+                && winding(&loops[i][k], a) != winding(&exact[i][k], b)
             {
                 return Err(error());
             }
@@ -483,68 +603,74 @@ fn rounding(loops: &[Vec<P>], budget: &mut Budget) -> Result<(Vec<Vec<Point>>, R
     }
     Ok((result, largest))
 }
-pub fn compute(
-    document: &Document,
-    ids: &[String],
+struct Arrangement {
+    loops: Vec<Vec<P>>,
+    atoms: usize,
+    boundary: usize,
+    sources: output::Sources,
+    junctions: output::Junctions,
+}
+fn arrange(
+    inputs: &[Operand],
     mode: Mode,
-    curve_tolerance: f64,
-) -> Result<Value, Error> {
-    crate::validate(document)?;
-    if !(2..=MAX_INPUTS).contains(&ids.len())
-        || !curve_tolerance.is_finite()
-        || !(0.0..=f64::from(crate::limits::booleans::MAX_CURVE_TOLERANCE))
-            .contains(&curve_tolerance)
-    {
-        return Err(Error::new(
-            "INVALID_REQUEST",
-            format!(
-                "Boolean requires 2..={MAX_INPUTS} distinct vector IDs and curve_tolerance in 0..={}",
-                crate::limits::booleans::MAX_CURVE_TOLERANCE
-            ),
-        ));
-    }
-    let mut unique = BTreeSet::new();
-    let mut inputs = Vec::new();
-    let mut summaries = Vec::new();
-    let mut budget = Budget::default();
-    let tol = r(curve_tolerance);
-    let tol2 = &tol * &tol;
-    for id in ids {
-        if !unique.insert(id) {
-            return Err(Error::new(
-                "INVALID_REQUEST",
-                "Boolean source IDs must be distinct",
-            ));
-        }
-        let index = scene::index(document, id)?;
-        inputs.push(input(document, index)?);
-    }
-    let curves = curves::evaluate(&mut inputs, &tol2, &mut budget)?;
-    for (id, input) in ids.iter().zip(&inputs) {
-        summaries.push(json!({"id":id,"flattened_edges":input.edges.len(),"flattening_deviation_squared":input.maximum.to_string(),"fill_rule":input.rule}));
-    }
+    sources: &output::Sources,
+    strict: bool,
+    budget: &mut Budget,
+) -> Result<Arrangement, Error> {
     let raw: Vec<_> = inputs.iter().flat_map(|v| v.edges.clone()).collect();
     if raw.len() > MAX_EDGES {
         return Err(limit(&format!(
             "Boolean inputs exceed {MAX_EDGES} aggregate flattened edges"
         )));
     }
+    let mut junctions = output::Junctions::default();
     let mut cuts = vec![BTreeSet::from([R::zero(), n(1)]); raw.len()];
+    let index = spatial::Index::new(
+        raw.iter().map(|e| spatial::Bounds::points(e)).collect(),
+        budget,
+    )?;
     for i in 0..raw.len() {
-        for j in i + 1..raw.len() {
+        for j in index
+            .query(|b| b.overlaps(index.bounds(i)), budget)?
+            .into_iter()
+            .filter(|&j| j > i)
+        {
             budget.spend(1)?;
             for (a, b) in intersections(&raw[i], &raw[j]) {
+                if strict && let Some(raw_sources) = sources {
+                    junctions.resolve(raw_sources, &raw[i], &raw[j], &a, &b, budget)?;
+                }
                 cuts[i].insert(a);
                 cuts[j].insert(b);
             }
         }
     }
     let mut atoms: BTreeMap<Segment, Vec<i32>> = BTreeMap::new();
-    let mut index = 0;
+    let mut atom_sources = sources.as_ref().map(|_| BTreeMap::new());
+    let mut edge_index = 0;
+    let owners: Vec<_> = inputs
+        .iter()
+        .enumerate()
+        .flat_map(|(i, input)| std::iter::repeat_n(i, input.edges.len()))
+        .collect();
     for (source, input) in inputs.iter().enumerate() {
         for e in &input.edges {
-            let points: Vec<_> = cuts[index].iter().map(|t| lerp(&e[0], &e[1], t)).collect();
-            index += 1;
+            let points: Vec<_> = cuts[edge_index]
+                .iter()
+                .map(|t| lerp(&e[0], &e[1], t))
+                .collect();
+            if let (Some(raw), Some(atoms)) = (sources, &mut atom_sources) {
+                output::split_source(
+                    raw,
+                    atoms,
+                    e,
+                    &cuts[edge_index],
+                    &points,
+                    strict.then_some(&junctions),
+                    budget,
+                )?;
+            }
+            edge_index += 1;
             for pair in points.windows(2) {
                 let (key, sign) = if pair[0] < pair[1] {
                     ([pair[0].clone(), pair[1].clone()], 1)
@@ -566,18 +692,22 @@ pub fn compute(
         if weights.iter().all(|v| *v == 0) {
             continue;
         }
-        let sample = left_sample(&edge, &raw, &mut budget)?;
-        budget.spend(raw.len())?;
-        let left: Vec<_> = inputs.iter().map(|v| winding(&sample, &v.edges)).collect();
+        let sample = left_sample(&edge, &raw, &index, budget)?;
+        let mut left = vec![0; inputs.len()];
+        let axis = index.winding_axis();
+        for i in index.query(|b| b.winding_ray(&sample, axis), budget)? {
+            budget.spend(1)?;
+            left[owners[i]] += winding_axis(&sample, std::slice::from_ref(&raw[i]), axis);
+        }
         let a: Vec<_> = left
             .iter()
-            .zip(&inputs)
+            .zip(inputs)
             .map(|(&w, input)| inside(w, input.rule))
             .collect();
         let b: Vec<_> = left
             .iter()
             .zip(&weights)
-            .zip(&inputs)
+            .zip(inputs)
             .map(|((&w, &delta), input)| inside(w - delta, input.rule))
             .collect();
         let a = truth(&a, mode);
@@ -590,23 +720,93 @@ pub fn compute(
             });
         }
     }
-    let loops = trace(&boundary, &mut budget)?;
-    let exact_area: R = loops.iter().map(|p| area(p)).sum();
-    let (rounded, rounding) = rounding(&loops, &mut budget)?;
-    let mut commands = Vec::new();
-    for points in &rounded {
-        commands.push(PathCommand::Move { to: points[0] });
-        commands.extend(points[1..].iter().map(|p| PathCommand::Line { to: *p }));
-        commands.push(PathCommand::Close {});
-    }
-    let geometry = if commands.is_empty() {
-        None
-    } else {
-        let g = Geometry::Path { commands };
-        crate::geometry::validate_geometry(&g)?;
-        Some(g)
-    };
-    Ok(
-        json!({"document_id":document.id,"revision":document.revision,"source_ids":ids,"mode":mode,"geometry":geometry,"fill_rule":"nonzero","coordinates":"document_root","empty":loops.is_empty(),"area_exact":exact_area.to_string(),"area":exact_area.to_f64(),"positive_contours":loops.iter().filter(|p|area(p)>R::zero()).count(),"negative_contours":loops.iter().filter(|p|area(p)<R::zero()).count(),"input_model":"world_space_closed_geometry_with_exact_certified_cubic_flattening","curve_tolerance":curve_tolerance,"inputs":summaries,"curves":curves,"rounding_deviation_squared":rounding.to_string(),"atomic_edges":atom_count,"boundary_edges":boundary.len(),"work_units":budget.used,"losses":["This is a geometry-only result. Paint, strokes, masks, clips, filters, visibility and opacity do not define operands. Sources are unchanged.","Curved boundaries become chords only after an exact simultaneous-deformation certificate. Tolerance bounds each input arc, not movement of intersection vertices or the final boolean boundary. Collinear retracing is reduced by exact filled winding; source strokes and zero-area traces are not retained.","Output vertices are rounded to f64 with explicit planarity, winding, nesting and adjacency checks. Exact area refers to the rational arrangement before this rounding."]}),
+    let loops = trace(&boundary, atom_sources.is_some(), budget)?;
+    Ok(Arrangement {
+        loops,
+        atoms: atom_count,
+        boundary: boundary.len(),
+        sources: atom_sources,
+        junctions,
+    })
+}
+pub fn compute(
+    document: &Document,
+    ids: &[String],
+    mode: Mode,
+    curve_tolerance: f64,
+) -> Result<Value, Error> {
+    compute_with_options(
+        document,
+        ids,
+        mode,
+        Options {
+            curve_tolerance,
+            ..Options::default()
+        },
     )
+}
+pub fn compute_with_options(
+    document: &Document,
+    ids: &[String],
+    mode: Mode,
+    options: Options,
+) -> Result<Value, Error> {
+    compute_with_output(document, ids, mode, options, Output::default())
+}
+pub fn compute_with_output(
+    document: &Document,
+    ids: &[String],
+    mode: Mode,
+    options: Options,
+    output: Output,
+) -> Result<Value, Error> {
+    let curve_tolerance = options.curve_tolerance;
+    crate::validate(document)?;
+    if !(2..=MAX_INPUTS).contains(&ids.len())
+        || !curve_tolerance.is_finite()
+        || !(0.0..=f64::from(crate::limits::booleans::MAX_CURVE_TOLERANCE))
+            .contains(&curve_tolerance)
+    {
+        return Err(Error::new(
+            "INVALID_REQUEST",
+            format!(
+                "Boolean requires 2..={MAX_INPUTS} distinct vector IDs and curve_tolerance in 0..={}",
+                crate::limits::booleans::MAX_CURVE_TOLERANCE
+            ),
+        ));
+    }
+    let mut unique = BTreeSet::new();
+    let mut inputs = Vec::new();
+    for id in ids {
+        if !unique.insert(id) {
+            return Err(Error::new(
+                "INVALID_REQUEST",
+                "Boolean source IDs must be distinct",
+            ));
+        }
+        let index = scene::index(document, id)?;
+        inputs.push(input(document, index, options.precision)?);
+    }
+    if inputs
+        .iter()
+        .map(|v| v.edges.len() + v.cubics.len())
+        .sum::<usize>()
+        > MAX_EDGES
+    {
+        return Err(limit(&format!(
+            "Boolean inputs exceed {MAX_EDGES} aggregate source edges"
+        )));
+    }
+    if options.precision == Precision::Tolerance && curve_tolerance == 0.0 {
+        return Err(Error::new(
+            "INVALID_REQUEST",
+            "Tolerance precision requires a positive curve_tolerance",
+        ));
+    }
+    let output = if output.is_unspecified() {
+        Output::default()
+    } else {
+        output
+    };
+    evaluation::compute(document, ids, mode, options, output, inputs)
 }

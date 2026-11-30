@@ -1,134 +1,92 @@
 # Inkbolt
 
-Local vector and raster editing for AI agents.
+Inkbolt is a local vector and raster editor for AI agents. An agent can open an
+SVG, change one shape, preview the difference and export a PNG while keeping the
+artwork editable. Saved sessions let it return to an earlier revision or pick up
+where it left off.
 
-Inkbolt is a graphics engine that agents can inspect and control through
-structured commands. Create diagrams, illustrations, layouts and image assets;
-preview and revise them; then export the result while keeping an editable source.
-
-It runs locally through **MCP over stdio**, a **JSON command-line interface**, or
-the **Rust library**. There is no account, network service or telemetry, and no
-particular AI model is required.
-
-[Install and connect](docs/INSTALLATION.md) · [Try the examples](examples/README.md) ·
-[Download a release](https://github.com/skulitom/Inkbolt/releases)
-
-**Compared with** eight other SVG and vector editing MCP servers, local and hosted, in
-[SVG and vector editing MCP servers for AI agents: 9 compared](https://skulitom.github.io/Inkbolt/compare/svg-vector-editing-mcp-servers/)
-(checked 18 October 2026): Inkbolt measured over MCP, the others read from their code and docs, and when to choose
-each instead.
-
-## What you can do
-
-- **Compose graphics** with vector shapes, text, images, layers and artboards.
-- **Import artwork** from SVG, PNG, JPEG and TIFF. Supported SVG content stays
-  editable, including styles, reusable symbols, placed images and positioned text.
-- **Select and mask** with rectangular selections, feathered edges and
-  image-guided masks from foreground/background seeds, including opt-in whole-image
-  selection with native boundary refinement. Keep masks editable
-  while preserving the original image samples.
-- **Edit and repair images** with brushes, adjustments, patch
-  placement, region fills, content-sensitive moves and guided edge correction.
-  Native image storage supports high-precision samples and reuses unchanged data
-  across edits.
-- **Review revisions** with previews, comparisons, saved sessions and undo/redo.
-- **Deliver assets** as PNG, JPEG, TIFF, SVG or PDF within the supported workflows.
-  Preflight reports output size and conversion losses before publication; file
-  delivery preserves sources and refuses to overwrite existing outputs.
-
-Agents can discover tools and request individual operation schemas as they work.
-Unsupported features fail explicitly; approximations and conversion losses are
-reported.
-
-## How agents work with Inkbolt
-
-1. Discover the relevant tools and create or import a document.
-2. Make focused edits, preview the result and compare revisions.
-3. Save the editable session, check the intended export and publish to a new file.
-
-Saved sessions let an agent resume work later with the document's revision
-history. See the [runnable examples](examples/README.md) for complete workflows.
+Agents can use the same engine through MCP over stdio, a JSON command-line
+interface or the Rust library. Inkbolt runs on your machine and works without
+an account, network service, telemetry or a particular AI model.
 
 ## Get started
 
-Start with a release download, or build from source for the latest verified
-development features. This README describes `main`; the release notes describe
-what is included in each download. See the [installation guide](docs/INSTALLATION.md)
-for setup on your system.
-
-| Version | What to expect |
-| --- | --- |
-| [v0.82.0 release](https://github.com/skulitom/Inkbolt/releases/tag/v0.82.0) | Prebuilt Windows x64, Linux x64 and macOS Apple silicon archives, plus a Windows desktop extension bundle. See its release notes for included features. |
-| Build from `main` | Adds larger image workflows, native JPEG import, large rectangular selections, guided region and whole-image masks for high-precision images, selected patch repair and lower-memory image exports. These additions are not in v0.82.0. |
-
-For an MCP client, use this launch command with the path to an existing folder
-where you want to work:
+[Download Inkbolt](https://github.com/skulitom/Inkbolt/releases/latest) for
+Windows x64, Linux x64, or macOS on Apple silicon or Intel. Extract the archive
+into a writable folder. To render the included [postcard](examples/first-png.json),
+open PowerShell or a Unix shell in that folder and run this command.
 
 ```text
-inkbolt --workspace PATH_TO_EXISTING_FOLDER mcp --tools core
+./inkbolt --workspace "$PWD" examples/first-png.json
 ```
 
-The [installation guide](docs/INSTALLATION.md) includes ready-to-adapt client
-configuration. The core catalog keeps initial tool discovery compact; agents can
-request more operations and their schemas when needed.
+Open `postcard.png` next to the executable. To try another palette, change a
+fill in the JSON and give the output a new filename. For the first launch on
+macOS, see [installation](docs/INSTALLATION.md#linux-and-macos).
 
-In Claude Code, the Inkbolt plugin sets this up for you, with your project folder
-as the workspace, and adds a skill that tells Claude when to use Inkbolt. Put the
-release's `inkbolt` binary on your PATH, then run:
+To connect an agent, create a folder for its artwork. Configure your MCP client
+to launch the extracted executable with that folder's absolute path.
+
+```text
+inkbolt --workspace PATH_TO_EXISTING_FOLDER mcp --tools essentials
+```
+
+The agent starts with ten tools and can look up editing commands as it works.
+A desktop extension is also available for Windows. [Installation and client setup](docs/INSTALLATION.md) · [First vector edit](docs/AGENT_DISCOVERY.md#vector-quickstart)
+
+In Claude Code, the plugin starts Inkbolt in the project folder and adds a graphics skill.
+Put the release binary on your PATH, then run:
 
 ```text
 claude plugin marketplace add skulitom/Inkbolt
 claude plugin install inkbolt@inkbolt
 ```
 
-## Documentation
+Already have an SVG? This example moves one path inside a group, leaves its
+sibling in place and saves both an editable SVG and a PNG preview. It runs
+with the v0.86.0 download. [Move one object in an SVG](docs/SVG_EDIT_EXAMPLE.md)
 
-| Start here | Details |
+For CLI scripts, pass the same absolute `--workspace` on every request.
+If an edit succeeds but its reply is lost, the next process can recover the
+receipt using the original request ID. [CLI scripting example](docs/AGENT_WORKSPACE.md) · [Recovering an edit](docs/SESSIONS.md#retries-and-conflicts)
+
+## What you can make
+
+| Saved diagram | After one edit |
 | --- | --- |
-| [Examples](examples/README.md) | Runnable graphics and image workflows |
-| [Agent interface](docs/AGENT_INTERFACE.md) and [tool discovery](docs/AGENT_DISCOVERY.md) | Commands, MCP tools and schemas |
-| [Workspaces and sessions](docs/AGENT_WORKSPACE.md) | Local resources and saved revision references |
-| [SVG import](docs/SVG_IMPORT.md) and [image import](docs/SAMPLES.md#import-without-reducing-depth) | Supported inputs, preservation and conversion limits |
-| [Image export](docs/STREAMING_IMAGE_OUTPUT.md) | PNG/JPEG/TIFF file output, preflight and memory bounds |
-| [Large-image workflows](docs/SCALE_ADMISSION.md) | Verified image sizes, local edits and remaining workflow limits |
-| [Selections](docs/NATIVE_SELECTIONS.md) and [masks](docs/NATIVE_MASKS.md) | Select regions, refine coverage, preview and apply masks |
-| [Image-guided selection](docs/NATIVE_SEGMENTATION.md) and [whole-image refinement](docs/PROXY_SEGMENTATION.md) | Seeded masks, source precision and declared sampling limits |
-| [Image repair](docs/NATIVE_REPAIR.md) | Patch, fill, move and correction tools, supported precision and local edit limits |
-| [Platforms](docs/PLATFORMS.md) | Windows, Linux, WSL and macOS coverage |
-| [Capabilities and limits](docs/IMPLEMENTATION.md) | Verified behavior and links to feature contracts |
+| ![Two blue blocks connected by a curved arrow](https://skulitom.github.io/Inkbolt/compare/svg-vector-editing-mcp-servers/data/outputs-v0.82.0/original.svg) | ![The left block is lower and the right block is green](https://skulitom.github.io/Inkbolt/compare/svg-vector-editing-mcp-servers/data/outputs-v0.82.0/edited.svg) |
 
-## Project status
+One edit moved the left block down 10 units and changed the right block's
+fill. Undo restored the starting SVG byte for byte. [Restored SVG](https://skulitom.github.io/Inkbolt/compare/svg-vector-editing-mcp-servers/data/outputs-v0.82.0/restored.svg)
 
-Inkbolt is under active development. The core engine, CLI/MCP, saved sessions
-and file-delivery receipts are tested on Windows, Linux and macOS. Background
-export jobs currently require Windows. The [platform guide](docs/PLATFORMS.md)
-records tested revisions and the scope of each platform's coverage.
+| Task | How Inkbolt helps |
+| --- | --- |
+| Draw a diagram or illustration | Arrange shapes, text, images and artboards. In a large drawing, look up a single object's bounds by ID. [SVG import](docs/SVG_IMPORT.md) · [Inspect one object in a 5,000-object layout](docs/LARGE_VECTOR.md#inspect-one-object-in-a-saved-layout) |
+| Cut or join shapes | Combine filled paths, circles and ellipses in one undoable edit. The resulting Bézier handles stay editable. [Shape combinations](docs/BOOLEANS.md#editable-curve-output) |
+| Retouch an image | Select a region, feather a mask or repair a patch. Keep 16-bit samples and share unchanged image data across revisions. [Selections](docs/NATIVE_SELECTIONS.md) · [Image repair](docs/NATIVE_REPAIR.md) |
+| Reuse a drawing in a layout | Place a selected PDF page or a supported EPS drawing as one movable, clipped frame. Recolor a path or move an image inside an imported page. [PDF editing](docs/PDF.md#reopen-a-page-for-editing) · [Place a page](docs/PAGE_PLACEMENT.md) |
+| Review and deliver artwork | Compare revisions, undo a change, and preflight a PNG, JPEG, TIFF, SVG or PDF before saving it. For multi-page PDFs, select the artboards to deliver and include their bleed. [Sessions](docs/AGENT_WORKSPACE.md) · [PDF export](docs/PDF.md) · [Runnable examples](examples/README.md) |
+| Use artwork in a video | Send a still or timed sequence to Cutbolt. When the artwork changes, relink the intended clip and keep the earlier delivery available. [Linked graphics](docs/HANDOFF.md#linked-revisions) |
 
-Selected [50 MP image workflows](docs/SCALE_ADMISSION.md) have independent
-Windows/Linux checks, including masks, local brush and patch edits, undo/redo
-and TIFF delivery. Each operation retains its own size, precision and work
-limits; this does not establish support for every operation at that size.
+## Builds and platform support
 
-The latest [image-guided selection](docs/NATIVE_SEGMENTATION.md) works on stored
-and high-precision images, with Windows/Linux acceptance. It analyzes a region
-of up to **65,536 source pixels** (for example, 256 x 256) and preserves the
-original image samples. For larger masks, [whole-image selection](docs/PROXY_SEGMENTATION.md)
-uses a coarse pass and refines its boundary at native resolution. This mode can
-miss small features outside the refined area; its approximation is explicit.
+Measured Windows and Linux workflows include a 24 MP JPEG import, a 50 MP
+16-bit edit through undo and TIFF export, A2 delivery at 300 ppi and an
+8192 × 8192 PNG render. [Measured workflows](docs/SCALE_WORKLOADS.md) · [50 MP agent trials](docs/B10_LARGE.md#five-matched-windows-trials) · [Engine limits](docs/LIMITS.md)
 
-Work in progress includes larger edit regions and layered files, broader curve
-combinations and editable format interchange. Agent usability
-and complete large-image workflows also remain part of the active plan.
+Choose the archive for Windows x64, Linux x64, Apple silicon or Intel Macs.
+Background export jobs currently require Windows.
+[Downloads](https://github.com/skulitom/Inkbolt/releases/latest) · [Platform test results](docs/PLATFORMS.md) · [Moving a saved edit between Windows and Linux](docs/SESSION_BACKUPS.md#resources-and-portability)
 
-The [primary plan](FIX_PLAN.md) tracks development priorities.
-[Benchmark results](docs/BENCHMARK_RESULTS.md) record agent evaluations and their
-limitations separately from engine feature coverage.
+## Explore the project
 
-Contributors can start with the [development guide](docs/DEVELOPMENT_LOOP.md),
-[architecture](docs/ARCHITECTURE.md) and [source requirements](docs/RESEARCH.md).
-Routine verification targets 2-3 minutes, with full checks at milestones.
+- To connect an agent or script an edit, see the [agent interface](docs/AGENT_INTERFACE.md), [tool discovery](docs/AGENT_DISCOVERY.md) and [guide to saving CLI receipts](docs/AGENT_RESPONSES.md).
+- See what agents delivered on 20 editing, export and recovery tasks with Inkbolt and a no-engine baseline. The comparison records successes, failures, time to preview and token use on one tested build. [Results by task](docs/BENCHMARK_RESULTS.md#results-by-task) · [Time and tool use](docs/BENCHMARK_RESULTS.md#twenty-tasks-on-one-inkbolt-build)
+- For a direct comparison with Cutbolt on moving an image and recovering a saved session receipt, see the [matched agent trials](docs/BENCHMARK_COMPARISON.md#five-model-driven-placement-pairs-on-windows).
+- The [capability reference](docs/IMPLEMENTATION.md) describes which editing and export operations are implemented.
+- The [development plan](FIX_PLAN.md) tracks remaining work. The [development guide](docs/DEVELOPMENT_LOOP.md) explains the 2–3 minute feedback loop and full milestone checks.
+- [Architecture](docs/ARCHITECTURE.md) and [source requirements](docs/RESEARCH.md) are the starting points for contributors.
+- The [vector editing MCP comparison](https://skulitom.github.io/Inkbolt/compare/svg-vector-editing-mcp-servers/) covers Inkbolt and eight other tools as reviewed on 18 October 2026.
 
-## License
-
-Inkbolt is [MIT licensed](LICENSE). Dependencies retain their own licenses;
-see [third-party notices](THIRD_PARTY_NOTICES.md).
+Inkbolt uses the [MIT license](LICENSE). Dependencies retain their own
+[licenses and notices](THIRD_PARTY_NOTICES.md).

@@ -3,6 +3,8 @@ use scene::index;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+mod boolean;
+pub use boolean::Sources as BooleanSources;
 
 fn isolated() -> bool {
     true
@@ -208,6 +210,12 @@ pub enum Operation {
     SequenceFrame {
         id: String,
     },
+    /// Change one frame's exact hold by ID, preserving its dataset and the current selection.
+    SequenceRetime {
+        id: String,
+        delay: crate::sequences::Delay,
+    },
+    /// Capture the layers' base visibility and select the first frame. Follow with sequence_retime for individual holds.
     SequenceFromLayers {
         ids: Vec<String>,
         delay: crate::sequences::Delay,
@@ -256,6 +264,25 @@ pub enum Operation {
         ids: Vec<String>,
         new_id: String,
         mode: crate::booleans::Mode,
+    },
+    /// Compute a filled combination and add its explicitly painted result at the root.
+    Boolean {
+        ids: Vec<String>,
+        new_id: String,
+        mode: crate::booleans::Mode,
+        fill: Paint,
+        #[serde(default = "crate::booleans::default_tolerance")]
+        curve_tolerance: f64,
+        #[serde(default, skip_serializing_if = "crate::booleans::Precision::is_auto")]
+        precision: crate::booleans::Precision,
+        #[serde(
+            default = "crate::booleans::Output::unspecified",
+            skip_serializing_if = "crate::booleans::Output::is_unspecified"
+        )]
+        #[schemars(extend("default" = crate::booleans::Output::default()))]
+        output: crate::booleans::Output,
+        #[serde(default)]
+        sources: BooleanSources,
     },
     PathComponent {
         id: String,
@@ -501,6 +528,8 @@ pub enum Operation {
         locked: Option<bool>,
         opacity: Option<f64>,
         fill_opacity: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        knockout_target: Option<KnockoutTarget>,
         coverage: Option<crate::coverage::Mode>,
         blend: Option<BlendMode>,
     },
@@ -538,6 +567,8 @@ pub enum Operation {
         rect: PixelRect,
         color: Color,
     },
+    /// Change a vector shape's fill without replacing its geometry or stroke,
+    /// or update the paint and dithering of a procedural fill layer.
     Fill {
         id: String,
         paint: Paint,
@@ -658,6 +689,8 @@ pub fn apply_with_resources(
     let mut candidate = document.clone();
     candidate.schema_version = 2;
     let mut changes = Vec::new();
+    let mut checked_background =
+        crate::backgrounds::fixed_grid(document).map(|(_, grid)| grid.base.sha256.clone());
     for (operation_index, operation) in operations.iter().enumerate() {
         control
             .check()
@@ -673,6 +706,16 @@ pub fn apply_with_resources(
         )
         .map_err(|e| e.at_operation(operation_index))?;
         validate_controlled(&candidate, control).map_err(|e| e.at_operation(operation_index))?;
+        if let Some((owner, grid)) = crate::backgrounds::fixed_grid(&candidate)
+            && checked_background.as_ref() != Some(&grid.base.sha256)
+        {
+            let source = grid
+                .prepare(asset_root, control)
+                .map_err(|e| e.at_operation(operation_index))?;
+            crate::backgrounds::verify_opaque_blocks(owner, &source, asset_root, control)
+                .map_err(|e| e.at_operation(operation_index))?;
+            checked_background = Some(grid.base.sha256.clone());
+        }
         if candidate.items.iter().any(|item| {
             item.id == id
                 && matches!(&item.content,
@@ -1075,6 +1118,10 @@ fn apply_one(
             *details = Some(crate::sequences::select(document, id)?);
             Ok((id.clone(), "sequence_frame_selected"))
         }
+        Operation::SequenceRetime { id, delay } => {
+            *details = Some(crate::sequences::retime(document, id, *delay)?);
+            Ok((id.clone(), "sequence_retimed"))
+        }
         Operation::SequenceFromLayers { ids, delay, plays } => {
             *details = Some(crate::sequences::from_layers(
                 document, ids, *delay, *plays,
@@ -1170,6 +1217,33 @@ fn apply_one(
                 serde_json::json!({"source_ids":ids,"source_changed":false,"geometry":"retained_compound_region","coordinates":"root","mode":mode}),
             );
             Ok((new_id.clone(), "work_path_combined"))
+        }
+        Operation::Boolean {
+            ids,
+            new_id,
+            mode,
+            fill,
+            curve_tolerance,
+            precision,
+            output,
+            sources,
+        } => {
+            *details = Some(boolean::apply(
+                document,
+                ids,
+                new_id,
+                *mode,
+                fill,
+                crate::booleans::Options {
+                    precision: *precision,
+                    curve_tolerance: *curve_tolerance,
+                },
+                boolean::Materialization {
+                    sources: *sources,
+                    output: *output,
+                },
+            )?);
+            Ok((new_id.clone(), "boolean"))
         }
         Operation::PathComponent {
             id,
@@ -1580,6 +1654,8 @@ fn apply_one(
                 ));
             }
             let group = Item {
+                pdf_blending_profile: None,
+                pdf_device_blending_space: None,
                 hdr_grade: None,
                 pixel_warp: None,
                 metadata: None,
@@ -1589,6 +1665,7 @@ fn apply_one(
                 locked: false,
                 opacity: 1.0,
                 fill_opacity: 1.0,
+                knockout_target: Default::default(),
                 coverage: crate::coverage::Mode::Smooth {},
                 effects: Vec::new(),
                 blend: BlendMode::Normal,
@@ -1624,6 +1701,7 @@ fn apply_one(
             };
             let children = scene::children(document, Some(id));
             if group.content.is_knockout()
+                || group.has_pdf_blending_space()
                 || group.parent.as_deref().is_some_and(|id| {
                     document.items[index(document, id).unwrap()]
                         .content
@@ -1631,6 +1709,9 @@ fn apply_one(
                 })
                 || group.opacity != 1.0
                 || group.fill_opacity != 1.0
+                || children
+                    .iter()
+                    .any(|&c| document.items[c].knockout_target == KnockoutTarget::Shallow)
                 || !group.coverage.is_smooth()
                 || !group.effects.is_empty()
                 || group.clip_to.is_some()
@@ -1984,6 +2065,7 @@ fn apply_one(
             locked,
             opacity,
             fill_opacity,
+            knockout_target,
             coverage,
             blend,
         } => {
@@ -1993,6 +2075,7 @@ fn apply_one(
                 && visible.is_none()
                 && opacity.is_none()
                 && fill_opacity.is_none()
+                && knockout_target.is_none()
                 && coverage.is_none()
                 && blend.is_none();
             if unlock_only {
@@ -2022,7 +2105,26 @@ fn apply_one(
                 item.opacity = *value;
             }
             if let Some(value) = fill_opacity {
-                item.fill_opacity = *value;
+                if let Some(bg) = document
+                    .background
+                    .as_mut()
+                    .filter(|b| b.item_id == *id && b.fixed_pixel_bounds.is_some())
+                {
+                    let byte = (value * 255.0).round() as u8;
+                    if f64::from(byte) / 255.0 != *value {
+                        return Err(Error::new(
+                            "INVALID_OPERATION",
+                            "The inactive background fill setting must be an exact byte fraction",
+                        )
+                        .at_item(id));
+                    }
+                    bg.inactive_fill_byte = (byte != 255).then_some(byte);
+                } else {
+                    item.fill_opacity = *value;
+                }
+            }
+            if let Some(target) = knockout_target {
+                item.knockout_target = *target;
             }
             if let Some(value) = coverage {
                 item.coverage = *value;
@@ -2169,19 +2271,31 @@ fn apply_one(
         Operation::Fill { id, paint, dither } => {
             let i = index(document, id)?;
             unlocked(document, i)?;
-            let Content::Fill {
-                paint: old,
-                dither: old_dither,
-                ..
-            } = &mut document.items[i].content
-            else {
-                return Err(Error::new(
-                    "INVALID_OPERATION",
-                    "Fill paint editing requires a procedural fill layer",
-                ));
-            };
-            *old = paint.clone();
-            *old_dither = *dither;
+            match &mut document.items[i].content {
+                Content::Vector { fill, .. } => {
+                    if *dither != Dither::None {
+                        return Err(Error::new(
+                            "INVALID_OPERATION",
+                            "Vector fills do not support dithering",
+                        ));
+                    }
+                    *fill = Some(paint.clone());
+                }
+                Content::Fill {
+                    paint: old_paint,
+                    dither: old_dither,
+                    ..
+                } => {
+                    *old_paint = paint.clone();
+                    *old_dither = *dither;
+                }
+                _ => {
+                    return Err(Error::new(
+                        "INVALID_OPERATION",
+                        "Fill paint editing requires a vector shape or procedural fill layer",
+                    ));
+                }
+            }
             Ok((id.clone(), "fill"))
         }
         Operation::PixelFill { id, rect, color } => {

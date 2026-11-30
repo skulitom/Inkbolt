@@ -2,8 +2,9 @@
 
 The W2 external lifecycle supports B01-B20. B19 and B20 require Windows for
 their measured process controls. The baseline reports B17-B19 as
-`not_applicable` with engine-specific reasons. This is not a
-complete model benchmark or evidence that Inkbolt beats the baseline.
+`not_applicable` with engine-specific reasons. The completed comparison
+used one 0.85.1 executable and retained the original trial workspaces.
+[Observed results](BENCHMARK_RESULTS.md#twenty-tasks-on-one-inkbolt-build)
 
 ## Configure a client
 
@@ -45,11 +46,56 @@ python tools/agent_benchmark.py --arm model --driver-config C:/Work/client.json 
 
 The model arm builds and pins the release executable. Each request names its
 workspace, exact prompt, output paths and MCP configuration (`--tools core`),
-and supplies the executable for clients that use the CLI. A portable contract
+and supplies `engine_cli_argv` for clients that use the CLI. Pass this array
+directly to the subprocess for each request. Its executable and explicitly
+selected workspace match the MCP launch. The request also retains the executable
+path for existing drivers. Bridge tasks supply their own command array. A portable contract
 binds task/repetition, arm, prompt, original fixture hashes, model/settings,
 client version and executable/tool identities. The transcript and usage must
 refer to this contract. `--transport` selects the reference runner's transport;
 external-client reports describe the actual adapter protocol as external.
+
+New model runs keep the tested executable alongside `inputs.json`. Its filename
+and SHA-256 are in `build.retained_file` and `build.executable_sha256`. To rejudge
+that run with a newer judge, pass `--import-root` and `--import-engine` with the
+path to your trusted retained executable. The harness checks its digest against
+the original run before judging and checks each imported trial's contract.
+The new report records the original engine commit and the judge commit.
+
+To run a new task against the same binary after development moves on, pass
+`--arm model --engine-from PATH_TO_EARLIER_MODEL_RUN` with the usual driver,
+task and new output directory. Use a trusted run from the same platform.
+The harness reads its `inputs.json`, checks the retained native executable
+against its recorded SHA-256 and launches a fresh copy in the new run. It
+records the original engine commit and retains the source manifest as
+`engine-inputs.json`. Each trial gets a new workspace, prompt contract,
+transcript and verdict. The earlier traces stay in their original directory.
+
+### Replay tasks captured in separate runs
+
+Use `--import-cohorts FILE` to rejudge several archived tasks together.
+For example, this JSON file assigns each task to the directory containing
+its original `inputs.json`, workspaces and evidence. Relative paths start
+at the JSON file's directory.
+
+```json
+{"B01":"diagram-run","B18":"conflict-run"}
+```
+
+```text
+python tools/agent_benchmark.py --arm model --driver-config client.json --import-cohorts cohorts.json --import-engine path/to/trusted/inkbolt --output-root path/to/new-report --conditions "Rejudge retained Windows trials"
+```
+
+Use a separate cohort file for the baseline arm and supply its original
+`--baseline-tools`. Include the three pinned consumer tools when selecting
+B20. Each selected archive must have the requested repetition count, task,
+variant, arm and client settings. Model archives must identify the same
+executable. The current judge reopens each capture and saves its archive's
+input manifest under `cohort-inputs`, with its SHA-256. Comparison checks the
+candidate and recorded conditions for each pair of task archives as well as
+the settings of the replay. Use underlying task archives as the sources.
+An optional `--task B01` limits the replay to that task.
+No model client is launched during replay.
 
 For B01, B06 and B07 native snapshots, the agent may choose any font store inside the captured
 workspace. The judge finds a complete content-addressed font/license pair there,
@@ -73,6 +119,11 @@ does not validate a database. Historical and current snapshots must still match
 the original and delivered documents exactly after capture relocation.
 
 ## Pinned baseline
+
+For B01, deliver the SVG, supplied font file and license together. The text
+elements name the supplied font family and size. The pinned renderer loads the
+font file explicitly. Version 3 of the shared prompt spells out this delivery
+contract. The input fixtures and independent checks are identical to version 2.
 
 The no-engine arm uses the same prompt and original inputs. B01 includes the
 original named font; B02 has no asset dependencies; B03 supplies the same original
@@ -230,6 +281,25 @@ client provides observed data, replace null with an object containing
 - `agent_seconds`: observed nonnegative finite duration.
 - `first_preview_seconds` and `first_preview_sha256`: a paired observation. Timing
   is accepted only when those PNG bytes pass the independent artifact judge.
+- Drivers that sample delivered files at completed client events can supply
+  `completed_event_previews` in place of the scalar timing pair. Each entry
+  records a `file` from the request's `preview_files`, its lowercase `sha256`
+  and elapsed `seconds` on the same clock as `agent_seconds`. Supply the first
+  sample of each distinct filename and digest in time order, up to 64 entries.
+  If the request sets `preview_subfolders:true`, the file can be inside a
+  delivery folder. Record its exact workspace-relative path using forward
+  slashes, for example `print output/preview.png`.
+  After judging, `client_event_preview_seconds` and `client_event_preview_file`
+  identify the earliest observation whose filename and digest match a passing
+  deliverable. A corrected file or another passing board can qualify when an
+  earlier sample fails. This clock measures when a completed client event
+  observed the file. It cannot establish when a person or model saw it.
+  In the linked-graphic task both arms observe `preview.png` on this clock.
+  The model arms of B19 and B20 also retain their independently observed
+  bridge preview time in `first_verified_preview_seconds`. Other arms report
+  a matching file event there with `preview_timing_source:client_completed_event`.
+  Import reuses recorded observations. A capture without a qualifying event
+  has no client file timing. [Codex sampling and bounds](BENCHMARK_CODEX.md)
 
 Do not estimate unavailable metrics. Engine-only memory and engine round-trip
 timing remain unknown unless a task's harness observes them separately, as in
@@ -276,8 +346,13 @@ focused PNG, two native TIFFs and a locator containing its chosen session/reques
 IDs. The judge independently builds native block identities from the original
 channels, binds every snapshot and the review to durable receipts and the final
 head, checks all immutable tile files, and freshly renders/exports the delivered
-states. Its generated files stay outside external solver workspaces. Captures
-rejudge after the original workspace and its absolute resource roots move.
+states. For both photo sizes, the judge locates the original tile store from
+the import and all four durable revision receipts. It cross-checks the review's
+session and resource paths against the delivered TIFF paths, then reads the
+corresponding directory inside the capture. This also works when the agent
+chose a custom store or the original workspace has moved. New captures retain
+the solve workspace name. Older captures use the two publication locations and
+the independently located session database to rebase their paths.
 
 The baseline retains an editable native TIFF with a bounded layer manifest and
 the same focused PNG. Python byte processing is permitted to avoid accidental
@@ -290,6 +365,34 @@ the seven engine-specific checks are explicitly not applicable in the baseline.
 Linux runs retain their artifact/history results but fail the memory-budget check
 explicitly because this commit-memory observation is unavailable. They are not
 reported as complete B10 passes.
+
+A separate `--variant photo-50mp-v1` selects only B10, using a fixed
+8192 x 6144 RGBA16 synthetic studio image and a 20 x 16 exact clone repair
+crossing four native blocks. Its [prompt](../tools/benchmark_prompts/B10-photo-50mp-v1.md)
+and original fixture hashes are retained in each request. A standalone original
+Rust fixture generator streams rows into a native TIFF; its compiler, source and
+executable identities are retained outside the repository. Fixture generation and
+independent judging are excluded from solver measurements. No model is selected
+by the variant; use the same external driver configuration for both arms.
+
+The large variant has a separate 512 MiB peak-commit criterion. It keeps all B10
+artifact/history checks, unchanged 90-second reference command deadlines and
+full-channel verification. Native TIFFs are delivered and freshly rejudged through
+files, avoiding an inline base64 copy. The baseline retains an editable TIFF and
+the same exact native samples and preview. Linux commit evidence remains
+unavailable and fails that check explicitly. The original B10 fixture and
+256 MiB criterion remain unchanged. Variant identity is bound into capture
+contracts, reports and comparisons: standard and large runs cannot be paired,
+and the large variant cannot count as a complete original twenty-task suite.
+Reduced fixtures exist only for harness unit checks and cannot produce an
+external evaluation contract.
+
+Example (replace paths and conditions with the actual evaluation setup):
+
+```text
+python tools/agent_benchmark.py --variant photo-50mp-v1 --arm model --driver-config C:/Work/client.json --repetitions 5 --output-root C:/Work/photo-large-model --conditions "Actual machine and load conditions"
+python tools/agent_benchmark.py --variant photo-50mp-v1 --arm baseline --driver-config C:/Work/client.json --baseline-tools C:/Work/baseline-tools.json --repetitions 5 --output-root C:/Work/photo-large-baseline --conditions "Same machine and load conditions"
+```
 
 B11's [shared prompt](../tools/benchmark_prompts/B11.md) retains the original
 32 by 24 image under an isolated masked vector group. Only the shadow offset
@@ -547,6 +650,12 @@ stdin. The harness owns every engine process and provides three bounded controls
 cancel-active, hold-queue and interrupt-queued. The client still imports, edits,
 reviews, submits, inspects, resumes and retries through ordinary engine commands.
 Controls accept no process IDs and use the observed owned runner/supervisor.
+
+For live B19 and B20 trials, start the harness with a Python installation
+already available to the solver. Both bridges use the absolute path of the
+interpreter that started the harness. `--prepare-only` exposes the bridge
+command in the generated request so its interpreter can be checked in the
+client environment before spending a trial.
 Admission must precede the newer edit; a client failure releases the queue gate
 and closes both the separate client tree and engine tree. No network listener,
 engine test hook or database mutation is introduced. Message/count/traffic bounds

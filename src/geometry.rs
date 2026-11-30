@@ -259,6 +259,19 @@ fn cubic_bounds(bounds: &mut Bounds, p: [Point; 4]) {
         }
     }
 }
+pub(crate) fn axis_aligned_box([a, b, c, d]: [Point; 4]) -> Option<Bounds> {
+    let horizontal = a[1] == b[1] && b[0] == c[0] && c[1] == d[1] && d[0] == a[0];
+    let vertical = a[0] == b[0] && b[1] == c[1] && c[0] == d[0] && d[1] == a[1];
+    (horizontal || vertical).then(|| {
+        [
+            a[0].min(c[0]),
+            a[1].min(c[1]),
+            a[0].max(c[0]),
+            a[1].max(c[1]),
+        ]
+    })
+}
+
 pub fn bounds(g: &Geometry, m: Matrix) -> Bounds {
     let mut result = [
         f64::INFINITY,

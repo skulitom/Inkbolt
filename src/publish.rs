@@ -35,8 +35,10 @@ pub struct Options {
     pub include_bleed: bool,
 }
 pub(crate) fn destination(options: &Options) -> Result<PathBuf, Error> {
-    assets::absolute(&options.output_root)?;
-    let name = &options.file_name;
+    output_path(&options.output_root, &options.file_name, options.format)
+}
+pub(crate) fn output_path(root: &Path, name: &str, format: ExportFormat) -> Result<PathBuf, Error> {
+    assets::absolute(root)?;
     let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
     let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (stem.len() == 4
@@ -53,7 +55,7 @@ pub(crate) fn destination(options: &Options) -> Result<PathBuf, Error> {
             "Output file_name must be a portable single filename, without reserved names or a trailing dot",
         ));
     }
-    let extensions: &[&str] = match options.format {
+    let extensions: &[&str] = match format {
         ExportFormat::NativeVector => &[".vector", ".ai"],
         ExportFormat::Layered => &[".psd"],
         ExportFormat::LayeredLarge => &[".psb"],
@@ -77,7 +79,7 @@ pub(crate) fn destination(options: &Options) -> Result<PathBuf, Error> {
             "Output filename extension must match the export format",
         ));
     }
-    let target = options.output_root.join(name);
+    let target = root.join(name);
     if target.as_os_str().len() > crate::limits::paths::MAX_PATH_UNITS {
         return Err(crate::model::limit("Output path exceeds its length limit"));
     }
@@ -262,7 +264,7 @@ pub fn export_with_render_options(
                     "Layered delivery requires scale 1 and explicit stripped descriptive metadata",
                 ));
             }
-            crate::layered::export_with_fonts(
+            crate::layered::export_with_roots(
                 document,
                 crate::layered::Compression::Rle,
                 if matches!(format, ExportFormat::LayeredLarge) {
@@ -271,6 +273,7 @@ pub fn export_with_render_options(
                     crate::layered::Version::Standard
                 },
                 layered_options.unwrap_or(&crate::layered::ExportOptions::default()),
+                resources.asset_root.as_deref(),
                 resources.font_root.as_deref(),
                 control.unwrap_or(&Control::default()),
             )
@@ -453,10 +456,7 @@ fn prepare_output(
                 ids: vec![options.artboard_id.clone().unwrap()],
             }),
             include_bleed: options.include_bleed,
-            color: crate::pdf::ColorDelivery::Display,
-            print: None,
-            ink_recipe: None,
-            prepress: None,
+            ..Default::default()
         })
     } else {
         options.pdf_options.clone()
@@ -677,9 +677,23 @@ pub fn publish(
         mut bytes,
         mut receipt,
     } = prepare_publication(document, resources, options, control)?;
+    write_new(&target, &mut bytes, control)?;
+    receipt["created"] = json!(true);
+    Ok(receipt)
+}
+
+/// Share the same complete-file commit point for artwork and saved JSON reviews.
+pub(crate) fn write_new(
+    target: &Path,
+    bytes: &mut payload::Payload,
+    control: &Control,
+) -> Result<(), Error> {
+    let root = target
+        .parent()
+        .ok_or_else(|| Error::new("INVALID_PATH", "Output requires a parent directory"))?;
     let mut reserved = None;
     for _ in 0..crate::limits::publish::MAX_STAGE_ATTEMPTS {
-        let path = options.output_root.join(format!(
+        let path = root.join(format!(
             ".inkbolt-output-{}-{}.tmp",
             std::process::id(),
             TEMP.fetch_add(1, Ordering::Relaxed)
@@ -707,7 +721,7 @@ pub fn publish(
     #[cfg(test)]
     fault_point("before_publish");
     control.check()?;
-    match fs::hard_link(&temp.0, &target) {
+    match fs::hard_link(&temp.0, target) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             return Err(Error::new(
@@ -716,7 +730,7 @@ pub fn publish(
             ));
         }
         Err(_) => {
-            exists(&target)?;
+            exists(target)?;
             return Err(Error::new(
                 "IO_ERROR",
                 "Output root must support create-only hard-link publication",
@@ -726,8 +740,7 @@ pub fn publish(
     #[cfg(test)]
     fault_point("after_publish");
     // Publication is the commit point; late cancellation cannot undo a completed export.
-    receipt["created"] = json!(true);
-    Ok(receipt)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -741,6 +754,12 @@ fn fault_point(stage: &str) {
         while !root.join("release").exists() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        if stage == "before_publish"
+            && let Some(clock) = crate::control::TEST_DEADLINE_CLOCK.get()
+        {
+            *clock.lock().unwrap() +=
+                std::time::Duration::from_millis(tests::PUBLICATION_TIMEOUT_MS);
+        }
     }
 }
 
@@ -751,6 +770,7 @@ mod tests {
         process::{Child, Command, Stdio},
         time::{Duration, Instant},
     };
+    pub(super) const PUBLICATION_TIMEOUT_MS: u64 = 500;
     struct Owned {
         root: PathBuf,
         child: Option<Child>,
@@ -811,13 +831,15 @@ mod tests {
                 .env("INKBOLT_PUBLISH_TEST_STAGE", stage)
                 .env("INKBOLT_PUBLISH_TEST_MODE", mode)
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(Stdio::inherit())
                 .spawn()
                 .unwrap(),
         );
         let start = Instant::now();
         while !owned.root.join("ready").exists() {
-            assert!(owned.child.as_mut().unwrap().try_wait().unwrap().is_none());
+            if let Some(status) = owned.child.as_mut().unwrap().try_wait().unwrap() {
+                panic!("Publication worker exited {status} before {stage} in {mode} mode");
+            }
             assert!(start.elapsed() < Duration::from_secs(20));
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -842,8 +864,13 @@ mod tests {
         };
         let root = PathBuf::from(root);
         let mode = std::env::var("INKBOLT_PUBLISH_TEST_MODE").unwrap();
+        if mode == "timeout" {
+            crate::control::TEST_DEADLINE_CLOCK
+                .set(std::sync::Mutex::new(Instant::now()))
+                .unwrap();
+        }
         let control = Control::new(&crate::control::Options {
-            timeout_ms: (mode == "timeout").then_some(500),
+            timeout_ms: (mode == "timeout").then_some(PUBLICATION_TIMEOUT_MS),
             cancel_file: Some(root.join("cancel")),
         })
         .unwrap();
@@ -868,8 +895,6 @@ mod tests {
             assert!(!owned.root.join("result.png").exists());
             if mode == "cancel" {
                 fs::write(owned.root.join("cancel"), b"cancel").unwrap();
-            } else {
-                std::thread::sleep(Duration::from_millis(550));
             }
             finish(&mut owned);
             assert!(!owned.root.join("result.png").exists());

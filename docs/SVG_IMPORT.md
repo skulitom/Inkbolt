@@ -16,6 +16,13 @@ Negative and fractional coordinate fidelity, normalization tolerance and consume
 
 For inline input, use `source: {"kind":"text","text":"<svg ...>...</svg>"}`. The [original example](../examples/import-svg.json) creates an editable diagram from text. Persist the returned `document` with `session.create`; use the returned `mapping[].item_id` with ordinary query, edit, diff, export and undo operations. Imports create revision zero. They do not merge into an existing document or create a session automatically.
 
+## Move one object and export the result
+
+[Run the SVG editing example](SVG_EDIT_EXAMPLE.md) to move one shape inside a
+translated group, keep its sibling in place and export the saved revision as
+SVG and PNG. The example includes the source artwork and a Python script.
+See [saved revision references](AGENT_WORKSPACE.md) for the session contract.
+
 ## Explicit omission reports
 
 Strict failure remains the default (`unsupported:"error"`). An explicit

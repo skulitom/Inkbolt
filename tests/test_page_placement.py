@@ -1,0 +1,283 @@
+"""Exercise both page formats through imports, editable transfers and history."""
+from contextlib import closing
+import base64
+import hashlib
+from pathlib import Path
+import tempfile
+import unittest
+
+from advertised_limits import capabilities
+from native_vector_fixture import pdf
+from pdf_reader import Pdf
+from synthetic_eps import eps
+import test_boards_cli
+from test_mcp import Client
+from test_pdf_import import page_objects, stream
+
+
+class PagePlacement(unittest.TestCase):
+    invoke = test_boards_cli.BoardCliTests.invoke
+    rectangle = test_boards_cli.BoardCliTests.rectangle
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+
+    def sources(self):
+        objects = page_objects(b'')
+        objects[2] = objects[2].replace(b'3 0 R]', b'3 0 R 5 0 R]').replace(b'/Count 1', b'/Count 2')
+        objects[5] = b'<< /Type /Page /Parent 2 0 R /CropBox [3 2 13 8] /Contents 6 0 R >>'
+        objects[6] = stream(b'0 0 20 10 re 1 0 0 rg f 4 3 5 3 re 0 1 0 rg f')
+        return {
+            'pdf': (pdf(objects), dict(as_placement=True, page_index=1)),
+            'eps': (eps(b'1 0 0 setrgbcolor 0 0 20 10 rectfill\n'
+                        b'0 1 0 setrgbcolor 4 3 5 3 rectfill showpage', b'3 2 13 8'), {}),
+        }
+
+    def pixels(self, document, scale=1):
+        return bytes.fromhex(self.invoke(dict(command='document.render', document=document, scale=scale))['data'])
+
+    def expected(self, origins):
+        image = bytearray([0, 0, 255, 255] * (36 * 18))
+        for left, top in origins:
+            for y in range(6):
+                for x in range(10):
+                    at = 4 * ((top + y) * 36 + left + x)
+                    image[at:at+4] = (bytes([0, 255, 0, 255]) if 1 <= x < 6 and 2 <= y < 5
+                                      else bytes([255, 0, 0, 255]))
+        return image
+
+    def test_two_independent_clipped_placements_and_undo_in_both_formats(self):
+        dest = self.invoke(dict(command='document.create', id='sheet', kind='vector', width=36, height=18))
+        dest['resolution_ppi'] = 72
+        dest['items'] = [self.rectangle('paper', None, 'vector', 0, 0, 36, 18, [0, 0, 255, 255])]
+        with closing(Client(('--tools', 'essentials'), workspace=self.folder)) as client:
+            client.initialize()
+            for fmt, (data, options) in self.sources().items():
+                with self.subTest(fmt=fmt):
+                    path = self.folder / ('art.' + fmt)
+                    path.write_bytes(data)
+                    args = dict(id='art', source_path=path.name, color_policy='encoded_srgb', **options)
+                    response = client.tool('run', command=fmt+'.import', arguments=args)
+                    self.assertFalse(response['isError'], response)
+                    opened = response['structuredContent']['result']
+                    self.assertEqual(opened, self.invoke(dict(command=fmt+'.import', **{**args, 'source_path':str(path)})))
+                    self.assertEqual(opened['source']['sha256'], hashlib.sha256(data).hexdigest())
+                    self.assertEqual(opened['placement']['size_pt'], [10, 6])
+                    source = opened['document']
+                    root = opened['placement']['item_id']
+                    self.assertEqual([i['id'] for i in source['items'] if not i.get('parent')], [root])
+                    session = dict(session_root=str(self.folder/'sessions'), session_id=fmt)
+                    self.invoke(dict(command='session.create', document=dest, request_id='open', **session))
+                    ops = []
+                    def move(prefix, x, y):
+                        return dict(op='transform', id=prefix+'-'+root, matrix=[1,0,0,1,x,y])
+                    for prefix, x, y in [('first', 3, 3), ('second', 20, 9)]:
+                        ops.extend([dict(op='transfer', transfer=dict(source=source, ids=[root], prefix=prefix)),
+                                    move(prefix, x, y)])
+                    def apply(request_id, revision, action):
+                        return dict(command='session.apply', request_id=request_id, expected_revision=revision,
+                                    action=action, **session)
+                    placed = self.invoke(apply('place', 0, dict(type='edit', operations=ops)))['document']
+                    self.assertEqual(self.pixels(placed), self.expected([(3,3),(20,9)]))
+                    shift = apply('move', 1, dict(type='edit', operations=[move('first', 6, 5)]))
+                    edited = self.invoke(shift)['document']
+                    self.assertTrue(self.invoke(shift)['replayed'])
+                    self.assertEqual(self.pixels(edited), self.expected([(6,5),(20,9)]))
+                    self.assertEqual(placed['items'][0], edited['items'][0])
+                    restored = self.invoke(apply('undo', 2, dict(type='undo')))['document']
+                    self.assertEqual(self.pixels(restored), self.pixels(placed))
+                    self.assertEqual(path.read_bytes(), data)
+
+    def test_eps_curves_holes_state_and_fractional_bounds(self):
+        path = self.folder / 'fractional.eps'
+        program = (b'%%Page: one 1\n1 0 0 setrgbcolor gsave 2 1 translate\n'
+                   b'2 1 scale .5 setgray newpath 0 0 moveto 0 2 1 4 2 4 curveto '
+                   b'2 0 lineto closepath 1 1 moveto 1 2 lineto 1.5 2 lineto closepath eofill\n'
+                   b'grestore 3 3 1 1 rectfill showpage\n%%Trailer')
+        path.write_bytes(eps(program, b'-1 -2 11 10', b'%%HiResBoundingBox: -.5 -1.25 10 9.5\n'))
+        result = self.invoke(dict(command='eps.import', source_path=str(path), id='art', color_policy='encoded_srgb'))
+        self.assertEqual(result['placement']['size_pt'], [10.5,10.75])
+        items = result['document']['items']
+        self.assertEqual(items[0]['content']['frame']['logical_size'], [10.5,10.75])
+        curve = items[1]['content']
+        self.assertEqual(curve['fill_rule'], 'even_odd')
+        self.assertEqual(curve['geometry']['commands'][1], dict(verb='cubic', control1=[2.5,6.5], control2=[4.5,4.5], to=[6.5,4.5]))
+        self.assertEqual(curve['fill']['rgba'], [.5,.5,.5,1])
+        self.assertEqual(items[2]['content']['fill']['rgba'], [1,0,0,1])
+
+    def test_eps_relative_paths_and_rotation_use_the_source_current_point(self):
+        import math
+        path = self.folder / 'turn.eps'
+        def open_program(program):
+            path.write_bytes(eps(program, b'0 0 48 40'))
+            return self.invoke(dict(command='eps.import', source_path=str(path), id='art',
+                                    color_policy='encoded_srgb'))['document']
+
+        prefix = b'gsave 29 5 translate -270 rotate 2 1 scale '
+        relative = open_program(prefix + b'2 3 moveto 7 0 rlineto 1 1 1 4 -3 4 rcurveto '
+                                b'closepath 1 4 rlineto 1 1 rlineto closepath '
+                                b'9 1 rmoveto 2 -1 rlineto 0 3 rlineto closepath eofill '
+                                b'grestore 1 2 3 4 rectfill')
+        absolute = open_program(prefix + b'2 3 moveto 9 3 lineto 10 4 10 7 6 7 curveto '
+                                b'closepath 2 3 moveto 3 7 lineto 4 8 lineto closepath '
+                                b'11 4 moveto 13 3 lineto 13 6 lineto closepath eofill '
+                                b'grestore 1 2 3 4 rectfill')
+        self.assertEqual(relative, absolute)
+        self.assertEqual(self.pixels(relative, 2), self.pixels(absolute, 2))
+        curves = relative['items'][1]['content']['geometry']['commands']
+        self.assertEqual(curves[0]['to'], [26,31])
+        self.assertEqual(curves[2], dict(verb='cubic', control1=[25,15], control2=[22,15], to=[22,23]))
+        self.assertEqual(relative['items'][2]['content']['geometry']['commands'][0]['to'], [1,38])
+        oblique = open_program(b'10 5 translate 30 rotate 4 0 moveto 2 1 rlineto 0 1 rlineto fill')
+        x, y = oblique['items'][1]['content']['geometry']['commands'][1]['to']
+        self.assertAlmostEqual(x, 10 + 3 * math.sqrt(3) - .5)
+        self.assertAlmostEqual(y, 35 - 3 - math.sqrt(3)/2)
+
+    def test_rotated_print_page_keeps_its_named_ink_on_transfer(self):
+        objects = page_objects(b'/Ink cs .5 scn 3 2 10 6 re f',
+                               fields=b'/CropBox [3 2 13 8] /Rotate 90 /UserUnit 2',
+                               resources=b'<< /ColorSpace << /Ink [/Separation /Marine /DeviceCMYK 5 0 R] >> >>')
+        objects[5] = b'<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 .25 0 0] /N 1 >>'
+        path = self.folder/'plate.pdf'
+        data = pdf(objects)
+        path.write_bytes(data)
+        opened = self.invoke(dict(command='pdf.import', id='plate', source_path=str(path),
+                                  as_placement=True, color_policy='encoded_srgb'))
+        self.assertEqual(opened['placement']['size_pt'], [12,20])
+        root = opened['placement']['item_id']
+        sheet = self.invoke(dict(command='document.create', id='sheet', kind='vector', width=48, height=48))
+        sheet['resolution_ppi'] = 72
+        ops = [dict(op='transfer', transfer=dict(source=opened['document'], ids=[root], prefix='fig')),
+               dict(op='transform', id='fig-'+root, matrix=[1,0,0,1,6,8])]
+        document = self.invoke(dict(command='document.edit', document=sheet, expected_revision=0, operations=ops))['document']
+        exported = self.invoke(dict(command='document.export', format='pdf', document=document,
+                                    pdf_options=dict(color='native_inks')))
+        self.assertEqual(exported['swatches']['pages'][0]['spots'][0]['pdf_name'], 'Marine')
+        self.assertEqual(path.read_bytes(), data)
+
+    def test_placed_cmyk_page_uses_its_form_box_for_an_axis_aligned_crop(self):
+        group = b'/Group << /S /Transparency /CS /DeviceCMYK /I true >>'
+        def imported(name, paint, fields, placement=False):
+            path = self.folder / (name + '.pdf')
+            path.write_bytes(pdf(page_objects(paint, fields=fields)))
+            return self.invoke(dict(command='pdf.import', id=name, source_path=str(path),
+                                    as_placement=placement, color_policy='encoded_srgb'))
+
+        figure = imported('figure', b'0 1 0 0 k 0 0 48 40 re f',
+                          group + b' /CropBox [3 2 13 8]', True)
+        sheet = imported('sheet', b'1 0 0 0 k 0 0 48 40 re f', group)
+        root = figure['placement']['item_id']
+        transfer = dict(op='transfer', transfer=dict(source=figure['document'], ids=[root], prefix='art'))
+        for matrix, bounds in [([1.25,0,0,1,4,8], [4,8,16.5,14]),
+                               ([0,-1,1,0,-2,13], [0,3,4,13]),
+                               ([1,.25,0,1,4,8], None)]:
+            with self.subTest(matrix=matrix):
+                move = dict(op='transform', id='art-' + root, matrix=matrix)
+                placed = self.invoke(dict(command='document.edit', document=sheet['document'],
+                                          expected_revision=0, operations=[transfer, move]))['document']
+                artifact = self.invoke(dict(command='document.export', document=placed, format='pdf',
+                                            pdf_options=sheet['page']['pdf_options']))
+                output = Pdf(artifact)
+                groups = [(obj['BBox'], output.streams[key]) for key, obj in output.objects.items()
+                          if isinstance(obj, dict) and obj.get('Subtype') == 'Form'
+                          and obj.get('Group', {}).get('CS') == 'DeviceCMYK']
+                if bounds:
+                    cropped, = [data for box, data in groups if box == bounds]
+                    self.assertNotIn(b'W n', cropped)
+                    delivery = self.folder / 'delivery.pdf'
+                    delivery.write_bytes(output.data)
+                    reopened = self.invoke(dict(command='pdf.import', id='again', source_path=str(delivery),
+                                                color_policy='encoded_srgb'))
+                    owner, = [item for item in reopened['document']['items']
+                              if (item.get('clip') or {}).get('pdf_form_box')]
+                    self.assertEqual(owner['pdf_device_blending_space'], 'cmyk')
+                    returned = Pdf(self.invoke(dict(command='document.export', document=reopened['document'],
+                                                    format='pdf', pdf_options=reopened['page']['pdf_options'])))
+                    boxes = [obj['BBox'] for obj in returned.objects.values()
+                             if isinstance(obj, dict) and obj.get('Subtype') == 'Form']
+                    self.assertIn(bounds, boxes)
+                    frame_clip = dict(geometry=dict(shape='rect', x=1, y=1, width=2, height=2),
+                                      fill_rule='even_odd')
+                    clipped = self.invoke(dict(command='document.edit', document=placed,
+                                               expected_revision=placed['revision'],
+                                               operations=[dict(op='clip', id='art-' + root, clip=frame_clip)]))
+                    both = Pdf(self.invoke(dict(command='document.export', document=clipped['document'],
+                                                format='pdf', pdf_options=sheet['page']['pdf_options'])))
+                    frame, = [both.streams[key] for key, obj in both.objects.items()
+                              if isinstance(obj, dict) and obj.get('BBox') == bounds]
+                    self.assertIn(b'W* n', frame)
+                else:
+                    self.assertTrue(any(box == [0,0,48,40] and b'W n' in data for box, data in groups))
+
+    def test_eps_process_inks_remain_editable_after_placement_and_pdf_export(self):
+        path = self.folder / 'press.eps'
+        data = eps(b'1 0 0 setrgbcolor .25 .5 0 .125 setcmykcolor 0 0 4 3 rectfill\n'
+                   b'gsave -1 0 2 1 setcmykcolor 4 0 4 3 rectfill grestore\n'
+                   b'8 0 4 3 rectfill 1 setgray')
+        path.write_bytes(data)
+        opened = self.invoke(dict(command='eps.import', source_path=str(path), id='press', color_policy='encoded_srgb'))
+        doc = opened['document']
+        self.assertEqual(opened['color_policy'], 'native_cmyk_no_display_conversion')
+        self.assertEqual(doc['vector_canvas']['process_space'], 'cmyk')
+        def inks(document):
+            return [document['swatches'][i['content']['fill']['swatch']]['definition']['color']
+                    for i in document['items'] if i['content']['type'] == 'vector']
+        process = dict(space='cmyk', components=[.25,.5,0,.125])
+        black_yellow = dict(space='cmyk', components=[0,0,1,1])
+        self.assertEqual(inks(doc), [process, black_yellow, process])
+        self.assertEqual(len(doc['swatches']), 2)
+        self.assertEqual(self.invoke(dict(command='document.render', document=doc), 1)['code'], 'SWATCH_PREVIEW_REQUIRED')
+        root = opened['placement']['item_id']
+        sheet = self.invoke(dict(command='document.create', id='sheet', kind='vector', width=32, height=20))
+        sheet['resolution_ppi'] = 72
+        operations = [dict(op='transfer', transfer=dict(source=doc, ids=[root], prefix='press')),
+                      dict(op='transform', id='press-'+root, matrix=[1,0,0,1,3,2])]
+        placed = self.invoke(dict(command='document.edit', document=sheet, expected_revision=0, operations=operations))['document']
+        first = next(i['content']['fill']['swatch'] for i in placed['items'] if i['content']['type']=='vector')
+        revised = dict(space='cmyk', components=[1,0,.5,0])
+        updated = self.invoke(dict(command='document.edit', document=placed, expected_revision=placed['revision'], operations=[
+            dict(op='swatch', id=first, swatch=dict(name='Revised ink', definition=dict(type='process', color=revised)))
+        ]))['document']
+        exported = self.invoke(dict(command='document.export', document=updated, format='pdf', pdf_options=dict(color='native_inks')))
+        delivered = self.folder / 'press.pdf'
+        delivered.write_bytes(base64.b64decode(exported['data'], validate=True))
+        reopened = self.invoke(dict(command='pdf.import', id='returned', source_path=str(delivered), color_policy='encoded_srgb'))
+        self.assertEqual(inks(reopened['document']), [revised, black_yellow, revised])
+        self.assertEqual(path.read_bytes(), data)
+
+    def test_eps_counts_distinct_painted_process_colors_at_the_swatch_limit(self):
+        count = capabilities()['swatches']['max_swatches']
+        path = self.folder / 'inks.eps'
+        fills = [f'{n/count} 0 0 0 setcmykcolor 0 0 1 1 rectfill'.encode() for n in range(count)]
+        repeated = b'-0 0 0 0 setcmykcolor 0 0 1 1 rectfill'
+        unused = b'1 1 1 1 setcmykcolor'
+        path.write_bytes(eps(b'\n'.join([*fills, repeated, unused])))
+        request = dict(command='eps.import', id='ink', source_path=str(path),
+                       color_policy='encoded_srgb', resource_profile='large_vector')
+        self.assertEqual(len(self.invoke(request)['document']['swatches']), count)
+        path.write_bytes(eps(b'\n'.join([*fills, unused, b'0 0 1 1 rectfill'])))
+        self.assertEqual(self.invoke(request, 1)['code'], 'RESOURCE_LIMIT')
+
+    def test_eps_refuses_unrepresented_content_and_malformed_inputs_without_output(self):
+        path = self.folder/'source.eps'
+        cases = [eps(b'0 0 moveto 1 1 lineto stroke'), eps(b'/f { fill } def'),
+                 eps(b'%%BeginDocument: nested\n0 0 1 1 rectfill\n%%EndDocument'),
+                 eps(b'0 0 moveto gsave grestore fill'), eps(b'gsave'), eps(b'1 2'),
+                 eps(b'1 2 rmoveto'), eps(b'0 0 moveto newpath 1 2 rlineto'),
+                 eps(b'1 1 3 4 rectfill 1 2 3 4 5 6 rcurveto'), eps(b'0 0 moveto 30 rotate'),
+                 eps(b'1 0 0 setcmykcolor'), eps(b'0 0 0 1 setcmykcolor 0 0 1 1 rectfill 0 setgray 1 1 1 1 rectfill'),
+                 eps(b'0 0 1 setrgbcolor 0 0 1 1 rectfill 1 0 0 0 setcmykcolor 1 1 1 1 rectfill'),
+                 eps(b'showpage 2 2 1 1 rectfill'), eps(b'grestore'), eps(b'1e999 2 moveto fill'),
+                 eps(b'%%Trailer\n1 2 3 4 rectfill'), eps(b'%%Page: first 1\n%%Page: second 2'),
+                 eps(b'', extra=b'%%HiResBoundingBox: -1 0 16 12\n'), eps(b'', bounds=b'(atend)'),
+                 eps(b'', extra=b'%%BoundingBox: 0 0 16 12\n'), eps(b'')+b'0 0 1 1 rectfill\n',
+                 eps(b'').replace(b'EPSF-3.0',b'EPSF-2.0'), eps(b'\x00')]
+        for data in cases:
+            with self.subTest(case=data[-65:]):
+                path.write_bytes(data)
+                error = self.invoke(dict(command='eps.import', id='art', source_path=str(path), color_policy='encoded_srgb'),1)
+                self.assertIn(error['code'], ('INVALID_EPS','UNSUPPORTED','RESOURCE_LIMIT'))
+                self.assertEqual(path.read_bytes(), data)
+        self.assertEqual(list(self.folder.iterdir()), [path])

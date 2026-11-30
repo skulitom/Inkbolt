@@ -48,12 +48,44 @@ pub struct Options {
     pub depth: Option<crate::samples::Depth>,
     pub channels: Option<crate::samples::Channels>,
 }
+pub(crate) fn png_settings() -> Value {
+    json!({"depth":crate::samples::Depth::U8,"channels":crate::samples::Channels::Rgba,"alpha":Alpha::Unassociated})
+}
+
+fn validate_png_options(options: &Options) -> Result<(), Error> {
+    let supplied = json!(options);
+    let supported = png_settings();
+    let mut has_setting = false;
+    let mut invalid = Vec::new();
+    for (field, value) in supplied.as_object().expect("image options are an object") {
+        if !value.is_null() {
+            has_setting = true;
+            if supported.get(field) != Some(value) {
+                invalid.push(field);
+            }
+        }
+    }
+    if has_setting && invalid.is_empty() {
+        return Ok(());
+    }
+    let mut error = Error::new(
+        "INVALID_REQUEST",
+        "Omit image_options for PNG or specify depth u8, channels rgba or alpha unassociated",
+    );
+    error.details = Some(Box::new(
+        json!({"field":"image_options","invalid_fields":invalid,
+        "accepted":supported,"schema_lookup":{"command":"schema.lookup","name":"document.export","select":"field:image_options"}}),
+    ));
+    Err(error)
+}
+
 pub(crate) fn validate_options(
     format: ExportFormat,
     options: Option<&Options>,
 ) -> Result<(), Error> {
     if let Some(o) = options {
         match format {
+            ExportFormat::Png => validate_png_options(o)?,
             ExportFormat::Jpeg
                 if o.compression.is_none()
                     && o.depth.is_none()

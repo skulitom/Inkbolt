@@ -5,7 +5,7 @@ import json
 
 from benchmark_diagram import delivered
 from benchmark_handoff import (WIDTH,HEIGHT,RATE,DURATION,SCHEDULE,original_frames,shifted,
-    consumer_rgba,over_black,decode_movie,check_decoded,check_delivery_preservation)
+    consumer_rgba,over_black,decode_movie,check_decoded,check_handoff_preservation)
 from benchmark_graphics import png_check
 from benchmark_large_layout import retained_session_store
 from benchmark_resources import reported_review
@@ -38,7 +38,7 @@ def check_stale_request(stale,relink):
         bool(stale['operations']),'Stale request must target the linked project at revision 1 with a mutation')
 
 
-def consumer_roles(report,records):
+def consumer_roles(report,records,*,require_snapshots=True):
     """Locate workflow observations by requests/order, never client step names."""
     from pathlib import Path
     rows=report['calls'];roles={}
@@ -50,6 +50,8 @@ def consumer_roles(report,records):
         matches=[i for i,row in enumerate(rows) if after<i<(len(rows) if before is None else before) and
             row['command']==command and row['step'] in records and records[row['step']]['response'].get('ok') is (not error) and
             predicate(records[row['step']]['request']) and (revision is None or returned_revision(records[row['step']]))]
+        if not matches and command=='session.get' and not require_snapshots:
+            return None  # The individual check that needs this snapshot reports its absence.
         require(matches,'Missing observed consumer workflow role: '+role)
         index=matches[0];roles[role]=rows[index]['step'];return index
     initial=pick('initial','session.apply',lambda r:r.get('request_id')=='initial')
@@ -59,14 +61,18 @@ def consumer_roles(report,records):
     undo=pick('undo','session.undo',lambda r:r.get('request_id')=='undo',after=relink)
     retry=pick('retry','session.apply',lambda r:r.get('request_id')=='relink',after=undo)
     pick('stale','session.apply',lambda r:r.get('request_id')=='stale',after=relink,before=undo,error=True)
-    for role,after,before in (('timeline-before',initial,compiled),('before-relink',compiled,reviewed),
-        ('after-review',reviewed,relink),('restored',undo,retry),('after-retry',retry,None)):
-        pick(role,'session.get',after=after,before=before)
-    # Reading the current head between relink and undo is equivalent to an
-    # explicit revision-2 read. Bind either form to the actual returned revision.
-    pick('timeline-after','session.get',lambda r:'revision' not in r or r['revision']==2,
-        after=relink,before=undo,revision=2)
-    pick('historical','session.get',lambda r:r.get('revision')==1,after=relink,revision=1)
+    target=records[roles['relink']]['request']
+    for role,revision,after,before in (
+        ('timeline-before',1,initial,compiled),('before-relink',1,compiled,reviewed),
+        ('after-review',1,reviewed,relink),('timeline-after',2,relink,undo),
+        ('restored',3,undo,retry),('after-retry',3,retry,None),('historical',1,relink,None)):
+        def requested(request):
+            if any(request.get(key)!=target.get(key) for key in ('project_id','store_root')):
+                return False
+            if 'revision' not in request:
+                return role!='historical'
+            return type(request['revision']) is int and request['revision']==revision
+        pick(role,'session.get',requested,after=after,before=before,revision=revision)
     return roles
 
 
@@ -95,15 +101,22 @@ def durable_inputs(case):
         inspections=inspections,projects=projects,head=head,saved=saved,checked=checked,movies=movies)
 
 
-def judge_retained(case,original,receipts,current,history,final,before,historical,preview,inspections,projects,head,saved,checked,movies):
+def judge(case,**inputs):
     evidence=getattr(case,'judge_root',case.root)/'handoff-observations.json'
     require(evidence.is_file() and not evidence.is_symlink() and evidence.stat().st_size<=16*1024*1024,'Missing or oversized harness observations')
     observed=strict_json(evidence.read_bytes())
     require(set(observed)=={'schema_version','consumer','records','delivery_files'} and observed['schema_version']==1,
         'Unexpected handoff observation fields')
+    case.check('immutable-deliveries',lambda:check_handoff_preservation(case,observed['delivery_files'],native=True))
+    judge_content(case,observed,**(inputs or durable_inputs(case)))
+
+
+def judge_content(case,observed,original,receipts,current,history,final,before,historical,preview,inspections,projects,head,saved,checked,movies):
     records=observed['records'];report=observed['consumer'];attempts=read_json(case,'consumer-attempts.json')
-    roles=consumer_roles(report,records)
-    def record(role):return records[roles[role]]
+    roles=consumer_roles(report,records,require_snapshots=False)
+    def record(role):
+        require(role in roles,'Missing observed consumer workflow role: '+role)
+        return records[roles[role]]
     require(set(attempts)=={'initial','review','relink','stale','undo','retry'},'Unexpected retained consumer attempts')
     def response(step,error=False):
         value=record(step)['response'];require(value.get('ok') is (not error),'Unexpected observed consumer response')
@@ -137,16 +150,14 @@ def judge_retained(case,original,receipts,current,history,final,before,historica
             png_check(raw,WIDTH,HEIGHT,moved)
         case.verified_preview(delivered(case,'preview.png'))
     case.check('revised-preview',picture)
-    required_files={}
     def bundle(index):
         folder=f'delivery-{index}/';pin=pins[index];manifest=pin['manifest']
         raw=delivered(case,folder+'handoff-'+pin['sha256']+'.json')
         require(sha(raw)==pin['sha256'] and strict_json(raw)==manifest,'Pinned manifest differs from its delivered bytes')
-        required_files[folder+'handoff-'+pin['sha256']+'.json']=sha(raw)
         def file(value):
             name=folder+safe_name(value['path']);data=delivered(case,name)
             require(len(data)==value['bytes'] and sha(data)==value['sha256'],'Handoff file identity differs')
-            required_files[name]=sha(data);return data
+            return data
         require(strict_json(file(manifest['source']['snapshot']))==(original if index==0 else wanted),'Editable handoff source changed')
         require(len(manifest['frames'])==2 and inspections[index]['files_verified'] and
             inspections[index]['selected_frames']==list(SCHEDULE),'Pinned frame schedule changed')
@@ -155,7 +166,6 @@ def judge_retained(case,original,receipts,current,history,final,before,historica
         scene=strict_json(file(manifest['scene']))
         require(scene['transparent'] and scene['color']=='srgb_straight_encoded' and
             scene['layers'][0]['alpha_mode']=='straight','Handoff color or alpha interpretation changed')
-        required_files[folder+'compiled.mkv']=sha(delivered(case,folder+'compiled.mkv'))
         check_decoded(movies['delivery-'+str(index)],old_frames if index==0 else new_frames)
     for index in range(2):case.check(f'delivery-{index}-pixels-clock',lambda i=index:bundle(i))
     case.check('pinned-successor',lambda:require(pins[1]['manifest']['previous']['sha256']==pins[0]['sha256'] and
@@ -207,7 +217,6 @@ def judge_retained(case,original,receipts,current,history,final,before,historica
         revision('historical-source.json',0)
         require(receipts['create']['document']==original==historical,'Original Inkbolt revision changed')
     case.check('old-source-history',old_source)
-    case.check('immutable-deliveries',lambda:check_delivery_preservation(case,observed['delivery_files'],required_files,12))
     case.check('history-valid',lambda:require(history['valid'] and history['revision']==current['revision']==current['current_revision']==1 and
         receipts['create']['receipt']['revision']==0 and receipts['move']['receipt']['from_revision']==0 and
         current['state_sha256']==receipts['move']['receipt']['state_sha256'] and
@@ -232,6 +241,3 @@ def judge_retained(case,original,receipts,current,history,final,before,historica
         require(all(r['status']=='success' and r['memory_available'] for r in case.consumer.result()['judge_calls']),
             'Independent consumer queries failed')
     case.check('consumer-processes',processes)
-
-
-def judge(case):judge_retained(case,**durable_inputs(case))

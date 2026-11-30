@@ -25,6 +25,7 @@ fn appearance(out: &mut String, attribute: &str, paint: &Paint, name: Option<&St
         )
         .unwrap(),
         Paint::Named(_) => unreachable!("Named colors are resolved before SVG serialization"),
+        Paint::Registration(_) => unreachable!("Vector export checks for registration ink"),
         Paint::Field(_) => write!(out, " {attribute}=\"url(#{})\"", name.unwrap()).unwrap(),
     }
 }
@@ -405,7 +406,7 @@ pub fn export_controlled(
     validate_controlled(document, control)?;
     crate::hdr::reject_page(document)?;
     crate::vector_canvas::reject_rgb_page(document)?;
-    crate::swatches::vector_export(document)?;
+    crate::swatches::vector_export(document, crate::ExportFormat::Svg)?;
     let source = document;
     let colors = crate::swatches::evaluate(document)?;
     let document = colors.as_ref().unwrap_or(document);
@@ -675,6 +676,24 @@ pub fn export_controlled(
             crate::artwork_masks::Mode::Alpha => "alpha",
             crate::artwork_masks::Mode::Luminance => "luminance",
         };
+        let mut weight = 1.;
+        if let Some(form) = mask.pdf_form {
+            if mask.backdrop_gray() != 0. {
+                return Err(Error::new(
+                    "UNSUPPORTED",
+                    "SVG delivery cannot retain the nonblack exterior of this PDF luminosity mask",
+                )
+                .at_item(&document.items[i].id));
+            }
+            if form.survival_opacity.is_some() {
+                return Err(Error::new(
+                    "UNSUPPORTED",
+                    "SVG delivery cannot express this PDF soft-mask transfer",
+                )
+                .at_item(&document.items[i].id));
+            }
+            weight = form.scale;
+        }
         out.push_str("<defs>");
         let region = mask.region_geometry().filter(|_| mask.clip_region);
         if !mask.clip_region || region.is_some() {
@@ -704,7 +723,7 @@ pub fn export_controlled(
                 out,
                 "<g transform=\"{}\" opacity=\"{}\" style=\"isolation:isolate\"",
                 matrix(crate::geometry::multiply(local, node.transform)),
-                node.opacity * node.fill_opacity
+                node.opacity * node.fill_opacity * weight
             )
             .unwrap();
             if !node.visible {

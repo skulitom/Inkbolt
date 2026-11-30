@@ -28,3 +28,8 @@ installed commit hook still require a valid private policy; neither missing
 policy nor CI environment variables enable public mode. WSL development keeps
 the private guard on both sides. A public pass is not private publication
 clearance or a provenance determination.
+
+The private guard admits two standard format signatures. The JPEG APP14
+identifier and the EPS 3.0 header may each occur in their own parser and
+synthetic fixture. Candidate and staged checks bind each exception to its
+exact path and first-line declaration. All other private patterns still apply.

@@ -1,0 +1,259 @@
+# Place a PDF page or EPS drawing
+
+A page can travel between documents as one editable frame. The frame clips
+its children to the source bounds. Move, rotate or duplicate the frame by
+its item ID, or edit an individual path inside it. These requests are
+available in v0.86.0.
+
+Open the second page of a PDF or the single drawing in an EPS file. Paths
+are relative to the CLI or MCP workspace.
+
+```json
+{"command":"pdf.import","id":"figure","source_path":"report.pdf","page_index":1,"color_policy":"encoded_srgb","as_placement":true}
+```
+
+```json
+{"command":"eps.import","id":"figure","source_path":"illustration.eps","color_policy":"encoded_srgb"}
+```
+
+Both results return the editable `document`, `source.sha256`,
+`placement.item_id` and `placement.size_pt`. For a PDF the crop is the
+intersection of the crop and media boxes after page rotation and physical
+unit scaling. Embedded images and explicitly bound fonts follow the
+[PDF import contract](PDF.md#reopen-a-page-for-editing).
+
+In a destination session, submit the following two operations in one edit.
+This Python example assumes `opened` is the import result. The existing
+destination session uses 72 pixels per inch. The top-left corner will be at
+`(24, 18)` in destination coordinates. Import has already converted PDF or
+EPS coordinates into a frame with its origin at the top left and y increasing
+downward. Use the requested x and y directly for the translation.
+
+```python
+root = opened["placement"]["item_id"]
+operations = [
+    {"op": "transfer", "transfer": {
+        "source": opened["document"], "ids": [root], "prefix": "figure"
+    }},
+    {"op": "transform", "id": "figure-" + root, "matrix": [1, 0, 0, 1, 24, 18]},
+]
+```
+
+For another copy, transfer the same root with a new prefix. On source builds
+after v0.86.0, a page with a named printing plate can share that plate across
+copies. Set `reuse_spot_plates` to `true` inside the transfer and edit each
+copy's tint on its own path. The [transfer guide](TRANSFER.md#resources-and-document-context)
+describes how the destination matches plates.
+
+On source builds after v0.86.0, a frame imported from a PDF with an RGB ICC
+page blending profile carries that profile to its destination. Export the
+destination sheet with its native-ink PDF options to retain the translucent
+overlap inside the frame. A working-sRGB raster preview can differ there.
+[Profiled frame transfer and reader comparisons](PDF.md#reopening-earlier-print-proofs)
+
+A registration frame retains its stroke centerlines and tints on every
+destination plate. When both inputs are PDFs, save the receiving sheet's
+`page.pdf_options` during import. Pass those options to PDF export after the
+transfer. A source
+page without a blending group paints through its clip onto the sheet. An
+isolated form with an explicit DeviceRGB or DeviceCMYK blending space
+retains that space. [Editing registration marks](PDF.md#editing-registration-marks)
+
+On a native-ink sheet, an axis-aligned DeviceCMYK frame can use the PDF
+form's bounding box for its crop. An additional clip applied by the editor
+still cuts the artwork inside that box. When Inkbolt reopens the delivered
+sheet, `clip.pdf_form_box` identifies the original boundary on the isolated
+group. Oblique frames and sheets that require knockout or external backdrop
+processing use a geometric clipping path.
+
+[CMYK frame placement and recovery trials](#moving-a-cmyk-frame-on-a-spot-ink-sheet)
+
+To preserve the physical size at a different destination resolution, use
+`destination_ppi / 72` for both diagonal scale factors. A later move needs
+only the copied root ID and its new transform. The saved revision contains
+the artwork and the original source file is read only during import.
+Transferred text retains its font and license identities. The destination
+needs the verified font store to render it.
+[Transfer and resource bindings](TRANSFER.md) · [Session edits and retries](SESSIONS.md)
+
+## EPS drawing subset
+
+The importer reads single-page plain ASCII EPS 3.0 with an integer
+`%%BoundingBox` in the header. An optional `%%HiResBoundingBox` inside that
+box sets the exact fractional size. The frame's origin is the upper-left
+corner of the selected box. EPS y coordinates increase upwards. Import
+records the matrix from source coordinates to the frame, and the source
+line that painted each recovered path.
+
+| Artwork | Supported operators |
+| --- | --- |
+| Paths | `newpath`, `moveto`, `lineto`, `curveto`, `closepath`. Source builds after v0.86.0 also read `rmoveto`, `rlineto` and `rcurveto` |
+| Fills | `fill`, `eofill`, `rectfill`, `setgray`, `setrgbcolor`. Source builds after v0.86.0 also read `setcmykcolor` on process-only drawings |
+| Placement and state | `translate`, `scale`, `gsave`, `grestore` between paths. Source builds after v0.86.0 also read `rotate` in degrees |
+| Page ending | One optional `showpage` after balanced artwork |
+
+Operands are literal numbers. Curves retain their control points. Fractional
+gray and RGB values survive as native paint. The receipt lists the source
+information retained only in the EPS file. Procedure definitions, binary
+previews, external resources, internal clipping paths, strokes, images and
+text receive an explicit refusal. [Format description](https://www.loc.gov/preservation/digital/formats/fdd/fdd000246.shtml)
+
+Relative offsets are measured from the current point in EPS coordinates.
+All three offsets of a relative cubic use the same starting point.
+`closepath` returns the current point to the beginning of that subpath.
+A rotated, scaled drawing using these operators recovered the same paths
+as a separately authored drawing in sheet coordinates. Ghostscript 9.55
+rendered both EPS originals and the Windows and Linux PDF exports identically
+at 72, 144 and 288 dpi.
+
+### CMYK fills
+
+A drawing painted entirely in CMYK gets one editable process swatch for
+each distinct combination of cyan, magenta, yellow and black. When composing
+a print sheet, keep `document.color_space` at `srgb` and set
+`document.vector_canvas.process_space` to `cmyk`. The import
+receipt returns `native_cmyk_no_display_conversion`. Components outside
+zero to one are clipped to that range. Moving the frame preserves the
+swatches. Edit a swatch to change every path using it, then export PDF with
+`pdf_options.color` set to `native_inks`. For a screen preview, supply a
+display conversion or a `preview_srgb` value. A drawing that paints both
+display colors and CMYK returns a line-specific refusal. Unused color
+settings do not affect the result. [Native ink delivery](PDF.md#editing-process-and-spot-fills)
+
+Windows and Linux produced identical snapshots and PDFs for the original
+frame, two copies on a print sheet, a move and a swatch edit on one copy.
+Against independently drawn sheets at 72, 144 and 288 dpi, MuPDF matched
+all 48 process-plate comparisons at every sample. Ghostscript matched all
+60, including a direct comparison with the original EPS.
+
+## Placement measurements
+
+An original two-page PDF and an ASCII EPS represented the same 16 × 12 point
+figure. The second PDF page contained two colored paths and a nonzero crop.
+On both hosts, two copies were placed on a 64 × 40 point blue sheet. One copy
+was rotated 90 degrees, doubled in size and cropped by the sheet. Moving the
+other copy preserved that placement. The six snapshots and six exported PDFs
+were byte-identical between Windows and Linux.
+
+At scales 1, 2 and 4, each host also rendered 12 native images of the two
+sheets. All 215,040 RGBA pixels per host matched the independently calculated
+coverage and colors. A separate rotated PDF retained its named spot plate
+after transfer and translation.
+
+MuPDF 1.29.0 and Ghostscript 9.55.0 each matched all 18 raster comparisons
+at 72, 144 and 288 dpi. These covered each source, the two-copy sheet and the
+sheet after the move. Ghostscript also read the original EPS directly.
+At 72, 144 and 288 dpi, Poppler 26.11.0 produced identical pixels for the
+PDF and EPS workflows. Against directly drawn rectangles, it differed along
+edges by up to 32 of 255 per channel. At 72 dpi this affected five pixels
+on the figure and 19 on each sheet.
+
+Separate controls reproduced the clipping and group isolation of each
+source. The PDF shapes extend past the crop and the EPS shapes end at its
+edge. Across the figure and both sheets at 72, 96, 144, 288 and 300 dpi,
+Poppler matched every pixel in all 30 comparisons with the corresponding
+independently authored control. At 96 and 300 dpi the two source geometries
+rasterized differently along their boundaries. On the moved sheet at 300 dpi
+this affected 265 pixels, with a largest channel difference of 244 of 255.
+
+## Agent trials on Windows
+
+Two fresh Codex CLI 0.160.0 sessions used the same v0.86.0 Git installation,
+prompt and files. Each model had one attempt with medium reasoning. Both used
+local CLI discovery to import the second PDF page and the EPS, keep both as
+editable clipped frames, and move only the EPS. All pixels matched in each
+of the three delivered PNGs. Each agent rendered the earlier saved revision
+after the move, and an independent read reopened both revisions unchanged.
+
+| Runtime model | Native CLI calls | First observed correct PNG | Client solve time | Input + output tokens |
+| --- | ---: | ---: | ---: | ---: |
+| gpt-6.1-sol | 34 | 81.5 s | 84.0 s | 210,241 |
+| gpt-6-luna | 34 | 106.3 s | 134.8 s | 560,363 |
+
+Timing starts at client launch. The preview time is the first completed client
+event that observed the expected file hash. Token totals include cached input
+once. These individual trials establish that both agents completed this task.
+
+## Native print-sheet trials
+
+The printer's task was to place two copies of a CMYK EPS on a 46 × 28 pt
+sheet, rotate one, save the arrangement, then move and recolor only the
+upright copy. The ten checks covered the original EPS, native inks, both
+delivered PDFs, both saved revisions and the two independently editable frames.
+The judge reopened each revision in its original workspace and compared all
+four print plates at 72, 144 and 288 dpi against independent reference sheets.
+
+| Build | Runtime model | Checks passed | Native calls | Client time |
+| --- | --- | ---: | ---: | ---: |
+| `961469a` | gpt-6.1-sol | 10/10 | 32 | 96.0 s |
+| `961469a` | gpt-6-luna | 4/10 | 31 | 105.7 s |
+| `5e72162` | gpt-6-luna | 3/10 | 19 | 51.1 s |
+
+On the earlier build, the smaller model put `cmyk` into the working
+`color_space` field. Changing that one field to `srgb` recovered a saved
+two-frame sheet whose twelve plate comparisons passed on both Windows and
+Linux. The fresh full-task trial on the later build stopped after import,
+before it attempted to save anything.
+
+A separate repair trial gave the same smaller model the original rejected
+save request on each build. With the earlier message it preserved the input
+but failed to save or export (2/5 checks, nine calls, 42.9 s). With the
+[field-specific message](REQUEST_DIAGNOSTICS.md) it saved the sheet, delivered
+the correct plates and reopened the saved revision (5/5, twelve calls,
+47.2 s). Each build had one independent repair attempt. End-to-end completion
+for this model remains open.
+
+## Moving a CMYK frame on a spot-ink sheet
+
+Windows placed a 15-patch CMYK page over a named spot ink and backed up
+the session. WSL Linux restored it, moved the frame and scaled its width
+to 125%. Retrying the edit returned the same receipt. Windows restored
+the Linux backup and undid the move. Each restored revision exported the
+same PDF bytes as its counterpart. MuPDF, Poppler and Ghostscript matched
+all 117 RGB and plate comparisons against independently drawn sheets at
+72, 144 and 288 dpi. Reopening the two exported PDFs and exporting them
+again matched all 78 comparisons against the same references.
+
+Two independent Codex CLI 0.160.0 runs on Windows build `1a0fdb5` received
+the spot-ink sheet, the panel and a brief giving the two positions in points
+from the top left. Each model delivered the initial print, the moved print
+and an editable final snapshot with all fifteen plate selections. Each passed
+all ten task checks and 78 RGB and plate comparisons against the two
+independent reference sheets. WSL Linux reproduced each final PDF byte for
+byte from the corresponding snapshot.
+
+| Runtime model | Engine calls | Rejected calls | Engine reply bytes | Client time |
+| --- | ---: | ---: | ---: | ---: |
+| GPT-6 Luna | 37 | 5 | 320,471 | 108.4 s |
+| GPT-6.1 Sol | 26 | 1 | 191,972 | 82.4 s |
+
+Both runs used medium reasoning. The evidence manifest SHA-256 is
+`e7c9fbe2f8554d5c2c936f750d5c703b0cc69e2ca2e14feaf7312624600b30e0`.
+
+Full local verification of this engine build passed all 301 stages separately
+on Windows and WSL Linux. Windows ran 332 Rust tests and 3,144 Python tests,
+with 48 explicit skips. Linux ran 298 Rust tests and 3,096 Python tests,
+with 96 explicit skips.
+
+## Two placements on one named plate
+
+Two Windows agents received the same 68 × 56 pt background and a 48 × 40 pt
+panel. The brief asked for two movable frames, at (8, 6) and (20, 14) pt from
+the top left. Only the second panel's spot tint was to change, from 37.5% to
+75%. Both agents delivered editable frames sharing the correct profile and
+named plate. One delivered the requested positions.
+
+| Model | Frame positions | Native calls | Failed calls | Solve time |
+| --- | --- | ---: | ---: | ---: |
+| GPT-6.1 Sol | Both correct | 25 | 1 | 90 s |
+| GPT-6 Luna | Used y = 10 and 2 instead of 6 and 14 | 36 | 5 | 146 s |
+
+These were separate Codex CLI 0.160.0 runs on source build `c9a1635`. WSL
+Linux reproduced Sol's delivered PDF byte for byte from its snapshot. A
+separate repair changed only the two frame translations in Luna's snapshot.
+Exact matches rose from 9/24 to 24/24 across six print plates and two RGB
+readers at 72, 144 and 288 dpi. This repair was scripted. The two original
+agent runs produced one complete workflow.
+
+The model-trial report SHA-256 is
+`acf822576eb7306c62b9710b6b69477cd31a9a1e4f9aa26dc660db653acc7ab3`.

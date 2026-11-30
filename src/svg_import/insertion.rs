@@ -231,6 +231,7 @@ fn insert_attempt(
             prefix: prefix.clone(),
             parent: parent.map(str::to_owned),
             verify_resources: false,
+            reuse_spot_plates: false,
         },
         font_root,
         control,

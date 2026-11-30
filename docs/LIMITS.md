@@ -8,6 +8,9 @@ A request must satisfy every applicable document, storage, work and memory budge
 Equal values do not imply interchangeable policies. Existing public Rust module paths
 re-export the central constants. Admission changes require separate workload evidence.
 
+A [saved session review](SESSION_PROPOSALS.md#save-the-review-to-a-file) uses
+`publish.MAX_OUTPUT_BYTES` for the complete serialized JSON file.
+
 The native store tile-count ceiling remains independent of its pixel ceiling:
 partial edge blocks consume tile entries too. See [scale admission](SCALE_ADMISSION.md)
 for current measured scope and the remaining W4 acceptance gates.
@@ -59,13 +62,15 @@ Format cardinalities and mathematical definitions remain with their algorithms.
 | `boards.MAX_BLEED` | `u32` | 4096 | `4096` |
 | `boards.MAX_FRAME_GUIDES` | `usize` | 64 | `64` |
 | `boards.MAX_GUIDES` | `usize` | 512 | `512` |
+| `booleans.AUTO_CURVE_WORK` | `usize` | 500000 | `500_000` |
 | `booleans.CANONICAL_CUBIC_WORK` | `usize` | 128 | `128` |
 | `booleans.DEFAULT_CURVE_TOLERANCE` | `f64` | 0.125 | `0.125` |
 | `booleans.JUNCTION_NEIGHBOR_WORK` | `usize` | 8 | `8` |
 | `booleans.MAX_ATOMS` | `usize` | 4096 | `4096` |
 | `booleans.MAX_CURVE_TOLERANCE` | `u32` | 64 | `64` |
-| `booleans.MAX_EDGES` | `usize` | 512 | `512` |
+| `booleans.MAX_EDGES` | `usize` | 1024 | `1024` |
 | `booleans.MAX_INPUTS` | `usize` | 16 | `16` |
+| `booleans.MAX_OUTPUT_SNAP_PASSES` | `usize` | 3 | `3` |
 | `booleans.MAX_TOPOLOGY_DEPTH` | `usize` | 20 | `20` |
 | `booleans.MAX_WORK` | `usize` | 2000000 | `2_000_000` |
 | `booleans_quadratic_contacts.MONIC_COEFFICIENT_WORK` | `usize` | 16 | `16` |
@@ -84,6 +89,7 @@ Format cardinalities and mathematical definitions remain with their algorithms.
 | `booleans_topology_algebraic.ARC_PAIR_WORK` | `usize` | 8 | `8` |
 | `booleans_topology_algebraic.CONTACT_ARC_WORK` | `usize` | 32 | `32` |
 | `booleans_topology_algebraic.LINEAR_SYNC_WORK` | `usize` | 64 | `64` |
+| `booleans_topology_algebraic.MAX_QUADRATIC_DIRECTIONS` | `usize` | 512 | `512` |
 | `booleans_topology_algebraic.QUADRATIC_DIRECTION_WORK` | `usize` | 32 | `32` |
 | `booleans_topology_algebraic.QUADRATIC_SYNC_WORK` | `usize` | 64 | `64` |
 | `booleans_topology_algebraic.RATIONAL_ROOTS_WORK` | `usize` | 32 | `32` |
@@ -299,6 +305,9 @@ Format cardinalities and mathematical definitions remain with their algorithms.
 | `layered.MAX_LINK_ID_BYTES` | `usize` | 128 | `128` |
 | `layered.MAX_METADATA_RECORDS` | `u32` | 16 | `16` |
 | `layered.MAX_NAME_UNITS` | `usize` | 1024 | `1024` |
+| `layered.MAX_NATIVE_DECODED_BYTES` | `usize` | 536870912 | `super::sample_import::MAX_NATIVE_DECODED_BYTES` |
+| `layered.MAX_NATIVE_FILE_BYTES` | `usize` | 570425344 | `super::sample_import::MAX_NATIVE_SOURCE_BYTES as usize` |
+| `layered.MAX_NATIVE_PIXELS` | `usize` | 67108864 | `super::sample_store::MAX_PIXELS as usize` |
 | `layered.MAX_SERIALIZED_RECORDS` | `usize` | 512 | `super::model::MAX_ITEMS * 2` |
 | `layered.MAX_STANDARD_DIMENSION` | `u32` | 30000 | `30_000` |
 | `layered.MAX_TEXT_CACHE_COORDINATE` | `f64` | 32767.0 | `super::model::MAX_COORDINATE - 1.0` |
@@ -345,6 +354,8 @@ Format cardinalities and mathematical definitions remain with their algorithms.
 | `masks.NATIVE_FILTER_CACHE_ROWS` | `u64` | 2 | `2` |
 | `masks.NATIVE_SOURCE_CACHE_ROWS` | `u64` | 4 | `4` |
 | `mcp.CORE_CATALOG_BYTES` | `usize` | 98304 | `96 * 1024` |
+| `mcp.ESSENTIALS_CATALOG_BYTES` | `usize` | 24576 | `24 * 1024` |
+| `mcp.ESSENTIALS_TOOLS` | `usize` | 10 | `10` |
 | `mcp.MAX_ID_BYTES` | `usize` | 256 | `256` |
 | `mcp.MAX_MESSAGE_BYTES` | `usize` | 16793600 | `super::request::MAX_REQUEST_BYTES as usize + 16384` |
 | `mcp.MAX_PENDING` | `usize` | 8 | `8` |
@@ -414,11 +425,16 @@ Format cardinalities and mathematical definitions remain with their algorithms.
 | `path_text.MIN_TOLERANCE` | `f64` | 1e-06 | `0.000001` |
 | `path_text.ROUNDING_EPSILONS` | `u32` | 256 | `256` |
 | `paths.MAX_PATH_UNITS` | `usize` | 4096 | `4096` |
+| `pdf.MAX_BACKDROP_FORM_VISITS` | `usize` | 65536 | `65_536` |
+| `pdf.MAX_CFF2_CURVE_ERROR` | `f64` | 0.75 | `0.75` |
 | `pdf.MAX_COMMANDS` | `usize` | 262144 | `262_144` |
 | `pdf.MAX_IMAGE_PIXELS` | `u64` | 4194304 | `4_194_304` |
+| `pdf.MAX_KNOCKOUT_DEPTH` | `usize` | 24 | `24` |
+| `pdf.MAX_KNOCKOUT_FORM_DEPTH` | `usize` | 32 | `32` |
 | `pdf.MAX_OBJECTS` | `usize` | 32768 | `32_768` |
 | `pdf.MAX_PAGE_COORDINATE` | `f64` | 14400.0 | `14400.0` |
 | `pdf.MAX_USER_UNIT` | `u32` | 75000 | `75000` |
+| `pdf.MIN_FLATE_CONTENT_BYTES` | `usize` | 128 | `128` |
 | `pdf_marks.DEFAULT_GAP` | `f64` | 3.0 | `3.0` |
 | `pdf_marks.DEFAULT_LENGTH` | `f64` | 6.0 | `6.0` |
 | `pdf_marks.DEFAULT_LINE_WIDTH` | `f64` | 0.25 | `0.25` |
@@ -440,6 +456,7 @@ Format cardinalities and mathematical definitions remain with their algorithms.
 | `pixel_brush.MAX_DABS` | `usize` | 8192 | `8192` |
 | `pixel_brush.MAX_DIAMETER` | `u32` | 512 | `512` |
 | `pixel_brush.MAX_MEMORY_BYTES` | `u64` | 134217728 | `128 * 1024 * 1024` |
+| `pixel_brush.MAX_NATIVE_WINDOW_PIXELS` | `u64` | 262144 | `262_144` |
 | `pixel_brush.MAX_POINTS` | `usize` | 1024 | `1024` |
 | `pixel_brush.MAX_SCATTER` | `u32` | 4 | `4` |
 | `pixel_brush.MAX_SPACING` | `u32` | 4 | `4` |
@@ -597,6 +614,7 @@ Format cardinalities and mathematical definitions remain with their algorithms.
 | `retouch.FIXED_WORKING_BYTES` | `u64` | 8388608 | `8 * 1024 * 1024` |
 | `retouch.MAX_ITERATIONS` | `u32` | 4096 | `4096` |
 | `retouch.MAX_MEMORY_BYTES` | `u64` | 134217728 | `128 * 1024 * 1024` |
+| `retouch.MAX_NATIVE_REGION_PIXELS` | `u64` | 131072 | `131_072` |
 | `retouch.MAX_RESIDUAL_TOLERANCE` | `f64` | 0.0001 | `1e-4` |
 | `retouch.MAX_SCREENING` | `u32` | 16 | `16` |
 | `retouch.MAX_WORK` | `u64` | 67108864 | `67_108_864` |
@@ -634,6 +652,7 @@ Format cardinalities and mathematical definitions remain with their algorithms.
 | `scene.MAX_CACHED_CHAINS` | `usize` | 128 | `128` |
 | `scene.MAX_DEPTH` | `usize` | 16 | `16` |
 | `scene_hierarchy.MAX_FAST_POINT_ERROR` | `f64` | 1e-09 | `1e-9` |
+| `schema.EXAMPLE_BYTES` | `usize` | 2048 | `2 * 1024` |
 | `schema.MAX_SELECTOR_BYTES` | `usize` | 128 | `128` |
 | `schema.OUTLINE_BYTES` | `usize` | 12288 | `12 * 1024` |
 | `selection_analysis.MAX_EDGE_RADIUS` | `u32` | 8 | `8` |
@@ -796,6 +815,7 @@ Format cardinalities and mathematical definitions remain with their algorithms.
 | `vector_native_pdf_read.MAX_OBJECTS` | `usize` | 4096 | `4096` |
 | `vector_native_pdf_read.MAX_PAGES` | `usize` | 32 | `32` |
 | `vector_native_pdf_read.MAX_STRING_STEPS` | `usize` | 65536 | `65536` |
+| `vector_native_pdf_read.MAX_TINT_FUNCTION_BYTES` | `usize` | 4096 | `4096` |
 | `vector_native_pdf_read.MAX_TOKEN_BYTES` | `usize` | 128 | `128` |
 | `vector_native_tokens.MAX_CONTAINER_DEPTH` | `usize` | 32 | `32` |
 | `vector_native_tokens.MAX_STRING_BYTES` | `usize` | 65536 | `65536` |

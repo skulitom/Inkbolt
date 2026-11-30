@@ -14,12 +14,15 @@ pub enum Space {
     Lab,
 }
 impl Space {
-    fn channels(self) -> usize {
+    pub(crate) fn channels(self) -> usize {
         match self {
             Self::Gray => 1,
             Self::Cmyk => 4,
             _ => 3,
         }
+    }
+    pub(crate) fn validate_profile(self, bytes: &[u8]) -> Result<(), Error> {
+        parse_model(bytes, self.device()?, false).map(|_| ())
     }
     fn device(self) -> Result<DataColorSpace, Error> {
         match self {

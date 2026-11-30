@@ -2,7 +2,8 @@
 
 Quick runs have a 180-second wall-clock budget, reuse only identical passing
 inputs, and report unfinished checks with exit 2. They never award feature credit.
-Use --only test_name or --rust module::tests for focused implementation feedback.
+Use --only for Python modules or methods, --rust for a Rust filter across
+targets, or --rust-lib for a library unit test filter.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
@@ -24,10 +25,12 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verify_inputs import digest, environment_identity, fingerprints, snapshot
 from verify_process import run
+from verify_case import case_module
 
 ROOT = Path(__file__).resolve().parents[1]
 PY = [sys.executable, '-X', 'utf8']
 EXE = ROOT / 'target/debug' / ('inkbolt.exe' if os.name == 'nt' else 'inkbolt')
+RUST_FILTER_PREFIXES = ('rust:', 'rust-lib:')
 
 
 def file_hash(path):
@@ -103,11 +106,25 @@ def checked_result(row, expected=None, rust=False):
 
 
 def python_counts(modules):
+    directory = ROOT / 'tests'
     loader = unittest.TestLoader()
-    suite = loader.discover(str(ROOT / 'tests'), pattern='test_*.py')
+    suite = loader.discover(str(directory), pattern='test_*.py')
     if loader.errors:
         raise RuntimeError('\n'.join(loader.errors))
-    counts = {name: unittest.TestLoader().discover(str(ROOT / 'tests'), pattern=name + '.py').countTestCases() for name in modules}
+    # A package can contribute tests to several filename patterns. A module's
+    # load_tests hook or import-level SkipTest also needs normal discovery.
+    packages = any((path / '__init__.py').is_file() for path in directory.iterdir() if path.is_dir())
+    counts = {}
+    for name in modules:
+        module = sys.modules.get(name)
+        counter = unittest.TestLoader()
+        if packages or module is None or getattr(module, 'load_tests', None) is not None:
+            tests = counter.discover(str(directory), pattern=name + '.py')
+        else:
+            tests = counter.loadTestsFromModule(module, pattern=name + '.py')
+        if counter.errors:
+            raise RuntimeError('\n'.join(counter.errors))
+        counts[name] = tests.countTestCases()
     if sum(counts.values()) != suite.countTestCases() or any(n <= 0 for n in counts.values()):
         raise RuntimeError('Incomplete Python module discovery')
     return counts
@@ -115,25 +132,48 @@ def python_counts(modules):
 
 def select(args, modules, history):
     available = set(modules) | {'rust', 'fmt', 'clippy', 'build', 'guard'}
+    def known(name):
+        return name in available or case_module(name) in available
     if args.last_failed:
         names = {n for n, row in history.items() if row.get('status') == 'failed'}
         if not names:
             raise ValueError('No unresolved failures; run the default check to resume pending work')
-        unknown = {n for n in names if n not in available and not n.startswith('rust:')}
+        unknown = {n for n in names if not known(n) and not n.startswith(RUST_FILTER_PREFIXES)}
         if unknown:
             raise ValueError('Failed checks no longer exist: ' + ', '.join(sorted(unknown)))
+        # A fresh module pass also resolves older failed methods in that module.
+        names = {n for n in names if case_module(n) not in names}
     elif args.only:
         names = {n.strip().removesuffix('.py') for n in args.only.split(',') if n.strip()}
-        unknown = names - available
+        unknown = {n for n in names if not known(n)}
         if unknown or not names:
             raise ValueError('Unknown or empty checks: ' + ', '.join(sorted(unknown)))
-    elif args.rust:
+    elif args.rust or args.rust_lib:
         names = set()
     else:
         names = set(modules) | {'rust'}
     if args.rust:
         names.add('rust:' + args.rust)
+    if args.rust_lib:
+        names.add('rust-lib:' + args.rust_lib)
     return names
+
+
+def parent_check(name):
+    return 'rust' if name.startswith(RUST_FILTER_PREFIXES) else case_module(name)
+
+
+def is_rust_check(name):
+    return name == 'rust' or name.startswith(RUST_FILTER_PREFIXES)
+
+
+def test_key(keys, name, binary):
+    if is_rust_check(name):
+        return digest([keys['rust'], name])
+    module = case_module(name)
+    if module:
+        return digest([keys[module], binary, name])
+    return digest([keys[name], binary])
 
 
 def positive_seconds(value):
@@ -161,13 +201,19 @@ def retain_duration(row, previous):
 
 
 def schedule(names, worker, jobs, deadline, previous, changed):
-    """Start long checks early; don't spend a quick window on a known overrun."""
+    """Give quick feedback on changed fixtures and reserve time for long checks."""
     def priority(name):
         old = previous.get(name, {})
-        direct = name.startswith('test_') and f'tests/{name}.py' in changed
-        seconds = duration_hint(old) or (90 if name == 'rust' or name.startswith('rust:') or name == 'test_jobs' else 5)
-        return (-seconds, old.get('status') != 'failed', not direct, name)
+        direct = name.startswith('test_') and f'tests/{case_module(name) or name}.py' in changed
+        seconds = duration_hint(old) or (90 if is_rust_check(name) or name == 'test_jobs' else 5)
+        failed = old.get('status') == 'failed'
+        if deadline is not None:
+            return (not failed, not direct, -seconds, name)
+        return (-seconds, not failed, not direct, name)
     pending = sorted(names, key=priority)
+    # With only one unchecked stage, a forecast reserve cannot free a worker
+    # for other work. The worker still enforces the actual deadline.
+    reserve = 1.1 if len(pending) > 1 else 1.0
     result = {}
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         running = {}
@@ -179,9 +225,11 @@ def schedule(names, worker, jobs, deadline, previous, changed):
                 if remaining is not None and remaining <= 0:
                     result[name] = dict(status='deferred', seconds=0, exit_code=None,
                                         reason='Quick budget exhausted before launch')
-                elif remaining is not None and estimate is not None and estimate * 1.1 > remaining:
+                elif remaining is not None and estimate is not None and estimate * reserve > remaining:
+                    reason = ('Saved duration plus 10% reserve exceeds remaining quick budget'
+                              if reserve > 1 else 'Saved duration exceeds remaining quick budget')
                     result[name] = dict(status='deferred', seconds=0, exit_code=None,
-                                        reason='Saved duration plus 10% reserve exceeds remaining quick budget',
+                                        reason=reason,
                                         duration_hint_seconds=estimate, remaining_seconds=max(0, remaining))
                     print(f'{name}: pending without launch (estimated {estimate:.1f}s; {remaining:.1f}s left)', flush=True)
                 else:
@@ -195,14 +243,23 @@ def schedule(names, worker, jobs, deadline, previous, changed):
     return result
 
 
-def python_checks(jobs):
-    """Complete Python-only helper retained for callers and fixture self-tests."""
+def python_checks(jobs, log_dir=None):
+    """Run every Python module in isolation, optionally retaining release evidence."""
     modules = sorted(p.stem for p in (ROOT / 'tests').glob('test_*.py'))
     counts = python_counts(modules)
+    if log_dir is not None:
+        log_dir.mkdir(parents=True, exist_ok=False)
     def worker(name):
-        return checked_result(run(PY + ['-m', 'unittest', 'discover', '-s', 'tests', '-p', name + '.py', '-v'], ROOT), counts[name])
+        argv = PY + ['-m', 'unittest', 'discover', '-s', 'tests', '-p', name + '.py', '-v']
+        row = checked_result(run(argv, ROOT, separate_stderr=True), counts[name])
+        if log_dir is not None:
+            (log_dir / (name + '.log')).write_text(row.pop('output'), encoding='utf8')
+        return row
     rows = schedule(modules, worker, jobs, None, {}, set())
     failures = [name for name, row in rows.items() if row['status'] != 'passed']
+    if log_dir is not None:
+        report = dict(expected=counts, checks=rows, failed=failures)
+        (log_dir / 'report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf8')
     if failures or sum(row.get('tests', 0) for row in rows.values()) != sum(counts.values()):
         raise RuntimeError('Python verification failed: ' + ', '.join(failures))
     skipped = sum(row.get('skipped', 0) for row in rows.values())
@@ -218,9 +275,15 @@ def execute(args):
     state = state_directory(ROOT)
     state.mkdir(exist_ok=True)
     lease = Lease(state / 'lock')
+    # Codex supplies a different correlation ID for each shell call. Remove it
+    # before discovery and subprocess launch so identical runs see identical
+    # inputs. Keep the other environment checks in place.
+    call_id = os.environ.pop('CODEX_TOOL_CALL_ID', None)
     try:
         return verify(args, state, started, deadline)
     finally:
+        if call_id is not None:
+            os.environ['CODEX_TOOL_CALL_ID'] = call_id
         lease.close()
 
 
@@ -252,10 +315,8 @@ def verify(args, state, started, deadline):
     if args.list:
         for name in sorted(selected):
             fingerprint = keys.get(name, keys['rust'])
-            if name.startswith('test_'):
-                fingerprint = digest([fingerprint, before_exe])
-            if name == 'rust' or name.startswith('rust:'):
-                fingerprint = digest([keys['rust'], name])
+            if name.startswith(('test_', 'rust')):
+                fingerprint = test_key(keys, name, before_exe)
             old = history.get(name, {})
             status = 'reusable' if not (args.thorough or args.force) and name != 'guard' and reusable(old, fingerprint) else 'run'
             print(f'{status}: {name}')
@@ -273,8 +334,11 @@ def verify(args, state, started, deadline):
         if not (args.thorough or args.force or force) and reusable(old, fingerprint):
             return dict(old, status='reused', seconds=0)
         timeout = None if deadline is None else deadline - time.monotonic()
+        if timeout is not None and timeout <= 0:
+            return dict(status='deferred', seconds=0, exit_code=None,
+                        reason='Quick budget exhausted before launch')
         try:
-            row = checked_result(run(argv, ROOT, timeout, env), expected, rust)
+            row = checked_result(run(argv, ROOT, timeout, env, separate_stderr=expected is not None), expected, rust)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             row = dict(status='failed', seconds=0, exit_code=None, output=str(error), reason='Check launcher failed')
         log = directory / (re.sub(r'[^a-zA-Z0-9_.-]', '_', name)[:80] + '-' + digest(name)[:8] + '.log')
@@ -302,19 +366,25 @@ def verify(args, state, started, deadline):
         env['INKBOLT_EXE'] = str(engine_copy)
         counts = python_counts(modules)
         def worker(name):
-            if name == 'rust' or name.startswith('rust:'):
+            fingerprint = test_key(keys, name, binary)
+            if is_rust_check(name):
                 argv = ['cargo', 'test', '--locked']
-                if name.startswith('rust:'):
-                    argv.append(name[5:])
-                return command(name, argv, digest([keys['rust'], name]), rust=True)
+                target, _, selector = name.partition(':')
+                if target == 'rust-lib':
+                    argv.append('--lib')
+                if selector:
+                    argv.append(selector)
+                return command(name, argv, fingerprint, rust=True)
+            if case_module(name):
+                return command(name, PY + ['tools/verify_case.py', name], fingerprint, expected=1)
             return command(name, PY + ['-m', 'unittest', 'discover', '-s', 'tests', '-p', name + '.py', '-v'],
-                           digest([keys[name], binary]), expected=counts[name])
+                           fingerprint, expected=counts[name])
         work = names - {'guard', 'fmt', 'clippy', 'build'}
         # Reuse before scheduling: an expired budget must never turn a valid
         # unchanged pass into a deferred check and erase its reusable evidence.
         if not (args.thorough or args.force):
             for name in sorted(work):
-                fingerprint = digest([keys['rust'], name]) if name == 'rust' or name.startswith('rust:') else digest([keys[name], binary])
+                fingerprint = test_key(keys, name, binary)
                 if reusable(history.get(name, {}), fingerprint):
                     rows[name] = dict(history[name], status='reused', seconds=0)
             reused_count = len(work & rows.keys())
@@ -337,15 +407,13 @@ def verify(args, state, started, deadline):
         if row['status'] != 'reused':
             retain_duration(row, history.get(name, {}))
     stable = snapshot(ROOT) == baseline and file_hash(EXE) == binary and environment_identity(ROOT) == environment
-    # A fresh unfiltered Rust pass covers the current Rust suite. Retire older
-    # failed selectors from the retry queue, without manufacturing filtered passes
-    # or discarding their logs. A selector explicitly run now still stands alone.
-    broad_rust = rows.get('rust', {})
+    # Only a fresh covering suite retires an older failed selector. Retain its
+    # original log and record which suite superseded it.
+    fresh_suites = {name for name, row in rows.items()
+                    if stable and row['status'] == 'passed' and row.get('tests', 0) > 0}
     superseded = sorted(name for name, row in history.items()
-                        if stable and broad_rust.get('status') == 'passed'
-                        and broad_rust.get('tests', 0) > 0
-                        and name.startswith('rust:') and name not in rows
-                        and row.get('status') == 'failed')
+                        if name not in rows and row.get('status') == 'failed'
+                        and parent_check(name) in fresh_suites)
     failures = sorted(n for n, row in rows.items() if row['status'] == 'failed')
     deferred = sorted(n for n, row in rows.items() if row['status'] == 'deferred')
     code = 1 if failures or not stable else 2 if deferred else 0
@@ -354,7 +422,8 @@ def verify(args, state, started, deadline):
                   budget_seconds=None if args.thorough else args.budget, inputs_unchanged=stable,
                   input_fingerprint=digest(baseline), environment=environment, executable=binary,
                   checks=rows, failed=failures, deferred=deferred, outside_scope=excluded,
-                  superseded_rust_filters=superseded,
+                  superseded_rust_filters=[n for n in superseded if n.startswith(RUST_FILTER_PREFIXES)],
+                  superseded_python_cases=[n for n in superseded if case_module(n)],
                   retained_engine_copy=retained_engine,
                   python_modules_discovered=len(modules), python_tests_discovered=sum(counts.values()) if counts else None,
                   python_tests_executed=sum(row.get('tests', 0) - row.get('skipped', 0) for name, row in rows.items() if name.startswith('test_') and row['status'] == 'passed'),
@@ -371,19 +440,36 @@ def verify(args, state, started, deadline):
     # Completed independent stages survive another stage exhausting its budget.
     if stable:
         for name in superseded:
+            parent = parent_check(name)
             history[name] = dict(history[name], status='superseded', previous_status='failed',
-                                 superseded_by=dict(check='rust', fingerprint=broad_rust['fingerprint'],
-                                                    log=broad_rust['log']))
+                                 superseded_by=dict(check=parent, fingerprint=rows[parent]['fingerprint'],
+                                                    log=rows[parent]['log']))
         for name, row in rows.items():
-            if row['status'] != 'reused':
-                # A failure survives a deferral until the check actually passes.
-                if row['status'] != 'deferred' or history.get(name, {}).get('status') != 'failed':
-                    history[name] = row
-                if name.startswith('rust:') and row['status'] == 'failed':
-                    history.pop('rust', None)  # A narrower failure invalidates an older broad pass.
+            if row['status'] == 'reused':
+                continue
+            if row['status'] == 'deferred':
+                old_status = history.get(name, {}).get('status')
+                # A failure survives until a real pass. A check never launched
+                # cannot invalidate a completed pass for its original inputs.
+                if old_status == 'failed' or (old_status == 'passed' and 'command' not in row):
+                    continue
+            history[name] = row
+        for name in failures:
+            parent = parent_check(name)
+            if parent and history.get(parent, {}).get('status') == 'passed':
+                del history[parent]
+        # A failed module can invalidate an earlier passing case. A case that
+        # also passed freshly in this run has its own independent evidence.
+        failed_modules = set(failures).intersection(modules)
+        if failed_modules:
+            for case, old in list(history.items()):
+                if (case_module(case) in failed_modules and old.get('status') == 'passed'
+                        and rows.get(case, {}).get('status') != 'passed'):
+                    del history[case]
     else:
         history = {}
-    updated = dict(version=1, files=baseline if stable else {}, checks=history, executable=binary,
+    verified_binary = binary if rows['build']['status'] in ('passed', 'reused') else cache.get('executable')
+    updated = dict(version=1, files=baseline if stable else {}, checks=history, executable=verified_binary,
                    latest_report=str(report_path))
     temporary = state / (run_id + '.tmp')
     temporary.write_text(json.dumps(updated, indent=2) + '\n', encoding='utf-8')
@@ -406,23 +492,31 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--thorough', action='store_true', help='Rerun every check without cache reuse or the quick budget')
     parser.add_argument('--public', action='store_true', help='Use the explicit public structural guard for clones/CI; private policy is not evaluated')
-    parser.add_argument('--jobs', type=int, default=min(4, os.cpu_count() or 2), choices=range(1, 9), help='Concurrent stages (default: up to 4; maximum: 8)')
+    parser.add_argument('--jobs', type=int, choices=range(1, 9),
+                        help='Concurrent stages (default: up to 4, or 6 for quick Windows runs with 12+ logical CPUs)')
     parser.add_argument('--budget', type=float, default=180, help='Total quick-run seconds, including builds (default: 180)')
-    parser.add_argument('--only', help='Comma-separated Python test module names (test_ prefix, no path), or rust')
-    parser.add_argument('--rust', help='Run a focused Rust test filter; can combine with --only Python modules')
+    parser.add_argument('--only', help='Comma-separated Python modules, module.TestClass.test_method selectors, or rust')
+    rust = parser.add_mutually_exclusive_group()
+    rust.add_argument('--rust', help='Run a Rust test filter across targets')
+    rust.add_argument('--rust-lib', help='Run a Rust test filter in the library unit-test target')
     parser.add_argument('--last-failed', action='store_true', help='Rerun unresolved failures, preserving unrelated pending checks')
     parser.add_argument('--force', action='store_true', help='Rerun selected quick checks even with identical passing inputs')
     parser.add_argument('--list', action='store_true', help='Explain selection/reuse without executing checks')
     parser.add_argument('--report', type=Path, help='Also write the JSON run report to an external path')
     args = parser.parse_args(argv)
+    if args.jobs is None:
+        cpus = getattr(os, 'process_cpu_count', os.cpu_count)() or 2
+        quick_windows = sys.platform == 'win32' and not args.thorough and cpus >= 12
+        args.jobs = 6 if quick_windows else min(4, cpus)
     if args.budget <= 0 or not args.budget < float('inf'):
         parser.error('--budget must be finite and positive')
-    if args.thorough and (args.only or args.rust or args.last_failed or args.force or args.budget != 180):
+    rust_filter = args.rust if args.rust is not None else args.rust_lib
+    if rust_filter is not None and (not rust_filter.strip() or rust_filter.startswith('-')):
+        parser.error('Rust selectors require a non-option test filter')
+    if args.thorough and (args.only or rust_filter or args.last_failed or args.force or args.budget != 180):
         parser.error('--thorough always runs every check; selection/cache/budget options are quick-only')
-    if args.last_failed and (args.only or args.rust):
+    if args.last_failed and (args.only or rust_filter):
         parser.error('--last-failed cannot be combined with another selector')
-    if args.rust and (not args.rust.strip() or args.rust.startswith('-')):
-        parser.error('--rust requires a non-option test filter')
     return args
 
 

@@ -198,9 +198,27 @@ pub enum GroupRole {
     Layer,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum KnockoutTarget {
+    #[default]
+    None,
+    Shallow,
+    Deep,
+}
+
+impl KnockoutTarget {
+    pub fn is_none(&self) -> bool {
+        *self == Self::None
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Clip {
+    /// Preserve a PDF form boundary when the transformed clip is an axis-aligned box.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pdf_form_box: bool,
     pub geometry: Geometry,
     #[serde(default)]
     pub fill_rule: FillRule,
@@ -437,6 +455,11 @@ impl Content {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Item {
+    /// RGB blending space of an isolated group or clipped frame in native PDF delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_blending_profile: Option<crate::profiles::Profile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_device_blending_space: Option<crate::vector_canvas::ProcessSpace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdr_grade: Option<crate::hdr::Grade>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -454,6 +477,8 @@ pub struct Item {
     pub opacity: f64,
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub fill_opacity: f64,
+    #[serde(default, skip_serializing_if = "KnockoutTarget::is_none")]
+    pub knockout_target: KnockoutTarget,
     #[serde(default, skip_serializing_if = "crate::coverage::Mode::is_smooth")]
     pub coverage: crate::coverage::Mode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -475,6 +500,39 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filters: Vec<crate::filters::Filter>,
     pub content: Content,
+}
+
+impl Item {
+    pub(crate) fn has_pdf_blending_space(&self) -> bool {
+        self.pdf_blending_profile.is_some() || self.pdf_device_blending_space.is_some()
+    }
+    pub(crate) fn new(id: String, content: Content) -> Self {
+        Self {
+            id,
+            content,
+            name: String::new(),
+            parent: None,
+            transform: identity(),
+            visible: true,
+            locked: false,
+            opacity: 1.,
+            fill_opacity: 1.,
+            blend: Default::default(),
+            coverage: Default::default(),
+            knockout_target: Default::default(),
+            clip: None,
+            clip_to: None,
+            mask: None,
+            artwork_mask: None,
+            metadata: None,
+            pdf_blending_profile: None,
+            pdf_device_blending_space: None,
+            hdr_grade: None,
+            pixel_warp: None,
+            effects: vec![],
+            filters: vec![],
+        }
+    }
 }
 
 pub fn valid_id(id: &str) -> bool {
@@ -695,6 +753,30 @@ pub fn validate_controlled(
         }
         if !item.opacity.is_finite() || !(0.0..=1.0).contains(&item.opacity) {
             return Err(invalid("Opacity must be in 0..=1"));
+        }
+        if item.has_pdf_blending_space() {
+            if document.kind != DocumentKind::Vector
+                || !matches!(
+                    item.content,
+                    Content::Group {
+                        isolated: true,
+                        knockout: false,
+                        ..
+                    }
+                ) && !matches!(&item.content, Content::Frame { frame } if frame.role == crate::boards::Role::Frame && !frame.pdf_pass_through)
+            {
+                return Err(invalid(
+                    "A PDF blending profile requires an isolated vector group or placement frame",
+                )
+                .at_item(&item.id));
+            }
+            if let Some(profile) = &item.pdf_blending_profile {
+                if item.pdf_device_blending_space.is_some() {
+                    return Err(invalid("A PDF group can declare only one blending space")
+                        .at_item(&item.id));
+                }
+                crate::profiles::rgb_blending_endpoint(profile).map_err(|e| e.at_item(&item.id))?;
+            }
         }
         geometry::validate_matrix(item.transform)?;
         let world = worlds[i];

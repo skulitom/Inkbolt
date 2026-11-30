@@ -29,7 +29,9 @@ before(async () => {
   await writeFile(path.join(base, 'Cargo.toml'), cargo(version));
   await writeFile(path.join(base, 'LICENSE'), 'Fixture license\r\n');
   await writeFile(path.join(base, 'THIRD_PARTY_NOTICES.md'), 'Fixture notices\r\n');
-  await writeFile(path.join(base, 'README.md'), 'Fixture readme\r\n');
+  await mkdir(path.join(base, 'examples'));
+  await writeFile(path.join(base, 'examples/first-png.json'), '{"fixture":true}\r\n');
+  await writeFile(path.join(base, 'README.md'), '[Postcard](examples/first-png.json) [Guide](docs/GUIDE.md#setup) [License](LICENSE) [Web](https://example.org/)\r\n');
   binary = path.join(base, 'stand-in.exe');
   await writeFile(binary, Buffer.from([77, 90, 0, 13, 10, 255]));
   build = await buildFixture({ base, binary, out: path.join(temp, 'first') });
@@ -159,7 +161,7 @@ test('existing different artifacts are preserved', async () => {
 });
 
 test('native archives are deterministic and carry the binary, readme and licenses', async () => {
-  for (const target of ['x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu', 'aarch64-apple-darwin']) {
+  for (const target of ['x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu', 'aarch64-apple-darwin', 'x86_64-apple-darwin']) {
     const options = { base, binary, target, smoke: false, out: path.join(temp, 'archives') };
     const first = await archive(options), second = await archive(options);
     assert.deepEqual(first.bytes, second.bytes);
@@ -181,9 +183,29 @@ test('native archives are deterministic and carry the binary, readme and license
       }
     }
     const executable = isWindows ? 'inkbolt.exe' : 'inkbolt';
-    assert.deepEqual([...entries.keys()].sort(), ['LICENSE', 'README.md', 'THIRD_PARTY_NOTICES.md', executable].sort());
+    assert.deepEqual([...entries.keys()].sort(), ['LICENSE', 'README.md', 'THIRD_PARTY_NOTICES.md', 'examples/first-png.json', executable].sort());
     assert.deepEqual(entries.get(executable), await readFile(binary));
-    assert.equal(entries.get('README.md').toString(), 'Fixture readme\n');
+    assert.equal(entries.get('examples/first-png.json').toString(), '{"fixture":true}\n');
+    assert.equal(entries.get('README.md').toString(), `[Postcard](examples/first-png.json) [Guide](https://github.com/skulitom/Inkbolt/blob/v${version}/docs/GUIDE.md#setup) [License](LICENSE) [Web](https://example.org/)\n`);
+  }
+});
+
+test('the archive and extension carry the same inventory for their exact executable', async () => {
+  const target = 'x86_64-pc-windows-msvc', sbom = path.join(temp, 'fixture.cdx.json');
+  const component = { type: 'application', name: 'inkbolt', version,
+    hashes: [{ alg: 'SHA-256', content: sha256(await readFile(binary)) }],
+    properties: [{ name: 'inkbolt:target', value: target }] };
+  const bom = { bomFormat: 'CycloneDX', specVersion: '1.6', version: 1, metadata: { component } };
+  await writeJSON(sbom, bom);
+  const opts = { base, binary, sbom, target, smoke: false, out: path.join(temp, 'with-inventory') };
+  const packed = await archive(opts), bundled = await assembleFixture(opts);
+  for (const bytes of [packed.bytes, bundled.bytes]) {
+    assert.deepEqual(readZip(bytes).get('sbom.cdx.json').read(), await readFile(sbom));
+  }
+  await assert.rejects(archive({ ...opts, target: 'x86_64-unknown-linux-gnu' }), /SBOM does not identify/);
+  for (const changes of [{ version: '0.0.0' }, { hashes: [{ alg: 'SHA-256', content: '0'.repeat(64) }] }]) {
+    await writeJSON(sbom, { ...bom, metadata: { component: { ...component, ...changes } } });
+    await assert.rejects(assembleFixture(opts), /SBOM does not identify/);
   }
 });
 

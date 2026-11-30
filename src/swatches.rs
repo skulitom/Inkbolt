@@ -31,6 +31,22 @@ fn name(v: &str) -> bool {
             .any(|c| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}'))
 }
 
+/// Author-created managed colors disable compensation. Imported PDF fills can
+/// inherit the graphics state or explicitly request the reader's default.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PdfBlackPoint {
+    #[default]
+    Off,
+    Inherited,
+    ReaderDefault,
+}
+impl PdfBlackPoint {
+    fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(tag = "space", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Process {
@@ -39,6 +55,8 @@ pub enum Process {
         components: Vec<f64>,
         #[serde(default)]
         intent: crate::profiles::Intent,
+        #[serde(default, skip_serializing_if = "PdfBlackPoint::is_off")]
+        pdf_black_point: PdfBlackPoint,
     },
     Srgb {
         components: [f64; 3],
@@ -58,12 +76,13 @@ pub enum Process {
     },
 }
 impl Process {
-    fn validate(&self) -> Result<(), Error> {
+    pub(crate) fn validate(&self) -> Result<(), Error> {
         let valid = match self {
             Self::Device {
                 encoding,
                 components,
                 intent,
+                ..
             } => {
                 crate::profiles::device::validate_value(encoding, *intent, components)?;
                 true
@@ -116,6 +135,48 @@ pub enum Definition {
 pub struct Swatch {
     pub name: String,
     pub definition: Definition,
+    /// Original plate identity for a spot imported from a PDF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_colorant: Option<String>,
+}
+
+/// Reuse the exact four components when a source format sets a process fill.
+pub(crate) fn import_process_cmyk(
+    swatches: &mut BTreeMap<String, Swatch>,
+    source: &str,
+    components: [f64; 4],
+) -> Result<String, Error> {
+    let [c, m, y, k] = components.map(|v| if v == 0.0 { 0 } else { v.to_bits() });
+    let id = format!("{source}-process-{c:016x}{m:016x}{y:016x}{k:016x}");
+    if !swatches.contains_key(&id) {
+        if swatches.len() >= MAX_SWATCHES {
+            return Err(Error::new(
+                "RESOURCE_LIMIT",
+                "Process paint exceeds the named swatch limit",
+            ));
+        }
+        swatches.insert(
+            id.clone(),
+            Swatch {
+                name: "Process CMYK".into(),
+                pdf_colorant: None,
+                definition: Definition::Process {
+                    color: Process::Cmyk {
+                        components,
+                        preview_srgb: None,
+                    },
+                },
+            },
+        );
+    }
+    Ok(id)
+}
+impl Swatch {
+    pub(crate) fn pdf_name(&self, id: &str) -> String {
+        self.pdf_colorant
+            .clone()
+            .unwrap_or_else(|| format!("Inkbolt.{id}"))
+    }
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -127,6 +188,34 @@ pub struct Reference {
     pub opacity: f64,
     #[serde(default, skip_serializing_if = "Overprint::is_knockout")]
     pub overprint: Overprint,
+    /// Override the managed color declaration for this paint without creating another plate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_policy: Option<ProfilePolicy>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProfilePolicy {
+    pub intent: crate::profiles::Intent,
+    pub pdf_black_point: PdfBlackPoint,
+}
+
+impl ProfilePolicy {
+    fn apply(self, color: &mut Process) -> Result<(), Error> {
+        let Process::Device {
+            intent,
+            pdf_black_point,
+            ..
+        } = color
+        else {
+            return Err(invalid(
+                "A per-paint profile policy requires a managed color declaration",
+            ));
+        };
+        *intent = self.intent;
+        *pdf_black_point = self.pdf_black_point;
+        Ok(())
+    }
 }
 /// Controls which existing ink components a named paint replaces in native delivery.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -136,8 +225,18 @@ pub enum Overprint {
     Knockout,
     Preserve,
     PreserveNonzero,
+    /// Explicit process colorants in cyan, magenta, yellow, black order.
+    /// A selected zero tint still addresses (clears) its plate.
+    ProcessPlates([bool; 4]),
 }
 impl Overprint {
+    pub(crate) fn addresses_process(self, channel: usize, tint: f64) -> bool {
+        match self {
+            Self::ProcessPlates(plates) => plates[channel],
+            Self::PreserveNonzero => tint != 0.,
+            Self::Knockout | Self::Preserve => true,
+        }
+    }
     pub fn is_knockout(&self) -> bool {
         *self == Self::Knockout
     }
@@ -164,10 +263,31 @@ pub(crate) fn native(
 ) -> Result<NativePaint, Error> {
     reference.validate()?;
     let resolved = resolve(table, &reference.swatch)?;
-    let color = match &table[&resolved.base_id].definition {
+    let mut color = match &table[&resolved.base_id].definition {
         Definition::Process { color } | Definition::Spot { alternate: color } => color.clone(),
         Definition::Tint { .. } => unreachable!(),
     };
+    if let Overprint::ProcessPlates(plates) = reference.overprint {
+        let Process::Cmyk { components, .. } = &color else {
+            return Err(invalid(
+                "Explicit process plates require a CMYK process swatch",
+            ));
+        };
+        if resolved.spot_id.is_some()
+            || !plates.contains(&true)
+            || plates
+                .iter()
+                .zip(components)
+                .any(|(&selected, &v)| !selected && v != 0.)
+        {
+            return Err(invalid(
+                "Explicit process plates require a nonempty CMYK selection with zero unselected components",
+            ));
+        }
+    }
+    if let Some(policy) = reference.profile_policy {
+        policy.apply(&mut color)?;
+    }
     Ok(NativePaint {
         base_id: resolved.base_id,
         spot_id: resolved.spot_id,
@@ -257,11 +377,13 @@ fn resolved_paint(
         encoding,
         components,
         intent,
+        ..
     } = color
     {
         let values = device::tinted(encoding, components, t);
+        let intent = reference.profile_policy.map_or(*intent, |p| p.intent);
         let sample =
-            crate::profiles::device::Connection::new(encoding, &device::display(), *intent)?
+            crate::profiles::device::Connection::new(encoding, &device::display(), intent)?
                 .sample(&values)?;
         return Ok(Precise {
             rgba: [
@@ -406,19 +528,63 @@ fn variants(
     }
     Ok(())
 }
+pub(crate) fn valid_pdf_colorant(plate: &str) -> bool {
+    name(plate)
+        && plate.len() <= crate::limits::vector_native_pdf_read::MAX_NAME_BYTES
+        && !matches!(
+            plate,
+            "All" | "None" | "Cyan" | "Magenta" | "Yellow" | "Black"
+        )
+}
+
 pub fn validate(d: &Document) -> Result<(), Error> {
     if d.swatches.len() > MAX_SWATCHES {
         return Err(limit(&format!(
             "Document exceeds {MAX_SWATCHES} named swatches"
         )));
     }
-    for id in d.swatches.keys() {
+    let mut plates = BTreeSet::new();
+    for (id, swatch) in &d.swatches {
         resolve(&d.swatches, id)?;
+        if let Some(plate) = &swatch.pdf_colorant
+            && (!matches!(swatch.definition, Definition::Spot { .. }) || !valid_pdf_colorant(plate))
+        {
+            return Err(invalid(
+                "An explicit PDF colorant requires a nonreserved printable spot name",
+            ));
+        }
+        if matches!(swatch.definition, Definition::Spot { .. })
+            && !plates.insert(swatch.pdf_name(id))
+        {
+            return Err(invalid(
+                "Multiple spot definitions use the same PDF colorant",
+            ));
+        }
     }
+    let mut checked_policies: BTreeMap<String, Vec<ProfilePolicy>> = BTreeMap::new();
     let mut check = |p: &mut Paint| {
         if let Paint::Named(reference) = p {
             reference.validate()?;
-            resolve(&d.swatches, &reference.swatch)?;
+            // Every declaration and tint chain was validated above. A large
+            // shared profile needs no second parse for each painted item.
+            if !d.swatches.contains_key(&reference.swatch) {
+                return Err(Error::new(
+                    "SWATCH_NOT_FOUND",
+                    format!("Swatch {} does not exist", reference.swatch),
+                ));
+            }
+            if matches!(reference.overprint, Overprint::ProcessPlates(_)) {
+                native(&d.swatches, reference)?;
+            }
+            if let Some(policy) = reference.profile_policy {
+                let checked = checked_policies
+                    .entry(reference.swatch.clone())
+                    .or_default();
+                if !checked.contains(&policy) {
+                    native(&d.swatches, reference)?.color.validate()?;
+                    checked.push(policy);
+                }
+            }
         }
         Ok(())
     };
@@ -502,19 +668,40 @@ fn used(d: &Document) -> Result<BTreeSet<String>, Error> {
     }
     closure(&d.swatches, &result)
 }
-pub(crate) fn vector_export(d: &Document) -> Result<(), Error> {
-    for item in &d.items {
+pub(crate) fn vector_export(d: &Document, format: crate::ExportFormat) -> Result<(), Error> {
+    let mut scalar_items = BTreeSet::new();
+    if matches!(format, crate::ExportFormat::Pdf) && !d.swatches.is_empty() {
+        for (i, item) in d.items.iter().enumerate() {
+            if matches!(item.content, Content::MaskSource {}) {
+                scalar_items.extend(scene::subtree(d, i));
+            }
+        }
+    }
+    let mut inks = BTreeSet::new();
+    for (i, item) in d.items.iter().enumerate() {
         walk_bound(d, item, &mut |paint| {
-            if matches!(paint, Paint::Named(r) if !r.overprint.is_knockout()) {
+            if matches!(paint, Paint::Registration(_)) {
                 return Err(Error::new(
                     "UNSUPPORTED",
-                    "Display vector delivery cannot preserve overprint; use native-ink PDF or explicitly bake a display copy",
-                ));
+                    "Registration ink needs native-ink PDF delivery to address all printing plates",
+                )
+                .at_item(&item.id));
+            }
+            if let Paint::Named(r) = paint {
+                if !r.overprint.is_knockout() {
+                    return Err(Error::new(
+                        "UNSUPPORTED",
+                        "Display vector delivery cannot preserve overprint; use native-ink PDF or explicitly bake a display copy",
+                    ).at_item(&item.id));
+                }
+                if !scalar_items.contains(&i) {
+                    inks.insert(r.swatch.clone());
+                }
             }
             Ok(())
         })?;
     }
-    for id in used(d)? {
+    for id in closure(&d.swatches, &inks)? {
         let r = resolve(&d.swatches, &id)?;
         if r.spot_id.is_some() || r.requires_color_conversion {
             return Err(Error::new(
@@ -570,6 +757,7 @@ pub fn inspect(d: &Document) -> Result<Value, Error> {
                 tint: 1.0,
                 opacity: 1.0,
                 overprint: Overprint::Knockout,
+                profile_policy: None,
             },
         )
         .ok()
@@ -731,6 +919,11 @@ pub(crate) fn convert(
     color.validate()?;
     let after = Swatch {
         name: before.name.clone(),
+        pdf_colorant: if matches!(kind, ConvertKind::Spot) {
+            before.pdf_colorant.clone()
+        } else {
+            None
+        },
         definition: match kind {
             ConvertKind::Process => Definition::Process { color },
             ConvertKind::Spot => Definition::Spot { alternate: color },
@@ -761,7 +954,13 @@ pub(crate) fn ink_diagnostics(d: &Document) -> Result<Value, Error> {
                     Process::Lab { .. } => "lab",
                 };
                 if let Some(id) = &p.spot_id {
-                    spots.insert(id.clone(), json!({"id":id,"name":d.swatches[id].name,"pdf_name":format!("Inkbolt.{id}"),"alternate":p.color}));
+                    spots.entry(id.clone()).or_insert_with(|| {
+                        let swatch = &d.swatches[id];
+                        let Definition::Spot { alternate } = &swatch.definition else {
+                            unreachable!("resolved spot identifies its base declaration")
+                        };
+                        json!({"id":id,"name":swatch.name,"pdf_name":swatch.pdf_name(id),"alternate":alternate})
+                    });
                 } else {
                     process_spaces.insert(space);
                 }
@@ -779,8 +978,13 @@ pub(crate) fn ink_diagnostics(d: &Document) -> Result<Value, Error> {
             Ok(())
         })?;
     }
+    let ink_identity = if d.swatches.values().any(|s| s.pdf_colorant.is_some()) {
+        "explicit_pdf_colorant_or_Inkbolt.<base_swatch_id>;labels_do_not_merge_inks"
+    } else {
+        "Inkbolt.<base_swatch_id>;labels_do_not_merge_inks"
+    };
     Ok(
-        json!({"scope":"structural_named_paints_including_hidden_resources;not_plate_coverage_or_export_preflight","spots":spots.values().collect::<Vec<_>>(),"process_spaces":process_spaces,"overprint_items":overprint_items,"paints":paints,"other_display_paints":display_paints,"rgb_lab_process_separation":"requires_consumer_color_conversion;no_profile_proof","ink_identity":"Inkbolt.<base_swatch_id>;labels_do_not_merge_inks","saved_variants":"inventory_uses_current_item_paints;swatch_entries_report_saved_variant_dependents"}),
+        json!({"scope":"structural_named_paints_including_hidden_resources;not_plate_coverage_or_export_preflight","spots":spots.values().collect::<Vec<_>>(),"process_spaces":process_spaces,"overprint_items":overprint_items,"paints":paints,"other_display_paints":display_paints,"rgb_lab_process_separation":"requires_consumer_color_conversion;no_profile_proof","ink_identity":ink_identity,"saved_variants":"inventory_uses_current_item_paints;swatch_entries_report_saved_variant_dependents"}),
     )
 }
 pub(crate) fn dependency_hash(d: &Document, i: usize) -> Result<Option<String>, Error> {

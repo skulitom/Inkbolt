@@ -343,9 +343,21 @@ fn image_map_region(
 }
 fn composite(dst: &mut [f64], src: [f64; 4], opacity: f64, blend: BlendMode, linear: bool) {
     let sa = src[3] * opacity;
+    if sa == 0.0 {
+        return;
+    }
     let da = dst[3];
+    if da == 0.0 {
+        // The blend function is weighted by backdrop alpha. On an empty
+        // backdrop only the source contributes to the new color.
+        for c in 0..3 {
+            dst[c] = (1.0 - sa) * dst[c] + sa * src[c];
+        }
+        dst[3] = sa;
+        return;
+    }
     let mixed = crate::hdr::mix(
-        std::array::from_fn(|c| if da == 0.0 { 0.0 } else { dst[c] / da }),
+        std::array::from_fn(|c| dst[c] / da),
         [src[0], src[1], src[2]],
         blend,
         linear,
@@ -419,6 +431,7 @@ fn clip_mask(
     )?))
 }
 struct Resources {
+    member_knockout: bool,
     spatial: Option<spatial::Plan>,
     control: crate::control::Control,
     objects: BTreeMap<String, prepared::Prepared>,
@@ -558,6 +571,7 @@ fn text_pixels(
     if let Some(geometry) = crate::text::clip_geometry(&item.content, layout) {
         let mut clipped = item.clone();
         clipped.clip = Some(Clip {
+            pdf_form_box: false,
             geometry,
             fill_rule: FillRule::Nonzero,
             transform: identity(),
@@ -678,15 +692,15 @@ impl Coverage<'_> {
         self.sample(pixel, shape, 1.0)
     }
     fn sample(&self, pixel: usize, alpha: f64, opacity: f64) -> Result<f64, Error> {
-        let point = [
-            self.origin[0] as f64 + (pixel % self.width as usize) as f64 + 0.5,
-            self.origin[1] as f64 + (pixel / self.width as usize) as f64 + 0.5,
-        ]
-        .map(|v| v / self.scale as f64);
-        Ok(self.mode.alpha(
-            alpha * opacity * self.mask_at(pixel)?,
-            geometry::map(self.inverse, point),
-        ))
+        let amount = alpha * opacity * self.mask_at(pixel)?;
+        Ok(self.mode.alpha(amount, || {
+            let point = [
+                self.origin[0] as f64 + (pixel % self.width as usize) as f64 + 0.5,
+                self.origin[1] as f64 + (pixel / self.width as usize) as f64 + 0.5,
+            ]
+            .map(|v| v / self.scale as f64);
+            geometry::map(self.inverse, point)
+        }))
     }
     fn at(&self, pixel: usize) -> Result<f64, Error> {
         Ok(self.opacity * self.mask_at(pixel)?)
@@ -850,6 +864,9 @@ fn drawable_pixels(
                 vec![0.0; width as usize * height as usize * 4]
             };
             shape = resources.track_shape.then(|| alphas(&pixels));
+            let frame_backdrop = (resources.member_knockout
+                && matches!(&item.content, Content::Frame { frame } if frame.background.is_some()))
+            .then(|| pixels.clone());
             draw_items(
                 document,
                 Some(&item.id),
@@ -857,6 +874,7 @@ fn drawable_pixels(
                 shape.as_deref_mut(),
                 size,
                 resources,
+                frame_backdrop.as_deref(),
             )?;
             pixels
         }
@@ -1140,16 +1158,30 @@ fn draw_items(
     mut shape: Option<&mut [f64]>,
     size: [u32; 3],
     resources: &ResourcesView<'_>,
+    isolation_backdrop: Option<&[f64]>,
 ) -> Result<(), Error> {
     let knockout = parent.is_some_and(|id| {
         document.items[scene::index(document, id).unwrap()]
             .content
             .is_knockout()
     });
-    let initial = knockout.then(|| accum.to_vec());
-    for &i in resources.children(document, parent).iter() {
+    let siblings = resources.children(document, parent);
+    let needs_entry = knockout
+        || (resources.member_knockout
+            && parent.is_some()
+            && siblings
+                .iter()
+                .any(|&i| document.items[i].knockout_target == KnockoutTarget::Shallow));
+    let entry = needs_entry.then(|| accum.to_vec());
+    let group_entry = entry.as_deref().filter(|_| knockout);
+    // Pass-through folders share the nearest isolated backdrop but keep their
+    // own entry for shallow cuts. A visible document background supplies both
+    // targets for root layers.
+    let mut document_background = None;
+    for &i in siblings.iter() {
         resources.control.check()?;
         let item = &document.items[i];
+        let deep_backdrop = document_background.as_deref().or(isolation_backdrop);
         let background = crate::backgrounds::matte(document, &item.id);
         if !item.visible
             || (!resources.track_shape && item.opacity == 0.0 && background.is_none())
@@ -1178,7 +1210,7 @@ fn draw_items(
             }
         ) {
             if crate::layer_clipping::needs_buffer(item) || resources.track_shape {
-                let backdrop = initial.as_deref().unwrap_or(accum);
+                let backdrop = group_entry.unwrap_or(accum);
                 let mut after = backdrop.to_vec();
                 let mut child_shape = resources.track_shape.then(|| vec![0.0; accum.len() / 4]);
                 draw_items(
@@ -1188,6 +1220,7 @@ fn draw_items(
                     child_shape.as_deref_mut(),
                     size,
                     resources,
+                    deep_backdrop,
                 )?;
                 let coverage = coverage(item, world, size, resources)?;
                 for (pixel, (dst, src)) in accum
@@ -1202,8 +1235,8 @@ fn draw_items(
                         .map(|s| coverage.shape(pixel, s[pixel]))
                         .transpose()?
                         .unwrap_or(0.0);
-                    let weight = coverage.at(pixel)?;
-                    if let Some(initial) = &initial {
+                    let weight = coverage.at(pixel)? * item.fill_opacity;
+                    if let Some(initial) = group_entry {
                         let b = &initial[pixel * 4..pixel * 4 + 4];
                         for c in 0..4 {
                             dst[c] = (1.0 - f) * dst[c] + f * b[c] + weight * (src[c] - b[c]);
@@ -1219,7 +1252,15 @@ fn draw_items(
                     }
                 }
             } else {
-                draw_items(document, Some(&item.id), accum, None, size, resources)?;
+                draw_items(
+                    document,
+                    Some(&item.id),
+                    accum,
+                    None,
+                    size,
+                    resources,
+                    deep_backdrop,
+                )?;
             }
             continue;
         }
@@ -1265,6 +1306,9 @@ fn draw_items(
                 );
                 *src = dst;
             }
+            if resources.member_knockout {
+                document_background = Some(surface.pixels.clone());
+            }
             apply_clipped_adjustments(document, i, &mut surface.pixels, size, resources)?;
             apply_clipped_layers(document, i, &mut surface.pixels, size, resources)?;
             // Validation makes this the first printable root, never a nested
@@ -1285,6 +1329,11 @@ fn draw_items(
             resources.origin,
         )?;
         let coverage = coverage(item, world, size, resources)?;
+        let target = match item.knockout_target {
+            KnockoutTarget::Shallow if parent.is_some() => entry.as_deref(),
+            KnockoutTarget::Shallow | KnockoutTarget::Deep => deep_backdrop,
+            KnockoutTarget::None => group_entry,
+        };
         for (pixel, (dst, src)) in accum
             .as_chunks_mut::<4>()
             .0
@@ -1298,19 +1347,25 @@ fn draw_items(
                 [src[0] / src[3], src[1] / src[3], src[2] / src[3], src[3]]
             };
             let alpha = coverage.alpha(pixel, straight[3])?;
-            let f = surface
-                .shape
-                .as_ref()
-                .map(|s| coverage.shape(pixel, s[pixel]))
+            let intrinsic = surface.shape.as_ref().map(|shape| shape[pixel]);
+            let f = intrinsic
+                .map(|shape| coverage.shape(pixel, shape))
                 .transpose()?
                 .unwrap_or(alpha);
-            if let Some(initial) = &initial {
-                let b: &[f64; 4] = initial[pixel * 4..pixel * 4 + 4].try_into().unwrap();
+            if knockout || !item.knockout_target.is_none() {
+                let backdrop = target.map_or([0.0; 4], |values| {
+                    values[pixel * 4..pixel * 4 + 4].try_into().unwrap()
+                });
+                let footprint = if item.knockout_target.is_none() {
+                    f
+                } else {
+                    coverage.alpha(pixel, intrinsic.unwrap_or(src[3]))?
+                };
                 crate::knockout::composite(
                     dst,
                     [straight[0], straight[1], straight[2], alpha],
-                    f,
-                    *b,
+                    footprint,
+                    backdrop,
                     item.blend,
                 );
             } else {
@@ -1387,23 +1442,7 @@ pub fn rasterize_controlled(
             document, scale, asset_root, font_root, options, false, control,
         )?;
         let [width, height] = prepared.sampling.output;
-        let mut rgba = vec![0; width as usize * height as usize * 4];
-        prepared.visit(|origin, size, values| {
-            for (i, p) in values.as_chunks::<4>().0.iter().enumerate() {
-                let bytes = p.map(|v| (v * 255.0).round() as u8);
-                let at = ((origin[1] as usize + i / size[0] as usize) * width as usize
-                    + origin[0] as usize
-                    + i % size[0] as usize)
-                    * 4;
-                rgba[at..at + 4].copy_from_slice(if bytes[3] == 0 { &[0; 4] } else { &bytes });
-            }
-            Ok(())
-        })?;
-        return Ok(Rasterized {
-            width,
-            height,
-            rgba,
-        });
+        return tiled_region(&prepared, [0, 0, width, height]);
     }
     rasterize_final(
         document,
@@ -1414,6 +1453,87 @@ pub fn rasterize_controlled(
         crate::render_quality::Plan::finish,
         (false, control),
     )
+}
+/// Focused pixels retain the full composition coordinate system. Whole
+/// evaluation keeps its existing full-surface behavior and admission checks.
+pub(crate) fn rasterize_region_controlled(
+    document: &Document,
+    scale: u32,
+    asset_root: Option<&Path>,
+    font_root: Option<&Path>,
+    options: &crate::render_quality::Options,
+    control: &crate::control::Control,
+    crop: [u32; 4],
+) -> Result<Rasterized, Error> {
+    if options.evaluation == crate::render_quality::Evaluation::Tiled {
+        let prepared = prepared::Prepared::new(
+            document,
+            scale,
+            asset_root,
+            font_root,
+            Some(options),
+            false,
+            control,
+        )?;
+        return tiled_region(&prepared, crop);
+    }
+    let full = rasterize_controlled(
+        document,
+        scale,
+        asset_root,
+        font_root,
+        Some(options),
+        control,
+    )?;
+    if crop == [0, 0, full.width, full.height] {
+        return Ok(full);
+    }
+    let [width, height] = [crop[2] - crop[0], crop[3] - crop[1]];
+    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in crop[1]..crop[3] {
+        control.check()?;
+        let offset = (y as usize * full.width as usize + crop[0] as usize) * 4;
+        rgba.extend_from_slice(&full.rgba[offset..offset + width as usize * 4]);
+    }
+    Ok(Rasterized {
+        width,
+        height,
+        rgba,
+    })
+}
+fn tiled_region(prepared: &prepared::Prepared, crop: [u32; 4]) -> Result<Rasterized, Error> {
+    let [width, height] = [crop[2] - crop[0], crop[3] - crop[1]];
+    let mut rgba = vec![0; width as usize * height as usize * 4];
+    let mut consume = |origin: [u32; 2], size: [u32; 2], values: &[f64]| {
+        for y in origin[1].max(crop[1])..(origin[1] + size[1]).min(crop[3]) {
+            for x in origin[0].max(crop[0])..(origin[0] + size[0]).min(crop[2]) {
+                let i =
+                    ((y - origin[1]) as usize * size[0] as usize + (x - origin[0]) as usize) * 4;
+                let p: &[f64; 4] = values[i..i + 4].try_into().unwrap();
+                let bytes = p.map(|v| (v * 255.0).round() as u8);
+                let at = ((y - crop[1]) as usize * width as usize + (x - crop[0]) as usize) * 4;
+                rgba[at..at + 4].copy_from_slice(if bytes[3] == 0 { &[0; 4] } else { &bytes });
+            }
+        }
+        Ok(())
+    };
+    if crop
+        == [
+            0,
+            0,
+            prepared.sampling.output[0],
+            prepared.sampling.output[1],
+        ]
+    {
+        prepared.visit(&mut consume)?;
+    } else {
+        prepared.visit_region(crop, &mut consume)?;
+    }
+    Ok(Rasterized {
+        width,
+        height,
+        rgba,
+    })
 }
 /// Straight normalized samples before display-byte quantization.
 pub struct SampleRaster {
@@ -1557,6 +1677,7 @@ pub(crate) fn plan_artwork_masks(
             world,
             instance,
             Resources {
+                member_knockout: false,
                 spatial: None,
                 control: crate::control::Control::default(),
                 objects: BTreeMap::new(),
@@ -1634,11 +1755,13 @@ impl ArtworkMaskPlan {
                     artwork_masks: &no_nested_masks,
                     control: control.unwrap_or(&instance_resources.control),
                 },
+                None,
             )?;
             if let Some(control) = control {
                 control.check()?;
             }
-            let coverage = if !mask.clip_region {
+            let backdrop = mask.backdrop_gray();
+            let mut coverage: Vec<f64> = if !mask.clip_region {
                 rgba.as_chunks::<4>()
                     .0
                     .iter()
@@ -1660,11 +1783,18 @@ impl ArtworkMaskPlan {
                     .0
                     .iter()
                     .zip(region.data())
-                    .map(|(p, &c)| mask.scalar(p) * c as f64 / 255.0)
+                    .map(|(p, &c)| {
+                        (mask.scalar(p) * f64::from(c) + backdrop * f64::from(255 - c)) / 255.0
+                    })
                     .collect()
             } else {
-                vec![0.0; count as usize]
+                vec![backdrop; count as usize]
             };
+            if let Some(form) = mask.pdf_form {
+                for sample in &mut coverage {
+                    *sample = form.apply(*sample);
+                }
+            }
             values.insert(id.clone(), coverage);
         }
 

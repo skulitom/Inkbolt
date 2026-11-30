@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from test_cli import EXE,ROOT
 sys.path.insert(0,str(ROOT/'tools'))
-from agent_benchmark import run_task
+from benchmark_reference_checks import reference_task
 from benchmark_print import fixture,solve,judge,PROMPT,source_document,expected_picture,retained_print_file,print_files,native_inks,profile_identities
 from benchmark_baseline_print import manifest,judge_print,page_geometry
 from benchmark_driver import run_external_task,workspace_files
@@ -48,16 +48,11 @@ class PrintBenchmarkTests(unittest.TestCase):
         case.call=original
         return case
 
-    def test_original_outcomes_on_cli_and_mcp_with_separated_solver(self):
-        for transport in ('cli','mcp'):
-            with self.subTest(transport=transport),tempfile.TemporaryDirectory() as directory:
-                row=run_task(EXE,Path(directory)/'reference','B14',1,transport)
-                self.assertEqual(row['status'],'passed',row)
-                self.assertEqual((row['engine_commands'],row['judge_engine_commands']),(7,9))
-                self.assertEqual({c['name'] for c in row['checks']},set(CHECKS['B14'])|{'source-preservation'})
-                self.assertTrue(row['judge_separated']);self.assertGreater(row['first_verified_preview_seconds'],0)
-                self.assertEqual(row['sources'],{'original-rgb.icc':'ae8f979d6718a08dd8b9526c965263444caa8b7e1b7c0f8a12ebba9c76365c98',
-                    'original-cmyk.icc':'5ba4f5f0eb525b7dbc622b4aa51c27cc32676648a581a4f2a5fe4949d4375a58'})
+    @reference_task('B14')
+    def test_original_outcomes_on_cli_and_mcp_with_separated_solver(self, row):
+        self.assertEqual((row['engine_commands'],row['judge_engine_commands']),(7,9))
+        self.assertEqual(row['sources'],{'original-rgb.icc':'ae8f979d6718a08dd8b9526c965263444caa8b7e1b7c0f8a12ebba9c76365c98',
+            'original-cmyk.icc':'5ba4f5f0eb525b7dbc622b4aa51c27cc32676648a581a4f2a5fe4949d4375a58'})
 
     def test_independent_names_and_source_pass_without_solver_result_access(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -96,13 +91,32 @@ class PrintBenchmarkTests(unittest.TestCase):
                     expected='editable-print-source' if fault in ('geometry','profile','ink') else 'print-preview' if fault=='pixels' else 'declared-losses'
                     self.assertIn(expected,[c['name'] for c in case.checks if c['status']=='fail'],case.checks)
 
+    def test_equivalent_default_fields_reopen_as_the_saved_print_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            case=self.prepare(Path(directory)/'print')
+            path=case.root/'editable.json'
+            doc=json.loads(path.read_bytes())
+            for item in doc['items'][1:]:
+                for field in ('visible','locked','transform','name'):
+                    del item[field]
+                del item['content']['fill_rule']
+                item['content']['fill']['overprint']='knockout'
+            del doc['swatches']['process']['definition']['color']['encoding']['untagged']
+            del doc['swatches']['spot']['definition']['alternate']['encoding']['untagged']
+            path.write_text(json.dumps(doc),encoding='utf8')
+            delivered_bytes=path.read_bytes()
+            case.results.clear();case.begin_judging();judge(case)
+            self.assertEqual(case.finish()['status'],'passed')
+            self.assertEqual(path.read_bytes(),delivered_bytes)
+
     def test_external_capture_rejudges_after_original_workspace_moves(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);configuration=driver('--custom-session-store','--custom-receipt-store',
-                '--print-labels','--print-delivery-folder','--print-extra-losses','--preview-usage')
+                '--print-labels','--print-delivery-folder','--print-extra-losses','--file-preview-events')
             row=run_external_task(EXE,root/'live','B14',1,'model',configuration)
             self.assertEqual(row['status'],'passed',row);before=workspace_files(root/'live/workspace')
-            self.assertEqual(row['first_verified_preview_seconds'],.5)
+            self.assertEqual((row['client_event_preview_file'],row['first_verified_preview_seconds']),
+                             ('print output/preview.png',.75))
             self.assertFalse((root/'live/workspace/print.pdf').exists())
             snapshot=json.loads((root/'live/workspace/print output/editable.json').read_bytes())
             self.assertEqual({key:value['name'] for key,value in snapshot['swatches'].items()},
@@ -114,7 +128,8 @@ class PrintBenchmarkTests(unittest.TestCase):
             (root/'live').rename(root/'moved')
             imported=run_external_task(EXE,root/'import','B14',1,'model',configuration,import_source=root/'moved')
             self.assertEqual(imported['status'],'passed',imported);self.assertFalse(imported['model_trials'])
-            self.assertEqual(imported['first_verified_preview_seconds'],.5)
+            self.assertEqual((imported['client_event_preview_file'],imported['first_verified_preview_seconds']),
+                             ('print output/preview.png',.75))
             self.assertEqual(before,workspace_files(root/'moved/workspace'));self.assertEqual(before,workspace_files(root/'import/workspace'))
 
     def test_custom_history_and_receipt_stores_must_be_unique_and_intact(self):

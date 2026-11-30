@@ -268,6 +268,17 @@ fn align_generated_profile(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     output[84..100].fill(0); // ICC permits an unset profile ID; receipts use SHA-256.
     Ok(output)
 }
+/// A PDF RGB blending space needs a conversion in both directions.
+pub(crate) fn rgb_blending_endpoint(profile: &Profile) -> Result<device::Endpoint, Error> {
+    let encoding = device::Endpoint {
+        space: device::Space::Rgb,
+        profile: Some(profile.clone()),
+        untagged: device::Untagged::Reject,
+    };
+    device::Connection::new(&encoding, &encoding, Intent::RelativeColorimetric)?;
+    Ok(encoding)
+}
+
 pub fn validate_destination(profile: &Profile) -> Result<(), Error> {
     let (_, dest) = resolve(profile)?;
     transform(&working()?, &dest)?;

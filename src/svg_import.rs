@@ -908,6 +908,8 @@ impl Importer<'_> {
             text_ranges,
         });
         self.document.items.push(Item {
+            pdf_blending_profile: None,
+            pdf_device_blending_space: None,
             hdr_grade: None,
             pixel_warp: None,
             metadata: None,
@@ -917,6 +919,7 @@ impl Importer<'_> {
             locked: false,
             opacity,
             fill_opacity: 1.0,
+            knockout_target: Default::default(),
             coverage: crate::coverage::Mode::Smooth {},
             effects: Vec::new(),
             blend: BlendMode::Normal,

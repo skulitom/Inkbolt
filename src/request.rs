@@ -1,6 +1,6 @@
 //! Shared JSON preparation for CLI and stdio. The typed snapshot API remains available.
 use crate::{
-    Error, Request,
+    Error,
     control::{Control, Options},
     schema,
     sessions::{self, Resources},
@@ -126,20 +126,33 @@ pub(crate) fn describe_arguments(schema: &mut Value) {
     }
 }
 
-fn merge_resources(value: &mut Value, resources: &Resources) {
+fn inherited_root(root: &Option<PathBuf>) -> Result<Value, Error> {
+    if let Some(path) = root {
+        sessions::require_local_binding(path)?;
+    }
+    Ok(json!(root))
+}
+
+fn merge_resources(value: &mut Value, resources: &Resources) -> Result<(), Error> {
     if let Some(object) = value.as_object_mut() {
         for (name, root) in [
             ("asset_root", &resources.asset_root),
             ("font_root", &resources.font_root),
         ] {
             if !object.contains_key(name) {
-                object.insert(name.into(), json!(root));
+                object.insert(name.into(), inherited_root(root)?);
             }
         }
     }
+    Ok(())
 }
 
-fn bind(value: &mut Value, argument_schema: &Value, field: &str, resources: &Resources) {
+fn bind(
+    value: &mut Value,
+    argument_schema: &Value,
+    field: &str,
+    resources: &Resources,
+) -> Result<(), Error> {
     let nested = match field {
         "before" => Some("before_resources"),
         "after" => Some("after_resources"),
@@ -148,17 +161,18 @@ fn bind(value: &mut Value, argument_schema: &Value, field: &str, resources: &Res
     };
     if let Some(name) = nested {
         let object = value.as_object_mut().unwrap();
-        merge_resources(object.entry(name).or_insert_with(|| json!({})), resources);
+        merge_resources(object.entry(name).or_insert_with(|| json!({})), resources)?;
     } else if field == "document" {
         for (name, root) in [
             ("asset_root", &resources.asset_root),
             ("font_root", &resources.font_root),
         ] {
             if argument_schema["properties"].get(name).is_some() && value.get(name).is_none() {
-                value[name] = json!(root);
+                value[name] = inherited_root(root)?;
             }
         }
     }
+    Ok(())
 }
 
 pub fn execute(
@@ -176,6 +190,11 @@ pub fn execute(
         ));
     }
     let response_mode = crate::responses::take(&mut value)?;
+    let review = crate::responses::ReviewOutput::take(&mut value, workspace)?;
+    let command = value
+        .get("command")
+        .and_then(Value::as_str)
+        .ok_or_else(diagnostics::command_name_required)?;
     // Inline requests without a workspace need no generated schema or path preparation.
     let has_reference = value.as_object().is_some_and(|object| {
         object
@@ -183,16 +202,12 @@ pub fn execute(
             .any(|field| field.get("session_id").is_some() || field.get("file_path").is_some())
     });
     if workspace.is_none() && !has_reference {
-        let command = diagnostics::command(&value);
-        let request = serde_json::from_value(value)
-            .map_err(|cause| diagnostics::invalid_arguments(command.as_deref(), cause))?;
-        return crate::responses::execute(request, context, response_mode);
+        let command = (command.len() <= crate::limits::schema::MAX_SELECTOR_BYTES)
+            .then(|| command.to_owned());
+        let request = diagnostics::decode(value, command.as_deref())?;
+        return crate::responses::execute(request, context, response_mode, review);
     }
-    let command = value
-        .get("command")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("A command name is required"))?
-        .to_owned();
+    let command = command.to_owned();
     let argument_schema =
         schema::request_variant(&command).ok_or_else(|| invalid("Unknown command"))?;
     let mut context = context.in_workspace(workspace);
@@ -276,7 +291,7 @@ pub fn execute(
             context.check()?;
         }
         value[&field] = json!(state.document);
-        bind(&mut value, argument_schema, &field, &state.resources);
+        bind(&mut value, argument_schema, &field, &state.resources)?;
     }
     if let Some(w) = workspace {
         // Missing resource containers also receive defaults; explicit null is left for type validation.
@@ -296,9 +311,8 @@ pub fn execute(
             ),
         ));
     }
-    let request: Request = serde_json::from_value(value)
-        .map_err(|cause| diagnostics::invalid_arguments(Some(&command), cause))?;
-    let mut result = crate::responses::execute(request, &context, response_mode)?;
+    let request = diagnostics::decode(value, Some(&command))?;
+    let mut result = crate::responses::execute(request, &context, response_mode, review)?;
     if let Some(w) = workspace
         && command == "capabilities"
     {

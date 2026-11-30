@@ -20,6 +20,7 @@ pub mod diff;
 pub mod dimensions;
 pub mod edit;
 pub mod effects;
+pub mod eps_import;
 pub mod filters;
 mod finite;
 pub mod fonts;
@@ -48,10 +49,12 @@ pub mod metadata;
 pub mod model;
 mod native_pixels;
 pub mod objects;
+mod page_placement;
 pub mod paint;
 pub mod path_text;
 pub mod paths;
 pub mod pdf;
+pub mod pdf_import;
 pub mod pixel_brush;
 pub mod pixel_warps;
 pub mod prepress;
@@ -187,6 +190,10 @@ pub enum Request {
         control: control::Options,
         #[serde(default)]
         text_fonts: Option<layered::TextFonts>,
+        #[serde(default)]
+        storage: Option<sample_import::NativeStore>,
+        #[serde(default)]
+        resource_profile: model::ResourceProfile,
     },
     #[serde(rename = "assist.segment")]
     AssistSegment {
@@ -418,15 +425,47 @@ pub enum Request {
         #[serde(default)]
         control: control::Options,
     },
+    #[serde(rename = "eps.import")]
+    EpsImport {
+        id: String,
+        source_path: PathBuf,
+        color_policy: vector_native::ColorPolicy,
+        #[serde(default)]
+        resource_profile: model::ResourceProfile,
+        #[serde(default)]
+        control: control::Options,
+    },
+    #[serde(rename = "pdf.import")]
+    PdfImport {
+        id: String,
+        source_path: PathBuf,
+        /// Zero-based index in the PDF page tree.
+        #[serde(default)]
+        page_index: usize,
+        /// Return one movable frame clipped to the selected page.
+        #[serde(default)]
+        as_placement: bool,
+        #[serde(default)]
+        font_bindings: Vec<pdf_import::FontBinding>,
+        #[serde(default)]
+        font_root: Option<PathBuf>,
+        color_policy: vector_native::ColorPolicy,
+        #[serde(default)]
+        resource_profile: model::ResourceProfile,
+        #[serde(default)]
+        control: control::Options,
+    },
     #[serde(rename = "capabilities")]
     Capabilities {},
     #[serde(rename = "schema")]
     Schema {},
     #[serde(rename = "schema.lookup")]
     SchemaLookup {
-        /// Command name, shared type alias, or index to discover available names.
+        /// Command name, shared type alias, index, command.fields or operation.fields.
         name: String,
-        /// A listed variant/definition, or nested components separated by /; use an outline variant's select value.
+        /// Field (field:NAME), variant or definition. Join nested components with /.
+        /// For command.fields, choose a family or a command. Use field:COMMAND for an exact name.
+        /// For operation.fields, supply a case-sensitive substring of the edit name.
         select: Option<String>,
         /// Return the complete schema even when it exceeds the outline budget.
         #[serde(default)]
@@ -636,6 +675,7 @@ pub enum Request {
         session_root: PathBuf,
         session_id: String,
         after_revision: Option<u64>,
+        #[schemars(range(min = 1, max = limits::sessions::MAX_PAGE_RECEIPTS))]
         limit: usize,
     },
     #[serde(rename = "session.verify")]
@@ -870,6 +910,10 @@ pub enum Request {
         mode: booleans::Mode,
         #[serde(default = "booleans::default_tolerance")]
         curve_tolerance: f64,
+        #[serde(default, skip_serializing_if = "crate::booleans::Precision::is_auto")]
+        precision: crate::booleans::Precision,
+        #[serde(default)]
+        output: crate::booleans::Output,
     },
     #[serde(rename = "document.select")]
     Select {
@@ -1074,6 +1118,8 @@ fn capability_report() -> Value {
         "mesh.inspect",
         "svg.import",
         "vector.import",
+        "pdf.import",
+        "eps.import",
         "document.boolean",
         "channel.export",
         "document.diff",
@@ -1280,7 +1326,7 @@ fn capability_report() -> Value {
         "measurements":{"source":"scale_one_rgba8_composite","histogram_bins":256,"weight_denominator":65025,"selection":true,"alpha_policies":["ignore","exclude_transparent","weight"]},
         "work_paths":{"document_kinds":["vector","raster"],"printing":false,"coverage":"f64_monotone_cubic_roots_256_subrows_gray8","vector_mask_coverage":"tiny_skia_f32_gray8","selection":"copied_world_geometry","vector_mask":"independent_item_local_clip_copy","source_appearance":"ignored_including_ancestor_effects","compound_operations":"document.boolean_with_existing_curve_certificate_limits","snapshot_persistence":true},
         "paths":{"indexing":"revision_scoped_command_indices","split":"de_casteljau_exact_up_to_f64_roundoff","join":["exact_coincident","explicit_bridge"],"reverse":"selected_contours_preserve_closed_seam","simplify":true,"primitive_corners":"normalized_quarter_cubics","ellipse_conversion":"four_cubic_approximation"},
-        "booleans":{"command":"document.boolean","modes":["union","intersection","difference","xor"],"output":"root_coordinate_nonzero_polygon_or_null","arithmetic":"exact_rational_arrangement_then_checked_f64_vertices","curve_model":"bounded_chords_with_exact_topology_certificate","curve_tolerance":[0,limits::booleans::MAX_CURVE_TOLERANCE],"default_curve_tolerance":limits::booleans::DEFAULT_CURVE_TOLERANCE,"curve_coincidence":"exact_noncollinear_polynomial_affine_parameter_normalization","curve_subdivision":"invariant_within_operand_for_exact_encoded_polynomials","curve_topology":"certified_simultaneous_deformation_or_explicit_failure","curve_contacts":"verified_rational_resultants_and_quadratic_parameter_nodes_with_rational_junctions","curve_contact_root_search_depth":limits::booleans_topology_algebraic_roots::MAX_ROOT_DEPTH,"curve_contact_polynomial_coefficient_bits":limits::booleans_topology_algebraic_roots::MAX_COEFFICIENT_BITS,"curve_quadratic_predicates":"exact_signs_across_two_real_quadratic_fields","curve_contacts_remaining":"non_rational_fixed_world_junctions_and_uncertified_deformations_remain_explicit_failures","analytic_ellipses":"explicit_path_conversion_required","source_mutation":false},
+        "booleans":{},
         "curve_simplification":{"space":["local","world"],"deviation":"exact_rational_bernstein_control_bound","topology":"monotone_swept_hulls_disjoint_except_fixed_shared_endpoints","scope":"compound_path_including_fill_closure","unproven_candidates":"retained_with_reasons","receipt":"per_reduction_exact_bound_and_parameter_map"},
         "channels":{"storage":"canvas_gray8","nonprinting":true,"roles":["alpha","spot"],"components":["red","green","blue","alpha","luma"],"calculations":["copy","add","subtract","difference","multiply","screen","minimum","maximum","average"],"spot_identity":"unique_ink_id_with_alternate_srgb_and_exact_tint_coverage","export":"gray_or_alternate_ink_preview_png_with_metadata"},
         "selection_analysis":{"source":"scale_one_rgba8_composite","distance":"maximum_absolute_component_difference","components":["rgb","rgba"],"methods":["color_range","connected","edge"],"connectivity":["four","eight"],"edge":"color_gated_triangular_integer_weights_then_levels"},
@@ -1289,6 +1335,7 @@ fn capability_report() -> Value {
         "session_contract":{"storage_version":sessions::STORE_VERSION,"supported_storage_versions":sessions::SUPPORTED_STORE_VERSIONS,"backend":"sqlite_rollback_full_sync","parent_directory_aliases":true,"database_symlinks":false,"conflicts":"expected_revision","retry":"original_receipt_and_document","history":"immutable_states_no_eviction","resources":"external_explicit_roots","cancellation":"cooperative_precommit","export":"read_document_then_export_returned_snapshot"},
         "unsupported":unsupported,
     });
+    capabilities["booleans"] = json!({"command":"document.boolean","modes":["union","intersection","difference","xor"],"output":"root_coordinate_nonzero_path_or_null","arithmetic":"exact_rational_arrangement_then_checked_f64_vertices","curve_model":"exact_certified_chords_or_declared_tolerance_snap","curve_tolerance":[0,limits::booleans::MAX_CURVE_TOLERANCE],"default_curve_tolerance":limits::booleans::DEFAULT_CURVE_TOLERANCE,"curve_coincidence":"exact_noncollinear_polynomial_affine_parameter_normalization","curve_subdivision":"invariant_within_operand_for_exact_encoded_polynomials","curve_topology":"exact_mode_certified_simultaneous_deformation;tolerance_mode_snapped_arrangement","curve_contacts":"verified_rational_resultants_and_quadratic_parameter_nodes_with_rational_junctions","curve_contact_root_search_depth":limits::booleans_topology_algebraic_roots::MAX_ROOT_DEPTH,"curve_contact_polynomial_coefficient_bits":limits::booleans_topology_algebraic_roots::MAX_COEFFICIENT_BITS,"curve_quadratic_predicates":"exact_signs_across_two_real_quadratic_fields","curve_contacts_remaining":"non_rational_fixed_world_junctions_and_uncertified_deformations_require_tolerance_or_fail","analytic_ellipses":"auto_and_tolerance_expand_four_cubics_with_separate_world_error;exact_requires_explicit_conversion","precision":["exact","auto","tolerance"],"default_precision":"auto","tolerance_model":"canonical_rational_flattening_then_dyadic_snapping_and_exact_arrangement","tolerance_source_topology_preserved":false,"auto_curve_work":limits::booleans::AUTO_CURVE_WORK,"maximum_output_snap_passes":limits::booleans::MAX_OUTPUT_SNAP_PASSES,"source_mutation":false});
     capabilities["filters"].as_object_mut().unwrap().extend(json!({
         "trajectory_samples_default": limits::filters::DEFAULT_TRAJECTORY_SAMPLES,
         "directional_angle_degrees": [-i64::from(limits::filters::MAX_ANGLE_DEGREES), limits::filters::MAX_ANGLE_DEGREES],
@@ -1313,7 +1360,16 @@ fn capability_report() -> Value {
     capabilities["work_paths"]["compound_operations"] = json!(
         "retained_union_intersection_difference_xor;membership_before_coverage;independent_source_copies"
     );
+    capabilities["booleans"]["output_formats"] = json!({"default":booleans::Output::default(),"choices":["polygon","curves"],"curves":"source_subcurves_with_certified_rounded_topology_and_reported_deviation","curve_area":"curve_output.signed_area_exact","transverse_junctions":"bounded_source_parameter_enclosures_with_shared_correctly_rounded_vertex","snap_handle_retry":"linear_interpolation_of_snapped_endpoint_offsets","snap_chord_subdivision":"bisect_conflicting_source_intervals_and_reference_chords","unresolved":"explicit_refusal","historical_session_default":"polygon"});
+    capabilities["booleans"]["spatial_evaluation"] = json!({"bounds":"exact_rational_closed_boxes_in_balanced_tree","candidates":"curve_contacts_line_intersections_face_rays_winding_and_output_certification","work":"index_build_comparisons_node_visits_and_exact_predicates_share_total_budget","dense_inputs":"remain_subject_to_atom_and_work_limits"});
+    capabilities["booleans"]["maximum_quadratic_directions"] =
+        json!(limits::booleans_topology_algebraic::MAX_QUADRATIC_DIRECTIONS);
+    capabilities["booleans"]["edit"] = json!({"operation":"boolean","result":"new_root_item_or_no_item_when_empty","paint":"explicit_fill","sources":["keep","hide","remove"],"default_sources":"keep","geometry_solver":"same_as_document.boolean","locks":"source_mutations_check_ancestors_and_dependents","atomic":true,"history":"normal_edit_proposals_receipts_undo_redo","details":"numerical_evidence_without_duplicate_geometry"});
     capabilities["work_paths"]["compound"] = json!({"combine":"work_path_combine","edit":"path_component","geometry":"compound","max_leaves":work_paths::MAX_COMPONENTS,"max_depth":work_paths::MAX_COMPONENT_DEPTH,"operands_per_operation":[2,limits::work_paths::MAX_OPERANDS],"bounds":"union_of_operand_geometry_not_tight_filled_result","vector_mask_coverage":"shared_f64_region_scanlines_gray8","clip_pixel_limit":selections::MAX_PIXELS,"flattened_boolean":"separate_document.boolean_contract","unsupported":["painted_compound_vector_content","implicit_polygonal_expansion","direct_svg_pdf_active_compound_clips"]});
+    capabilities["fill_edit"] = json!({
+        "operation":"fill","targets":["vector","fill"],
+        "vector":"sets_fill_only","dithering":"procedural_fill_layers_only"
+    });
     capabilities["sample_profiles"]["builtin_definition_revision"] =
         json!("0.73_D50_media_white_Bradford_D65_to_D50");
     capabilities["sample_profiles"]["precision"] = json!(
@@ -1324,9 +1380,91 @@ fn capability_report() -> Value {
         .as_array_mut()
         .unwrap()
         .push(json!("pdf_native_paths_and_pages"));
-    capabilities["supported"]["text"]["pdf"] = json!("outlines");
-    capabilities["pdf"] = json!({"version":"1.7;2.0_for_managed_colour_or_calibrated_page","format":"pdf","page_selection":"pdf_options.artboards_all_ids_or_range;omitted_canvas","scale":1,"physical_units":"72_points_per_inch_from_document_resolution","boxes":["MediaBox","CropBox","BleedBox","TrimBox"],"bleed":"pdf_options.include_bleed_requires_artboards","coordinates":"bottom_left_pdf_user_units","user_unit":format!("ceil_largest_physical_dimension_divided_by_{}_minimum_1", limits::pdf::MAX_PAGE_COORDINATE),"maximum_user_unit":limits::pdf::MAX_USER_UNIT,"maximum_page_coordinate":limits::pdf::MAX_PAGE_COORDINATE,"pages":boards::MAX_ARTBOARDS,"path_commands":pdf::MAX_COMMANDS,"objects":pdf::MAX_OBJECTS,"image_pixels":pdf::MAX_IMAGE_PIXELS,"output_bytes":publish::MAX_OUTPUT_BYTES,"text":"outlined_variable_and_shaped_glyphs_no_font_embedding_or_search","color":"pdf_options.color:display_DeviceRGB_or_native_inks_DeviceCMYK_blending","paints":["solid","axial_pad_srgb_constant_alpha","radial_pad_srgb_constant_alpha"],"images":"verified_crops_nearest_rgb_with_gray8_soft_mask","groups":"normal_isolated_or_pass_through_no_knockout","clips":"geometric_and_frame","strokes":"shared_generated_outlines","metadata":"selected_page_public_or_strip_packets_in_RDF_XML","output_profile":"explicit_RGB_ICCBased_page_and_isolated_groups;DefaultRGB_srgb;PDF2_BPC_OFF","unsupported":["non_normal_blends","knockout","effects","filters","dissolve","pixel_warps","layer_clipping","active_opacity_and_artwork_masks","adjustments","dither","other_gradient_semantics","non_nearest_images","editable_reimport","encapsulated_pages"],"publication":"create_only_after_complete_export"});
+    capabilities["supported"]["text"]["pdf"] =
+        json!("outlines_by_default_or_embedded_searchable_text");
+    capabilities["pdf"] = json!({"version":"1.7;2.0_for_managed_colour_calibrated_page_color_burn_dodge_or_independent_knockout_fields","format":"pdf","page_selection":"pdf_options.artboards_all_ids_or_range;omitted_canvas","scale":1,"physical_units":"72_points_per_inch_from_document_resolution","boxes":["MediaBox","CropBox","BleedBox","TrimBox"],"bleed":"pdf_options.include_bleed_requires_artboards","coordinates":"bottom_left_pdf_user_units","user_unit":format!("ceil_largest_physical_dimension_divided_by_{}_minimum_1", limits::pdf::MAX_PAGE_COORDINATE),"maximum_user_unit":limits::pdf::MAX_USER_UNIT,"maximum_page_coordinate":limits::pdf::MAX_PAGE_COORDINATE,"pages":boards::MAX_ARTBOARDS,"path_commands":pdf::MAX_COMMANDS,"objects":pdf::MAX_OBJECTS,"image_pixels":pdf::MAX_IMAGE_PIXELS,"output_bytes":publish::MAX_OUTPUT_BYTES,"text":"outlines_by_default_or_pinned_font_instances_with_unicode_mappings","color":"pdf_options.color:display_DeviceRGB;native_inks_DeviceCMYK_blending;native_inks_ungrouped_without_page_blending_space","paints":["solid","axial_pad_srgb_constant_alpha","radial_pad_srgb_constant_alpha","axial_pad_srgb_varying_alpha","radial_pad_srgb_varying_alpha"],"images":"verified_crops_nearest_rgb_with_gray8_soft_mask","groups":"isolated_pass_through_and_bounded_RGB_or_native_CMYK_knockout","display_blend_modes":blending::MODES.iter().filter(|mode| pdf::blend_name(**mode).is_some()).collect::<Vec<_>>(),"clips":"geometric_and_frame","strokes":"registration_centerlines_or_generated_outlines","metadata":"selected_page_public_or_strip_packets_in_RDF_XML","output_profile":"explicit_RGB_ICCBased_page;optional_per_isolated_group_or_frame_profile;DefaultRGB_srgb;PDF2_BPC_OFF","unsupported":["nonstandard_blends","non_normal_blends_with_native_inks_or_nonworking_profiles","knockout_with_calibrated_native_inks_or_nonworking_RGB","effects","filters","dissolve","pixel_warps","layer_clipping","adjustments","dither","other_gradient_semantics","non_nearest_images","general_editable_reimport","embedding_original_page_program_bytes"],"publication":"create_only_after_complete_export"});
+    capabilities["pdf"]["text_delivery"] = json!({
+        "option":"pdf_options.text","default":"outlines","modes":["outlines","searchable","require_searchable"],
+        "scope":"vector_pages","embedded":["static_truetype","static_cff","variable_truetype_as_static_subsets","cff2_as_static_truetype_subsets"],
+        "variable_truetype":"static_outlines_and_advances;one_subset_per_used_font_and_design_coordinates_per_page;requires_subset_permission",
+        "cff2":{"source":"static_or_variable_monochrome_cubic_outlines","embedding":"static_truetype_subset_at_shaped_coordinates","requires_subsetting_permission":true,"maximum_curve_error_per_axis_font_units":limits::pdf::MAX_CFF2_CURVE_ERROR},
+        "mapping":"positioned_glyphs_with_source_unicode;left_to_right_including_ligatures;unidirectional_right_to_left_lines_with_one_glyph_per_letter",
+        "word_selection":"page_characters_use_ToUnicode;composed_text_operators_carry_ActualText;gradient_paths_use_outer_character_mapping;CFF_CID_aliases_share_one_program_with_separate_encodings;marked_vector_pages_retain_selection_offsets",
+        "right_to_left":{"selection":"one_text_object_per_horizontal_line;independent_glyph_compositing","source":"strong_R_or_AL_scalars_with_single_interior_spaces","fallback":["mixed_direction_line","bidi_controls_or_other_source_characters","complex_clusters","nonhorizontal_or_reflected_line","custom_tracking_or_shifted_glyphs","named_ink"]},
+        "multiple_glyphs_per_cluster":"one_searchable_character_draws_positioned_embedded_glyphs;straight_or_curved_baseline;rgb8_or_precise_rgba_with_per_glyph_opacity",
+        "gradient_text":"axial_or_radial_pad_srgb;positioned_Type3_color_glyphs_with_source_unicode_and_pinned_font_programs;per_component_stop_opacity",
+        "permissions":"installable_or_editable;subset_when_permitted;whole_standalone_static_font_when_subsetting_is_forbidden",
+        "fallback":"searchable_outlines_unadmitted_text_items_and_counts_reasons;require_searchable_fails_before_publication",
+        "receipt":"pdf.text_delivery","editable_source":"snapshot_and_pinned_fonts"
+    });
+    capabilities["eps"] = json!({
+        "command":"eps.import","version":"EPSF-3.0","format":"ASCII",
+        "bounds":"header_BoundingBox_optional_contained_HiResBoundingBox","source_bytes":svg_import::MAX_BYTES,
+        "colors":["setgray","setrgbcolor","setcmykcolor"],"process_color":"editable_native_CMYK_on_process_only_drawings",
+        "operators":["newpath","moveto","rmoveto","lineto","rlineto","curveto","rcurveto","closepath","fill","eofill","rectfill","gsave","grestore","translate","scale","rotate","showpage"],
+        "placement":{"root":"placement.item_id","units":"points","operation":"transfer","clip":"declared_bounds"},
+        "unsupported":["procedures","external_resources","binary_sections","strokes","fonts","images","internal_clip_paths","mixed_CMYK_and_display_fills"]
+    });
+    capabilities["pdf"]["editable_import"] = json!({
+        "command":"pdf.import","selection":"one_page_by_zero_based_index",
+        "registration":{"colorant":"All","alternate":"linear_DeviceCMYK_paper_to_full_on_each_channel","stroke_operators":["CS","SC","SCN","w","J","j","M","S","s"],"storage":"editable_centerline_width_cap_join_miter_and_tint;fill_or_stroke_color.registration","delivery":"reuse_page.pdf_options;document.prepress_addresses_every_prepared_plate","preview":"neutral_working_RGB","unsupported":["hairline","dashed_input","translucent_stroke","stroke_overprint","untagged_DeviceRGB_page_group_with_registration"]},
+        "colors":"device_gray_and_rgb_as_encoded_srgb","paint":"editable_line_and_cubic_fills_and_registration_strokes",
+        "graphics_state_mask":{"modes":["Alpha","DeviceGray_Luminosity"],"luminosity_backdrop":"unit_gray_composited_before_transfer_inside_and_outside_the_form","source":"editable_vector_fills_clips_and_forms","owners":["vector_paint","transparency_group"],"space":"form_matrix_at_gs","transfer":["identity","proportional_unit_ramp","bounded_uniform_opacity_backdrop_survival"],"unsupported":["nested_masks","image_or_text_mask_sources","arbitrary_transfer_functions"]},
+        "device_fill_color_in_path":{"operators":["g","rg","k"],"receipt":"page.device_fill_color_in_path"},
+        "as_placement":{"root":"placement.item_id","units":"points","clip":"rotated_crop_intersect_media","operation":"transfer","pdf_delivery":"use_receiving_sheet_page.pdf_options_after_transfer","placed_cmyk_form_crop":"axis_aligned_form_bbox_on_native_ink_sheets_without_knockout_or_external_backdrop"},
+        "print_fills":{"spaces":["DeviceCMYK","DeviceN_ordered_process_subset","Separation_with_DeviceCMYK_alternate","Separation_with_ICCBased_alternate"],"tint":"linear_paper_to_full_ink;Type_2_or_proven_linear_Type_4","max_calculator_bytes":limits::vector_native_pdf_read::MAX_TINT_FUNCTION_BYTES,"page":"normal_process_and_spot_fills;fill_and_group_opacity_require_DeviceCMYK_page_group;no_RGB_groups","overprint":"normal_paths;OP_op_OPM_0_or_1;DeviceCMYK_overprint_requires_opaque_unfaded_nonisolated_context","explicit_process_plates":{"colorants":"ordered_unique_nonempty_CMYK_subset","alternate":"DeviceCMYK_with_unit_domain_and_range;Type_4_zero_insertion","requires":"nonstroking_overprint","storage":"named_paint.overprint.process_plates_in_CMYK_order","zero":"selected_plate_receives_zero;unselected_plate_retains_underlying_ink"},"translucent_overprint":"explicit_process_plates_or_device_alternate_spot_on_DeviceCMYK_page;isolated_and_faded_forms_supported","storage":"editable_named_swatches;source_spot_colorant_preserved","export":"reuse_page.pdf_options_for_standalone_or_destination_sheet","display_preview":"requires_explicit_color_conversion_or_preview"},
+        "rgb_blending":{"page":"document.output_profile","isolated_form_or_placement_frame":"item.pdf_blending_profile","source_rgb":"resource_scoped_ICCBased_DefaultRGB_for_process_indexed_and_spot_alternates","delivery":"reuse_page.pdf_options","preview":"working_sRGB","unsupported":["nonisolated_change_of_blending_profile","non_normal_blends","knockout","DefaultGray","DefaultCMYK","nonworking_DefaultRGB_image_samples"]},
+        "profiled_fills":{"space":"ICCBased","source_channels":["Gray","RGB","CMYK"],"range":"unit_per_channel","alternate":"absent_or_matching_device_space","storage":"exact_ICC_bytes_components_rendering_intent_and_black_point_policy","rendering_intent":["RelativeColorimetric","AbsoluteColorimetric","Perceptual","Saturation"],"black_point":["inherited","PDF_2_0_OFF","PDF_2_0_Default"],"spot_alternates":{"spaces":["Gray","RGB","CMYK"],"tint":"linear_native_paper_to_full_ink;Type_2;bounded_Type_4_with_CMYK","plate":"source_colorant","per_paint":"profile_policy.intent_and_pdf_black_point"},"ungrouped":"opaque_normal_vector_fills_and_text;inherited_form_blending_spaces","delivery":"reuse_page.pdf_options;native_inks_or_native_inks_ungrouped","unsupported":["profiled_process_overprint","ICCBased_image_planes"]},
+        "indexed_fills":{"base":["DeviceGray","DeviceRGB"],"entries":256,"lookup":["literal_string","hex_string","raw_stream","FlateDecode","ASCII85Decode","ASCII85Decode+FlateDecode"],"storage":"resolved_editable_fill"},
+        "content_filters":["raw","FlateDecode","ASCII85Decode","ASCII85Decode+FlateDecode"],
+        "presentation":"absent_null_or_empty_page_transition",
+        "catalog_info":"null_or_producer_string_only;retained_in_source",
+        "text_objects":"unpainted_BT_ET_with_Tf_and_TL",
+        "editable_text":{"operators":["Tj","TJ","Tf","TL","Tm","Td","TD","T*","Tc","Tw","'","\""],"storage":"one_native_text_frame_per_nonempty_shown_string","paint":"opaque_normal_device_or_indexed_display_fill;process_CMYK_or_Separation_on_native_pages;ICCBased_process_fill;no_text_overprint","fill_state_between_strings":["g","rg","k","cs","sc","scn","gs","ri"],"static_fonts":["symbolic_TrueType_Mac_byte_codes","Identity-H_CIDFontType2","explicit_name_keyed_OpenType_CFF","horizontal_CID_keyed_OpenType_CFF"],"requires":["explicit_ToUnicode","licensed_font_binding_by_embedded_sha256","matching_cluster_placement_advances_and_outlines"],"receipt":"font_sources"},
+        "blend_modes":blending::MODES.iter().filter_map(|mode| pdf::blend_name(*mode)).collect::<Vec<_>>(),
+        "color_burn_and_dodge":"PDF_2.0_header_or_catalog_version",
+        "images":{"samples":"DeviceGray_DeviceRGB_or_Indexed","bits_per_component":[1,2,4,8],
+            "storage":"self_contained_sRGB_PNG_shared_per_image_XObject","sampling":"nearest",
+            "filters":["raw","FlateDecode","DCTDecode","ASCIIHexDecode","ASCII85Decode","ASCII85Decode+FlateDecode","ASCII85Decode+DCTDecode"],"predictors":["none","TIFF_2","PNG_10_to_15"],
+            "ascii_hex_end":"explicit_marker_or_exact_whole_byte_sample_extent",
+            "jpeg":{"coding":["baseline_huffman","progressive_huffman"],"depth":8,"color_transform":[0,1],"placement":"PDF_image_matrix","app14":true,"transform_precedence":["APP14","ColorTransform","PDF_default"]},
+            "decode":"identity_or_inversion_per_device_component","indexed":"DeviceGray_or_DeviceRGB_palette_with_interpolated_Decode",
+            "alpha":"encoded_sample_color_key_or_same_size_grayscale_SMask_without_Matte",
+            "max_pixels_per_image":pdf::MAX_IMAGE_PIXELS},
+        "forms":"local_resources_bounds_transforms_opacity_and_isolated_group_blends",
+        "source":"read_only_classic_xref_pdf","unsupported":"located_refusal"
+    });
+    capabilities["pdf"]["content_streams"] = json!({
+        "scope":["page_contents","form_xobjects"],"filter":"FlateDecode",
+        "minimum_bytes":limits::pdf::MIN_FLATE_CONTENT_BYTES,
+        "policy":"only_when_filtered_object_is_smaller","budget":"unfiltered_object_bytes"
+    });
+    capabilities["pdf"]["knockout_groups"] = json!({
+        "delivery":"working_RGB_display_or_native_DeviceCMYK_with_optional_marks",
+        "native_inks":"normal_blend;process_and_named_spot_plates;overprint_against_isolated_or_external_group_entry",
+        "children":"drawables_and_nested_containers_with_independent_descendant_opacity",
+        "isolated":"children_blend_against_transparent_group_entry",
+        "pass_through":"standard_blends_against_the_actual_group_entry_backdrop",
+        "footprint":"intrinsic_alpha_including_clips_and_masks_before_item_and_fill_opacity",
+        "nested_footprint":"descendant_union_separate_from_painted_alpha;paired_fields_use_PDF_2.0",
+        "max_attenuation_depth_including_ancestors":limits::pdf::MAX_KNOCKOUT_DEPTH,
+        "max_form_and_mask_depth":limits::pdf::MAX_KNOCKOUT_FORM_DEPTH,
+        "max_external_backdrop_form_visits":limits::pdf::MAX_BACKDROP_FORM_VISITS
+    });
+    capabilities["pdf"]["artwork_masks"] = json!({
+        "field":"item.artwork_mask","modes":["alpha","luminance"],
+        "source":"placed_vector_paths_gradients_and_glyph_outlines",
+        "luminance":"premultiplied_encoded_srgb","region":"optional_affine_rectangle",
+        "native_inks":"owner_inks_preserved;mask_paints_use_display_coverage"
+    });
+    capabilities["pdf"]["grid_masks"] = json!({
+        "field":"item.mask", "sources":["inline_gray8","native_gray8","constant"],
+        "sampling":["nearest","bilinear"], "prepared_sample_bits":16,
+        "placement":"linked_or_document_space", "applied_to":"composed_item_or_group",
+        "shared_image_and_grid_sample_budget":pdf::MAX_IMAGE_PIXELS
+    });
     capabilities["image_io"] = json!({"formats":["png","jpeg","tiff"],"jpeg":{"import":"8bit_gray_rgb_baseline_progressive","quality":[limits::image_io::MIN_JPEG_QUALITY,limits::image_io::MAX_JPEG_QUALITY],"default_quality":limits::image_io::DEFAULT_JPEG_QUALITY,"chroma":["full","half"],"default_chroma":"full","alpha":"explicit_rgb_matte_required_when_transparent","density":"rounded_whole_ppi","lossless":false},"tiff":{"samples":"unsigned8_gray_grayalpha_rgb_rgba","alpha":"explicit_unassociated","white_is_zero":"gray_without_alpha","import_compression":["none","lzw","deflate","packbits"],"export_compression":["none","lzw","deflate"],"default_compression":"deflate","byte_orders":["little","big"],"bigtiff_import":true,"storage":["strips","tiles","chunky","planar"],"orientation":"top_left_only","pages":1,"density":"rounded_0.001_ppi","lossless":true},"jpeg_tiff_color":"explicit_input_policy_and_optional_profiled_output","profiles":true,"source_preserved":true,"output_settings_in_receipts":true});
+    capabilities["image_io"]["png"] = json!({"export":image_io::png_settings(),"image_options":"omit_or_declare_any_nonempty_subset_of_the_export_settings"});
     capabilities["pixel_warps"] = json!({"field":"item.pixel_warp","targets":["inline_raster","placed_image_crop"],"maps":["perspective","mesh","articulated"],"source":"retained_original_pixels_and_asset_identity","coordinates":"image_local_before_item_and_ancestors","mesh":"regular_source_grid_piecewise_affine","diagonal":"top_left_bottom_right","axis_intervals":[1,pixel_warps::MAX_AXIS],"joints":[1,pixel_warps::MAX_JOINTS],"joint_pose":"parent_times_pivot_rotation_translation","weights":format!("per_vertex_normalized_sum_one_within_{:e}", limits::pixel_warps::WEIGHT_SUM_TOLERANCE),"inverse":"unique_simple_consistently_oriented_triangulated_disk","folds":false,"reflection":true,"minimum_altitude":limits::pixel_warps::MIN_ALTITUDE,"minimum_relative_twice_area":limits::pixel_warps::MIN_RELATIVE_AREA,"sampling":["nearest","bilinear_premultiplied_srgb"],"coverage":"whole_boundary_once_no_triangle_alpha_seams","outside":"transparent_nearest_boundary_color_for_antialias","perspective_edge_color":"projective_inverse_of_nearest_destination_boundary_point","inspect":"pixel_warp.inspect","edit":"pixel_warp","clear":"warp_null","sample_limit":pixel_warps::MAX_SAMPLES,"render_work":pixel_warps::MAX_WORK,"stored_controls":model::MAX_SEGMENTS,"svg":"explicitly_unsupported_use_pixel_exports_and_snapshot","native_grid_edits":"clear_controls_first_for_brush_retouch_repair_mask_bake","unsupported":["folded_overlapping_meshes","singular_or_ill_conditioned_triangles","advanced_reconstruction_kernels","nonimage_content"]});
     capabilities["warps"] = json!({"content":"warp","maps":["affine","perspective","envelope"],"order":"source_then_ordered_maps_then_item_and_ancestors","nesting":"exact_homogeneous_bernstein_composition","perspective":"convex_quad_exact_projective_map","perspective_weights":[1.0 / limits::warps::MAX_PERSPECTIVE_WEIGHT as f64,limits::warps::MAX_PERSPECTIVE_WEIGHT],"envelope":"row_major_4_by_4_absolute_bicubic_controls","domain":"positive_control_hull_contained_no_extrapolation","appearance":"paint_and_stroke_after_geometry_deformation","fill":"explicit_closed_contours","open_centerlines":"fill_null","certificate":"exact_rational_homogeneous_bernstein_vs_encoded_parameter_chord","tolerance":[limits::warps::MIN_TOLERANCE,limits::warps::MAX_TOLERANCE],"default_tolerance":limits::warps::DEFAULT_TOLERANCE,"tolerance_units":"warp_local","source_interpretation":"ordinary_line_cubic_primitive_expansion","map_count":[1,warps::MAX_MAPS],"source_edges":warps::MAX_INPUT_EDGES,"maximum_degree":warps::MAX_DEGREE,"rational_bits":warps::MAX_BITS,"subdivision_depth":warps::MAX_DEPTH,"arithmetic_work":warps::MAX_WORK,"generated_commands":model::MAX_SEGMENTS,"samples":warps::MAX_SAMPLES,"grid_intervals":[1,limits::warps::MAX_GRID_AXIS],"grid":"reusable_open_path_with_segment_certificates","inspect":"warp.inspect","edit":"warp","expansion":"warp_expand_ordinary_vector","bounds":"expanded_geometry_excluding_stroke_and_clipping","svg":"ordinary_path_with_explicit_editability_loss","unsupported":["pixel_warps","arbitrary_hierarchy_envelopes","implicit_open_fill_closure","out_of_domain_hulls","inverse_or_topology_guarantees"]});
     capabilities["repeats"] = json!({"content":"repeat","layouts":["grid","brick","hex","radial"],"mirror":["none","columns","rows","both"],"copies":[1,repeats::MAX_COPIES],"motifs":"closed_line_cubic_and_expanded_primitives","paint_coordinates":"repeat_local_global_field","coverage":"combined_fill_once","winding":"reflections_preserve_authored_winding","seams":"coincident_edges_share_coverage_no_automatic_boundary_synthesis","brick_axis":["rows","columns"],"brick_offset":[0,1],"hex_orientation":["pointy","flat"],"radial_orientation":["fixed","radial","tangent"],"closed_radial":"full_signed_turn_terminal_copy_excluded","open_radial":"signed_subturn_both_endpoints_included","transforms":["motif_relative_to_anchor","whole_layout","item_and_ancestors"],"bounds":"geometry_excluding_effects_and_clipping","inspect":"repeat.inspect","edit":"repeat","expansion":"repeat_expand_compound_vector","svg":"compound_path_with_explicit_editability_loss","generated_commands":model::MAX_SEGMENTS,"unsupported":["open_motifs","per_copy_paint_restart","arbitrary_multicolor_hierarchy_motif"]});
@@ -1358,7 +1496,7 @@ fn capability_report() -> Value {
         .unwrap()
         .clone(),
     );
-    capabilities["retouch"] = json!({"operation":"retouch","modes":["clone","heal"],"target_source":["raster","samples","stored_samples"],"encodings":["encoded_srgb"],"depths":["u8","u16","f32"],"channels":["rgba","gray_alpha"],"maximum_region_pixels":sample_store::MAX_REGION_PIXELS,"maximum_processing_memory_bytes":retouch::MAX_MEMORY_BYTES,"stored_edits":"versioned_legacy_patches_or_block_manifests;pure_preparation;explicit_block_commit;full_dependency_verification","sampling":["nearest","bilinear_premultiplied_srgb"],"borders":["error","transparent","clamp"],"source_transform":"target_native_to_source_native_affine","source_state":"frozen_before_operation","region":"native_integer_rectangle_with_optional_gray8","selection":"optional_world_mapped_native_centers","healing":"four_neighbor_boundary_constrained_source_correction","screening":[0,limits::retouch::MAX_SCREENING],"residual_tolerance":[limits::retouch::MIN_RESIDUAL_TOLERANCE,limits::retouch::MAX_RESIDUAL_TOLERANCE],"maximum_iterations_per_channel":retouch::MAX_ITERATIONS,"work":retouch::MAX_WORK,"output":"masked_premultiplied_replacement_once_at_target_native_depth","gray_policy":"reject_chromatic_results_without_implicit_conversion","measurements":["source_target_result_hashes","domain_bounds_components_perimeter","changed_pixels_bounds","boundary_rms","solver_residuals_iterations","clamped_pixels"],"automatic_donor_selection":false});
+    capabilities["retouch"] = json!({"operation":"retouch","modes":["clone","heal"],"target_source":["raster","samples","stored_samples"],"encodings":["encoded_srgb"],"depths":["u8","u16","f32"],"channels":["rgba","gray_alpha"],"maximum_region_pixels":limits::retouch::MAX_NATIVE_REGION_PIXELS,"legacy_region_pixels":sample_store::MAX_REGION_PIXELS,"larger_regions_require":"stored_samples_storage_version_2","maximum_processing_memory_bytes":retouch::MAX_MEMORY_BYTES,"stored_edits":"versioned_legacy_patches_or_block_manifests;pure_preparation;explicit_block_commit;full_dependency_verification","sampling":["nearest","bilinear_premultiplied_srgb"],"borders":["error","transparent","clamp"],"source_transform":"target_native_to_source_native_affine","source_state":"frozen_before_operation","region":"native_integer_rectangle_with_optional_gray8","selection":"optional_world_mapped_native_centers","healing":"four_neighbor_boundary_constrained_source_correction","screening":[0,limits::retouch::MAX_SCREENING],"residual_tolerance":[limits::retouch::MIN_RESIDUAL_TOLERANCE,limits::retouch::MAX_RESIDUAL_TOLERANCE],"maximum_iterations_per_channel":retouch::MAX_ITERATIONS,"work":retouch::MAX_WORK,"output":"masked_premultiplied_replacement_once_at_target_native_depth","gray_policy":"reject_chromatic_results_without_implicit_conversion","measurements":["source_target_result_hashes","domain_bounds_components_perimeter","changed_pixels_bounds","boundary_rms","solver_residuals_iterations","clamped_pixels"],"automatic_donor_selection":false});
     capabilities["retouch"].as_object_mut().unwrap().extend(
         json!({
             "default_residual_tolerance": limits::retouch::DEFAULT_RESIDUAL_TOLERANCE,
@@ -1368,7 +1506,7 @@ fn capability_report() -> Value {
         .unwrap()
         .clone(),
     );
-    capabilities["pixel_brushes"] = json!({"operation":"brush_stroke","inspect":"brush.inspect","target":["raster","samples","stored_samples"],"encodings":["encoded_srgb"],"depths":["u8","u16","f32"],"channels":["rgba","gray_alpha"],"maximum_window_pixels":sample_store::MAX_REGION_PIXELS,"maximum_processing_memory_bytes":pixel_brush::MAX_MEMORY_BYTES,"stored_edits":"versioned_legacy_patches_or_block_manifests;pure_preparation;explicit_block_commit;full_dependency_verification","gray_policy":"reject_chromatic_results_without_implicit_conversion","modes":["paint","erase","smudge","mixer"],"diameter":[limits::pixel_brush::MIN_DIAMETER,limits::pixel_brush::MAX_DIAMETER],"hardness":"unit_inner_radius;quadratic_radial_falloff","spacing":format!("{}_to_{}_times_base_diameter",limits::pixel_brush::MIN_SPACING,limits::pixel_brush::MAX_SPACING),"point_dynamics":["size","opacity"],"flow":"per_dab","opacity":"whole_stroke_premultiplied_interpolation","scatter":format!("seeded_uniform_square;0_to_{}_radii",limits::pixel_brush::MAX_SCATTER),"texture":"native_center_sampled_repeating_gray8","selection":"optional_world_mapped_native_centers","smudge":"pre_dab_surface_bilinear_translation","mixer":"premultiplied_coverage_weighted_pickup_and_explicit_load","coverage":"analytic_circle_cell_area_and_adaptive_squared_radius_integration","coverage_numeric_tolerance":pixel_brush::COVERAGE_TOLERANCE,"points":pixel_brush::MAX_POINTS,"dabs":pixel_brush::MAX_DABS,"work":pixel_brush::MAX_WORK,"texture_pixels":pixel_brush::MAX_TEXTURE_PIXELS,"quantization":"once_per_stroke_at_target_native_depth","source_retention":"snapshot_edits_and_session_undo","hardware":false});
+    capabilities["pixel_brushes"] = json!({"operation":"brush_stroke","inspect":"brush.inspect","target":["raster","samples","stored_samples"],"encodings":["encoded_srgb"],"depths":["u8","u16","f32"],"channels":["rgba","gray_alpha"],"maximum_window_pixels":limits::pixel_brush::MAX_NATIVE_WINDOW_PIXELS,"legacy_window_pixels":sample_store::MAX_REGION_PIXELS,"larger_windows_require":"stored_samples_storage_version_2","maximum_processing_memory_bytes":pixel_brush::MAX_MEMORY_BYTES,"stored_edits":"versioned_legacy_patches_or_block_manifests;pure_preparation;explicit_block_commit;full_dependency_verification","gray_policy":"reject_chromatic_results_without_implicit_conversion","modes":["paint","erase","smudge","mixer"],"diameter":[limits::pixel_brush::MIN_DIAMETER,limits::pixel_brush::MAX_DIAMETER],"hardness":"unit_inner_radius;quadratic_radial_falloff","spacing":format!("{}_to_{}_times_base_diameter",limits::pixel_brush::MIN_SPACING,limits::pixel_brush::MAX_SPACING),"point_dynamics":["size","opacity"],"flow":"per_dab","opacity":"whole_stroke_premultiplied_interpolation","scatter":format!("seeded_uniform_square;0_to_{}_radii",limits::pixel_brush::MAX_SCATTER),"texture":"native_center_sampled_repeating_gray8","selection":"optional_world_mapped_native_centers","smudge":"pre_dab_surface_bilinear_translation","mixer":"premultiplied_coverage_weighted_pickup_and_explicit_load","coverage":"analytic_circle_cell_area_and_adaptive_squared_radius_integration","coverage_numeric_tolerance":pixel_brush::COVERAGE_TOLERANCE,"points":pixel_brush::MAX_POINTS,"dabs":pixel_brush::MAX_DABS,"work":pixel_brush::MAX_WORK,"texture_pixels":pixel_brush::MAX_TEXTURE_PIXELS,"quantization":"once_per_stroke_at_target_native_depth","source_retention":"snapshot_edits_and_session_undo","hardware":false});
     capabilities["pixel_brushes"].as_object_mut().unwrap().extend(json!({
         "spacing_range": [limits::pixel_brush::MIN_SPACING, limits::pixel_brush::MAX_SPACING],
         "default_spacing": limits::pixel_brush::DEFAULT_SPACING,
@@ -1381,7 +1519,7 @@ fn capability_report() -> Value {
     capabilities["meshes"] = json!({"paint":"mesh","edit":"mesh_knot","inspect":"mesh.inspect","grid":"row_major_shared_bicubic_knots","axis_range":[2,meshes::MAX_AXIS],"domain":"fixed_rectangle_with_zero_boundary_offsets","outside":"transparent","geometry":"normalized_displacement_contraction","max_contraction":meshes::MAX_CONTRACTION,"inverse_steps":meshes::INVERSE_STEPS,"continuity":"C1_in_declared_interpolation_space_up_to_f64_roundoff","color_bounds":"shared_derivative_limiter","alpha":"straight_linear","inspection_samples":meshes::MAX_SAMPLES,"svg":"sampled_png_paint_with_explicit_interior_error_bounds","svg_samples_per_cell":[1,limits::meshes::MAX_SVG_SAMPLES_PER_CELL],"svg_default_samples_per_cell":limits::meshes::DEFAULT_SVG_SAMPLES_PER_CELL,"max_texture_pixels":meshes::MAX_TEXTURE_PIXELS,"max_svg_texture_pixels":meshes::MAX_SVG_TEXTURE_PIXELS,"editable_interchange":"snapshot","curved_outer_boundary":false,"folds":false});
     capabilities["metadata"] = json!({"records":"document_and_item","operation":"metadata","public_fields":["title","description","author","rights","note","tags","properties"],"private_fields":"private_map_saved_in_source_snapshots_only","export_policy":["public","strip"],"default_delivery":"public","default_snapshot":"source","record_bytes":metadata::MAX_RECORD_BYTES,"document_bytes":metadata::MAX_DOCUMENT_BYTES,"envelope_bytes":metadata::MAX_PACKET_BYTES,"formats":["snapshot","png_itxt","jpeg_numbered_comments","tiff_description","svg_namespaced_root","pdf_selected_pages_rdf_xml"],"resource_manifest":"content_and_license_hashes_without_runtime_paths","provenance":"deterministic_canonical_sanitized_snapshot_sha256","source_metadata_trust":"untrusted_description_not_authentication","orientation":"top_left_only_unsupported_input_orientation_rejected","resolution":"document_ppi_times_scale_with_format_rounding","profiles":"existing_explicit_color_contract_preserved","privacy_scope":"descriptive_records_not_artwork_text_names_or_profile_contents"});
     capabilities["color_profiles"] = json!({"working":"encoded_srgb_rgba8","output_association":"output_profile","edit":"output_profile","input_policy":"convert_srgb","explicit_input":"input_profile","builtins":["srgb","linear_srgb","display_p3"],"icc_versions":[2,4],"samples":"rgb8","connection_spaces":["xyz","lab"],"intent":"relative_colorimetric","black_point_compensation":false,"cicp_override":false,"profile_bytes":profiles::MAX_PROFILE_BYTES,"profile_tags":profiles::MAX_PROFILE_TAGS,"transform_stack_bytes":profiles::TRANSFORM_STACK_BYTES,"precision":"scalar_float_api_finite_resolution_tables_then_one_rgb8_round","alpha":"unchanged","embedding":["png","jpeg","tiff","calibrated_vector_pdf"],"jpeg_matte":"working_srgb_before_conversion","builtin_date":"2000-01-01T00:00:00","source_profile_bytes":"preserved_exactly","svg_profiled_output":false,"preview":"working_srgb"});
-    capabilities["document_transfer"] = json!({"operation":"transfer","document_kinds":["vector","raster"],"source":"immutable_snapshot","selection":"subtrees_with_ancestor_context_and_transitive_references","prefix_characters":[1,limits::transfer::MAX_PREFIX_BYTES],"item_id_bytes":limits::model::MAX_ID_BYTES,"item_identity":"explicit_map_prefix_or_sha256_suffix","collisions":"atomic_error_never_replace","names":"duplicates_preserved","placement":"preserve_world_under_optional_destination_parent","resources":"referenced_descriptors_only_external_bytes_unchanged","verify_resources":"optional_destination_root_checks","source_variants":"selected_values_copied_definitions_omitted","global_lighting":"source_directions_pinned_locally","persistence":true});
+    capabilities["document_transfer"] = json!({"operation":"transfer","document_kinds":["vector","raster"],"source":"immutable_snapshot","selection":"subtrees_with_ancestor_context_and_transitive_references","prefix_characters":[1,limits::transfer::MAX_PREFIX_BYTES],"item_id_bytes":limits::model::MAX_ID_BYTES,"item_identity":"explicit_map_prefix_or_sha256_suffix","collisions":"atomic_error_never_replace","names":"duplicates_preserved","placement":"preserve_world_under_optional_destination_parent","resources":"referenced_descriptors_only_external_bytes_unchanged","verify_resources":"optional_destination_root_checks","reuse_spot_plates":"optional_matching_explicit_pdf_colorant_and_exact_alternate","source_variants":"selected_values_copied_definitions_omitted","global_lighting":"source_directions_pinned_locally","persistence":true});
     capabilities["variants"] = json!({"document_kinds":["vector","raster"],"operations":["variants_set","variant_select","variants_clear"],"properties":["name","visible","opacity","fill_opacity","position","transform","text","image"],"max_bindings":variants::MAX_BINDINGS,"max_datasets":variants::MAX_DATASETS,"max_inheritance":variants::MAX_INHERITANCE,"data":"typed_keyed_values","selection":"captured_base_then_inherited_property_subsets","text_ranges":true,"image_values":"explicit_pinned_asset_ids","inactive_resources":"retained_validated_and_lock_checked","unrelated_edits":"preserved","direct_controlled_edits":"explicit_error","clear_modes":["restore_base","bake_current"],"persistent":true,"exports":"selected_row_with_state_hash_and_explicit_metadata_loss"});
     capabilities["components"] = json!({"document_kinds":["vector"],"source":"top_level_nonprinting_component_source","placement":"isolated_instance","max_definitions":instances::MAX_DEFINITIONS,"max_nesting":instances::MAX_NESTING,"max_evaluated_items":model::MAX_ITEMS,"overrides":["name","visible","opacity","fill_opacity","blend","transform","content","vector_style"],"operations":["instance","instance_unlink"],"shared_edits":true,"local_overrides":true,"replacement":true,"unlink":true,"persistent":true,"dependency_locks":true,"unlinked_definition_masks":"per_instance_definition_space","svg":"expanded_independent_groups_with_editability_loss","artboards_in_definitions":false,"svg_use_import":false});
     capabilities["layer_effects"] = json!({"operators":["shadow","lit_shadow","stroke","overlay"],"global_light":true,"local_light_override":true,"effect_scale":[limits::effects::MIN_SCALE,limits::effects::MAX_SCALE],"effective_kernel_limits_preserved":true,"contour":format!("piecewise_linear_2_to_{}_knots_origin_zero",limits::effects::MAX_CONTOUR_KNOTS),"colors":"shared_solid_linear_radial_freeform_pattern_paints","color_coordinates":"item_local_follow_world_transform_independent_of_effect_scale","max_per_item":effects::MAX_STACK,"max_per_document":effects::MAX_DOCUMENT_EFFECTS,"max_work":effects::MAX_WORK,"domain":"viewport_after_filters_and_clipped_members","fill":"content_only_effect_source_alpha_unchanged","order":["shadows","content_and_overlays","strokes","item_masks_opacity_coverage_blend"],"units":"document_pixels_scaled_by_export_scale","stroke_radius":[0,limits::effects::MAX_STROKE_RADIUS],"stroke_positions":["outside","inside","center"],"stroke_metric":"euclidean_integer_disk","shadow_sigma":[0,limits::effects::MAX_SHADOW_SIGMA],"shadow_offset":[-i64::from(limits::effects::MAX_SHADOW_OFFSET),limits::effects::MAX_SHADOW_OFFSET],"source_mutation":false,"svg":false});
@@ -1488,7 +1626,7 @@ fn capability_report() -> Value {
         .clone(),
     );
     capabilities["snapping"] = json!({"operation":"snap","targets":["point","grid","guide","item"],"target_limit":limits::snapping::MAX_TARGETS,"reference_state":"frozen_before_operation","source_modes":["together","individual"],"rotated_bounds":true,"oblique_guides":true,"intersections_default":true,"priority":"point_grid_item_intersection_then_guide_projection;distance_then_input_order","grid_tie":"lower_index_per_axis","guide_parallel_threshold":limits::snapping::PARALLEL_THRESHOLD,"units":["px","pt","pc","mm","cm","in"],"maximum_logical_distance":model::MAX_COORDINATE,"no_match":"explicit_receipt_without_item_mutation","source_geometry_retained":true});
-    capabilities["swatches"] = json!({"dictionary":"document.swatches","inspect":"swatch.inspect","edit":"swatch","bake":"swatch_bake","convert":"swatch_convert_process_or_spot_retaining_components_or_explicit_replacement","definitions":["process","spot","tint"],"declaration_spaces":["srgb","gray","cmyk","lab","device"],"storage":"exact_declared_binary64;no_implicit_conversion","gray":"encoded_srgb_neutral","lab":"D50_L0..100_a_b_minus128..127","non_rgb_preview":"legacy_CMYK_Lab_require_explicit_preview;device_declarations_convert_source_profile_to_srgb","reference":{"swatch":"stable_id","tint":[0,1],"opacity":[0,1],"overprint":["knockout","preserve","preserve_nonzero"]},"precise_solid":"rgba_normalized_binary64_without_early_byte_rounding","preview_tint":"encoded_white_plus_effective_tint_times_alternate_minus_white","max_swatches":swatches::MAX_SWATCHES,"max_chain":swatches::MAX_DEPTH,"name_bytes":limits::swatches::MAX_NAME_BYTES,"locks":"direct_transitive_resource_and_saved_variant_dependents","deletion":"in_use_references_rejected","transfer":"independent_ID_remap_with_transitive_color_dependencies","vector_delivery":"display_srgb_gray;pdf_options.color_native_inks_preserves_spot_CMYK_Lab_and_overprint","image_delivery":"display_preview_with_explicit_losses","spot_separations":"native_PDF_Separation_resources;document_prepress_scalar_planes","overprint":"native_PDF_OP_op_OPM;display_requires_explicit_bake","separation_diagnostics":"swatch.inspect.ink_diagnostics_and_per_page_PDF_receipts;structural_not_plate_coverage","profile_driven_non_rgb_conversion":true});
+    capabilities["swatches"] = json!({"dictionary":"document.swatches","inspect":"swatch.inspect","edit":"swatch","bake":"swatch_bake","convert":"swatch_convert_process_or_spot_retaining_components_or_explicit_replacement","definitions":["process","spot","tint"],"declaration_spaces":["srgb","gray","cmyk","lab","device"],"storage":"exact_declared_binary64;no_implicit_conversion","gray":"encoded_srgb_neutral","lab":"D50_L0..100_a_b_minus128..127","non_rgb_preview":"legacy_CMYK_Lab_require_explicit_preview;device_declarations_convert_source_profile_to_srgb","reference":{"swatch":"stable_id","profile_policy":"optional_per_paint_intent_and_pdf_black_point_for_managed_declarations","tint":[0,1],"opacity":[0,1],"overprint":["knockout","preserve","preserve_nonzero",{"process_plates":[true,false,true,false]}]},"precise_solid":"rgba_normalized_binary64_without_early_byte_rounding","preview_tint":"encoded_white_plus_effective_tint_times_alternate_minus_white","max_swatches":swatches::MAX_SWATCHES,"max_chain":swatches::MAX_DEPTH,"name_bytes":limits::swatches::MAX_NAME_BYTES,"locks":"direct_transitive_resource_and_saved_variant_dependents","deletion":"in_use_references_rejected","transfer":"independent_ID_remap_with_transitive_color_dependencies","vector_delivery":"display_srgb_gray;pdf_options.color_native_inks_preserves_spot_CMYK_Lab_and_overprint","image_delivery":"display_preview_with_explicit_losses","spot_separations":"native_PDF_Separation_resources;document_prepress_scalar_planes","overprint":"native_PDF_OP_op_OPM;display_requires_explicit_bake","separation_diagnostics":"swatch.inspect.ink_diagnostics_and_per_page_PDF_receipts;structural_not_plate_coverage","profile_driven_non_rgb_conversion":true});
     capabilities["assistance"] = json!({"inspect":"assist.layout","edit":"assist_layout","algorithm":"ordered_shelves_v1","objective":"minimum_total_row_height_then_fewest_rows_then_lexicographic_row_ends","arithmetic":"exact_rational_optimization_of_binary64_scene_bounds;binary64_placement","geometry_error_limit":assistance::PLACEMENT_ERROR,"maximum_items":assistance::MAX_ITEMS,"selection":"visible_printing_antichain;positive_bounds;unlocked_descendants_and_dependents","bounds":"unclipped_geometry;no_strokes_effects_or_alpha;text_frames","dependencies":"builtin_cpu;no_models_GPU_network_or_external_resource_loading","scope":"fixed_size_ordered_rows;explicit_area_gaps_and_alignment;unselected_artwork_ignored","unsupported":["semantic_generation","learned_models","free_reordering","automatic_resizing","painted_bounds_packing","obstacle_avoidance"]});
     capabilities["pixel_assistance"] = json!({"inspect":"assist.segment","edit":"assist_mask","algorithm":"seeded_color_cut_v1","input":"native_unfiltered_inline_RGBA8_or_u8_RGBA_gray_alpha_samples_or_verified_image_crop;encoded_srgb","objective":"minimum_integer_color_cost_plus_4_neighbor_boundary_cost;hard_class_seeds","features":"rounded_byte_premultiplied_encoded_RGB_plus_alpha","color_cost":"minimum_squared_distance_to_each_class_seed","neighbor_cost":"floor(smoothness*edge_scale/(edge_scale+squared_feature_distance))","smoothness":[0,limits::assistance_segment::MAX_SMOOTHNESS],"edge_scale":[1,limits::assistance_segment::MAX_EDGE_SCALE],"defaults":{"smoothness":limits::assistance_segment::DEFAULT_WEIGHT,"edge_scale":limits::assistance_segment::DEFAULT_WEIGHT},"ties":"smallest_foreground_set_among_minimum_cuts","certificate":"minimum_energy_equals_max_flow;optional_full_integer_costs","maximum_pixels":assistance::segment::MAX_PIXELS,"maximum_seeds_per_class":assistance::segment::MAX_SEEDS,"maximum_work":assistance::segment::MAX_WORK,"mask":"binary_native_grid;linked_display_scale;original_pixels_preserved;explicit_existing_mask_replacement","dependencies":"builtin_cpu;no_models_GPU_network;explicit_image_store_when_needed","unsupported":["semantic_recognition","alpha_matting","learned_models","remote_services","high_depth_or_HDR_input","retained_pixel_warps"]});
     capabilities["pixel_assistance"]["input"] = json!(
@@ -1588,7 +1726,8 @@ fn capability_report() -> Value {
     });
     capabilities["sequences"] = json!({
         "commands":["sequence.import","sequence.inspect","sequence.open","sequence.export"],
-        "storage":"document.variants.sequence","edits":["sequence_set","sequence_frame","sequence_from_layers"],
+        "storage":"document.variants.sequence","edits":["sequence_set","sequence_frame","sequence_from_layers","sequence_retime"],
+        "layer_authoring":"Use sequence_from_layers to capture the layers' original visibility and select the first frame. Add sequence_retime operations in the same edit for frames with different holds.",
         "imports":["explicit_ordered_png_jpeg_tiff_files","apng_rgba8_palette_gray_rgb_expansion"],
         "exports":["ordered_png_artifacts_with_timing_receipt","apng_full_canvas_rgba8"],
         "apng_compositing":{"default":"linear_srgb","options":["linear_srgb","encoded_srgb"],"alpha":"straight_over;nearest_byte_after_each_frame","disposal":["none","background","previous"],"interlace":"Adam7","separate_default_image":"hidden_poster_retained_not_reexported"},
@@ -1606,12 +1745,13 @@ fn capability_report() -> Value {
         "bleed": "explicit_per_edge_insets_reveal_owned_artwork",
         "physical_size": "resolution_ppi_and_PDF_UserUnit",
         "spots": "distinct_base_ids_shared_Separation_resources",
-        "overprint": ["knockout", "preserve", "preserve_nonzero"],
+        "overprint": ["knockout", "preserve", "preserve_nonzero", {"process_plates":[true,false,true,false]}],
         "inventory": "selected_page_structural_diagnostics_not_plate_coverage",
         "print_jobs": false,
         "calibrated_page":"document_RGB_output_profile;managed_source_profiles;explicit_PDF2_BPC_OFF",
         "prepared_plates":"pdf_options.prepress;flattened_process_and_spot_planes_with_marks",
-        "unsupported": ["editable_PDF_reimport", "embedded_text_fonts"]
+        "editable_import": "pdf.editable_import.print_fills_and_editable_text",
+        "unsupported": ["arbitrary_prepress_PDF_reimport", "text_overprint_reimport"]
     });
     capabilities["print_cmyk"] = json!({
         "delivery":"pdf_options.print;flattened_ICCBased_CMYK8_images",
@@ -1640,7 +1780,7 @@ fn capability_report() -> Value {
         "converted_paints":["srgb","gray","lab","profiled_rgb_gray_cmyk_and_D50_lab"],"conversion_order":"before_ink_alpha_compositing",
         "intents":["relative_colorimetric","absolute_colorimetric","perceptual","saturation"],
         "spots":"sorted_base_swatch_identity;duplicate_labels_remain_distinct",
-        "overprint":["knockout","preserve","preserve_nonzero"],
+        "overprint":["knockout","preserve","preserve_nonzero",{"process_plates":[true,false,true,false]}],
         "groups":["isolated_all_blend_modes","normal_pass_through_with_blended_children","isolated_and_pass_through_knockout"],
         "blending":prepress::blending_receipt(),
         "coverage":["scalar_masks","shared_alpha_artwork_masks","shared_encoded_sRGB_luminance_artwork_masks","raster_layer_alpha_clipping","geometric_clips","outlined_strokes","outlined_text","seeded_local_cell_dissolve"],
@@ -1776,7 +1916,7 @@ fn capability_report() -> Value {
             json!("gif_exact_palette_still_or_sequence"),
         ]);
     capabilities["device_color_conversion"] = json!({"command":"color.convert","spaces":["rgb","gray","cmyk","lab"],"max_samples":limits::profiles::MAX_CONVERSION_SAMPLES,"intents":["relative_colorimetric","absolute_colorimetric","perceptual","saturation"],"untagged":["reject","assume_srgb_for_rgb"],"lookup_inputs":[1,3,4],"lookup_interpolation":"continuous_tensor","intent_contract":"declared_directional_tables;matrix_gray_curve_fallback;absolute_media_white_scaling;v4_reference_medium_bridge;v2_direct_PCS;no_optional_BPC","profile_bytes_retained":true,"gamut":["off","if_available","required"],"gamut_coordinates":"independent_colourimetric_source_to_destination_relative_PCS","document_policy_integration":"explicit_per_paint_intent_and_source_profile;RGB_output_profile_or_explicit_print_target"});
-    capabilities["managed_swatches"] = json!({"declaration":"device","edit":"swatch_profile","actions":["assign","convert"],"source_spaces":["rgb","gray","cmyk","lab"],"intent":"retained_per_definition","preview":"profiled_source_to_encoded_srgb","tint":"source_device_components_before_conversion","assignment":"retain_numbers_change_interpretation","conversion":"change_numbers_through_explicit_profile_connection","native_pdf":"exact_deduplicated_ICCBased_profiles_and_explicit_RI;D50_Lab;PDF_2_0_explicit_BPC_OFF","calibrated_pdf":"document_output_profile_in_page_and_isolated_group_blending;explicit_DefaultRGB_srgb;untagged_CMYK_rejected","native_prepress":"explicit_source_profile_to_selected_print_profile;print_intent_governs","overprint":"profiled_process_PDF_overprint_rejected;spot_overprint_retained","display_vector":"explicit_swatch_bake_required","source_retention":"snapshot_receipts_and_durable_history","document_policy":"explicit_source_encodings;per_definition_relative_default;output_profile_for_calibrated_RGB_delivery;export_intent_for_print_separation","gamut_integration":true});
+    capabilities["managed_swatches"] = json!({"declaration":"device","edit":"swatch_profile","actions":["assign","convert"],"source_spaces":["rgb","gray","cmyk","lab"],"intent":"retained_per_definition","preview":"profiled_source_to_encoded_srgb","tint":"source_device_components_before_conversion","assignment":"retain_numbers_change_interpretation","conversion":"change_numbers_through_explicit_profile_connection","native_pdf":"exact_deduplicated_ICCBased_profiles_and_explicit_RI;D50_Lab;authored_BPC_OFF;imported_per_paint_inherited_Default_or_OFF","calibrated_pdf":"document_output_profile_in_page_and_isolated_group_blending;explicit_DefaultRGB_srgb;untagged_CMYK_rejected","native_prepress":"explicit_source_profile_to_selected_print_profile;print_intent_governs","overprint":"profiled_process_PDF_overprint_rejected;spot_overprint_retained","display_vector":"explicit_swatch_bake_required","source_retention":"snapshot_receipts_and_durable_history","document_policy":"explicit_source_encodings;per_definition_relative_default;output_profile_for_calibrated_RGB_delivery;export_intent_for_print_separation","gamut_integration":true});
     capabilities["swatches"]["declaration_spaces"] =
         json!(["srgb", "gray", "cmyk", "lab", "device"]);
     capabilities["swatches"]["profile_driven_non_rgb_conversion"] =
@@ -1805,7 +1945,70 @@ fn capability_report() -> Value {
             json!("layered_large"),
             json!("native_vector"),
         ]);
-    capabilities["layered_interchange"] = json!({"status":"basic_interchange_verified","import":"layered.import","export_format":"layered","file_version":1,"additional_file_versions":[2],"large_export_format":"layered_large","dimensions_by_version":{"standard":limits::layered::MAX_STANDARD_DIMENSION,"large":model::MAX_DIMENSION},"extended_status":"partial_uncredited","mode":"rgb8","layer_order":"bottom_to_top","layer_sources":["inline_raster","encoded_srgb_rgba8_samples"],"import_compression":["raw","rle","zip","zip_prediction"],"export_compression":"rle;raw_available_in_Rust_library","preserved":["original_layer_pixels_including_hidden_RGB","integer_extents","names","visibility","byte_opacity","byte_fill_opacity","whole_layer_lock"],"source_changed":false,"canvas_pixels":layered::MAX_CANVAS_PIXELS,"stored_pixels":model::MAX_STORED_PIXELS,"file_bytes":layered::MAX_FILE_BYTES,"maximum_layers":model::MAX_ITEMS,"profile_policy":"exact_builtin_srgb;explicit_convert_srgb_for_other_profiles;explicit_assume_srgb_for_untagged","merged_preview":"white_matted_RGB_with_separate_alpha;8bit_unmatting_loss;layers_remain_original","metadata":"explicit_strip_if_descriptive_metadata_present","incoming_metadata":"strict_known_inactive_records_with_omission_receipts","descriptor_limits":{"bytes":limits::layered_descriptor::MAX_BYTES,"depth":limits::layered_descriptor::MAX_DEPTH,"values":limits::layered_descriptor::MAX_NODES,"container_entries":limits::layered_descriptor::MAX_CONTAINER},"density_units":"fixed_values_always_ppi;unit_selectors_are_display_only","groups":{"modes":["normal_isolated","normal_pass_through"],"empty":true,"ancestor_levels":limits::scene::MAX_DEPTH,"serialized_records":limits::layered::MAX_SERIALIZED_RECORDS,"transforms":"absolute_integer_source_placements;imported_groups_identity","open_state":"omitted_UI_metadata","unsupported":["non_normal_group_blends","group_fill_opacity","knockout","cached_group_pixel_extents","layer_role_containers"]},"masks":{"authored_gray8":true,"independent_bounds":true,"constant_empty_planes":true,"controls":["linked","enabled","outside_black_or_white","exact_byte_density"],"sampling":"nearest_integer_translation","unsupported":["nonzero_native_feather","obsolete_invert_flag","derived_masks","combined_real_vector_masks","implicit_resampling"]},"empty_layer_names":"encoded_exactly;native_consumers_may_generate_names;receipt_lists_empty_name_source_ids","unsupported":["large_axes_above_32768","empty_pixel_layers","native_mask_feather","derived_or_combined_masks","unmapped_incoming_text_layout","unsupported_embedded_source_semantics","non_normal_blends","extra_channels","nonempty_guides","unknown_appearance_records"],"checkpoint":"raster.interchange.basic"});
+    capabilities["layered_interchange"] = json!({"status":"basic_interchange_verified","import":"layered.import","export_format":"layered","file_version":1,"additional_file_versions":[2],"large_export_format":"layered_large","dimensions_by_version":{"standard":limits::layered::MAX_STANDARD_DIMENSION,"large":model::MAX_DIMENSION},"extended_status":"partial_uncredited","mode":"rgb8","layer_order":"bottom_to_top","layer_sources":["inline_raster","encoded_srgb_rgba8_samples","stored_encoded_srgb_rgba8_samples"],"import_compression":["raw","rle","zip","zip_prediction"],"export_compression":"rle;raw_available_in_Rust_library","preserved":["original_layer_pixels_including_hidden_RGB","integer_extents","names","visibility","byte_opacity","byte_fill_opacity","whole_layer_lock"],"source_changed":false,"canvas_pixels":layered::MAX_CANVAS_PIXELS,"stored_pixels":model::MAX_STORED_PIXELS,"file_bytes":layered::MAX_FILE_BYTES,"maximum_layers":model::MAX_ITEMS,"profile_policy":"exact_builtin_srgb;explicit_convert_srgb_for_other_profiles;explicit_assume_srgb_for_untagged","merged_preview":"white_matted_RGB_with_separate_alpha;8bit_unmatting_loss;layers_remain_original","metadata":"explicit_strip_if_descriptive_metadata_present","incoming_metadata":"strict_known_inactive_records_with_omission_receipts","descriptor_limits":{"bytes":limits::layered_descriptor::MAX_BYTES,"depth":limits::layered_descriptor::MAX_DEPTH,"values":limits::layered_descriptor::MAX_NODES,"container_entries":limits::layered_descriptor::MAX_CONTAINER},"density_units":"fixed_values_always_ppi;unit_selectors_are_display_only","groups":{"empty":true,"ancestor_levels":limits::scene::MAX_DEPTH,"serialized_records":limits::layered::MAX_SERIALIZED_RECORDS,"transforms":"absolute_integer_source_placements;imported_groups_identity","open_state":"omitted_UI_metadata","unsupported":["unlisted_group_blends","backdrop_dependent_intermediate_fill","knockout","cached_group_pixel_extents","layer_role_containers"]},"masks":{"authored_gray8":true,"independent_bounds":true,"constant_empty_planes":true,"controls":["linked","enabled","outside_black_or_white","exact_byte_density"],"sampling":"nearest_integer_translation","unsupported":["nonzero_native_feather","obsolete_invert_flag","derived_masks","combined_real_vector_masks","implicit_resampling"]},"empty_layer_names":"encoded_exactly;native_consumers_may_generate_names;receipt_lists_empty_name_source_ids","unsupported":["large_axes_above_32768","empty_pixel_layers","native_mask_feather","derived_or_combined_masks","unmapped_incoming_text_layout","unsupported_embedded_source_semantics","unlisted_pixel_blends","extra_channels","nonempty_guides","unknown_appearance_records"],"checkpoint":"raster.interchange.basic"});
+    let pixel_modes = layered::BLENDS.map(|(mode, _)| json!(mode));
+    let mut group_modes = vec![
+        "normal_isolated".to_owned(),
+        "normal_pass_through".to_owned(),
+    ];
+    group_modes.extend(
+        pixel_modes
+            .iter()
+            .skip(1)
+            .filter_map(Value::as_str)
+            .map(|mode| format!("{mode}_isolated")),
+    );
+    capabilities["layered_interchange"]["pixel_blend_modes"] = json!(pixel_modes);
+    capabilities["layered_interchange"]["intentionally_untagged_rgb"] =
+        json!("requires_explicit_assume_srgb");
+    capabilities["layered_interchange"]["groups"]["modes"] = json!(group_modes);
+    capabilities["layered_interchange"]["pixel_knockout"] = json!({
+        "property":"knockout_target",
+        "targets":["none","shallow","deep"],
+        "shallow":"immediate_folder_entry_or_document_background",
+        "deep":"nearest_isolated_boundary_or_document_background",
+        "opacity":"attenuates_paint_and_knockout_footprint",
+        "fill_opacity":"attenuates_paint_only",
+        "members":"unclipped_working_srgb_pixel_layers",
+        "native_background":"reveals_visible_opaque_background_or_transparency"
+    });
+    capabilities["layered_interchange"]["opaque_background"] = json!({
+        "identity":"bottom_root_rgb_pixel_layer_without_transparency_or_mask",
+        "appearance":"normal_blend_full_opacity_with_white_canvas_extension",
+        "fill":"retained_inactive_byte_reset_to_full_on_release",
+        "ordinary_RGB_without_transparency":"opaque_white_union_of_layer_and_canvas;source_and_expanded_bounds_in_receipt",
+        "protected":["position","source_extent","source_alpha","appearance"],
+        "editable":["opaque_RGB","visibility"], "release_protection":{"op":"background","action":{"type":"restore_source"}},
+        "source_rectangle":"retained_inside_canvas", "whole_layer_lock_delivery":false,
+        "visible_merged_channels":3, "hidden_merged_channels":4
+    });
+    capabilities["layered_interchange"]["groups"]["fill_opacity"] = json!({
+        "separate_from_layer_opacity":true, "precision":"exact_byte_fraction",
+        "isolated":"all_supported_group_modes",
+        "pass_through":"zero_or_full;intermediate_with_backdrop_independent_children"
+    });
+    capabilities["layered_interchange"]["clipping"] = json!({
+        "reference":"item.clip_to",
+        "members":["pixel","text","embedded_object"],
+        "bases":["pixel","text","embedded_object","isolated_group"],
+        "base_selection":"nearest_preceding_unclipped_sibling",
+        "blend_clipped_layers_as_group":true
+    });
+    capabilities["layered_interchange"]["native_import"] = json!({
+        "opt_in":"storage;resource_profile:large_raster_for_canvases_over_inline_limit",
+        "storage_version":2,"mode":"rgb8","file_bytes":limits::layered::MAX_NATIVE_FILE_BYTES,
+        "metadata_bytes":layered::MAX_FILE_BYTES,
+        "canvas_pixels":limits::layered::MAX_NATIVE_PIXELS,
+        "aggregate_retained_pixels":limits::layered::MAX_NATIVE_PIXELS,
+        "aggregate_decode_bytes":limits::layered::MAX_NATIVE_DECODED_BYTES,
+        "maximum_tiles_per_layer":sample_store::MAX_TILES,
+        "pixel_decode":"one_row_per_channel;private_pixel_extents;bounded_block_publication",
+        "encoded_input":"private_seekable_snapshot;bounded_channel_buffers","merged_cache":"row_validated_and_hashed;never_used_for_editable_reconstruction",
+        "masks":"inline_authored_gray8;unchanged_limits",
+        "text_and_placement_caches":"unchanged_inline_limits",
+        "publication":"after_all_source_semantics_and_documents_validate;partial_IO_or_cancellation_may_leave_immutable_unreferenced_blocks",
+        "layered_export":"nearest_working_srgb_rgba8_within_layered_output_limits"
+    });
     capabilities["layered_interchange"]["empty_external_link_tables"] = json!({"import":true,"framing":"version_specific_32_or_64_bit_length","receipt":"omitted_nonappearance_records","nonempty_references":"unsupported"});
     capabilities["layered_interchange"]["embedded_objects"] = json!({
         "import":"explicit_policy_required","export":"explicit_policy_required",
@@ -2034,6 +2237,7 @@ fn capability_report() -> Value {
     capabilities["sample_precision"]["import"]["jpeg"] = json!({
         "depth":"u8","coding":["baseline","progressive"],"channels":["rgba","gray_alpha"],
         "orientation_required":true,"orientation_policies":["apply","ignore"],
+        "app14_color_transform":[0,1],
         "orientation_metadata":"bounded_primary_EXIF;all_eight_mappings;thumbnail_orientation_not_applied",
         "color":"EXIF_sRGB_declaration_or_explicit_assume_srgb;other_profiles_and_transforms_refused",
         "decoder":"jpeg-decoder_0.3.2;whole_frame_output;preflight_allocation_and_scan_work_admission",
@@ -2063,8 +2267,9 @@ fn capability_report() -> Value {
         "tiled_evaluation_pixels":render::tiled::MAX_PIXELS,
         "whole_work":render::MAX_RENDER_WORK, "tiled_work":limits::render_tiled::MAX_WORK,
         "tile_edge":render::tiled::EDGE,
-        "tile_edge_semantics":format!("maximum_evaluation_edge;{}_for_at_least_{}_expanded_items", limits::render_spatial::EDGE, limits::render_spatial::MIN_ITEMS),
+        "tile_edge_semantics":format!("maximum_evaluation_edge;{}_for_at_least_{}_expanded_items_or_canvas_wide_paint_budget_exceeded", limits::render_spatial::EDGE, limits::render_spatial::MIN_ITEMS),
         "spatial_index":{"minimum_items":limits::render_spatial::MIN_ITEMS,"edge":limits::render_spatial::EDGE,"maximum_memberships":limits::render_spatial::MAX_REFERENCES,
+            "activation":"item_count_threshold_or_canvas_wide_paint_and_mask_estimate_exceeds_budget",
             "bounds":"conservative_transformed_controls;ancestor_union;authored_order_and_clipping_bindings",
             "coverage_cache_pixels":limits::render_coverage_cache::MAX_PIXELS,"lifetime":"one_prepared_render;rebuild_for_every_revision",
             "work":"visited_tiles_and_preparation;existing_total_work_and_memory_limits"},
@@ -2087,9 +2292,18 @@ fn capability_report() -> Value {
     });
     capabilities["agent_discovery"] = json!({
         "cli_help_arguments":["--help","-h"],
-        "lookup":"schema.lookup", "index":"index",
+        "cli_result_only_argument":"--result-only",
+        "cli_version_argument":"--version",
+        "cli_diagnostics_argument":"doctor",
+        "cli_help_workspace_defaults":"workspace_defaults;relative_to_explicit_workspace_only",
+        "schema_examples":{"index_field":"example_queries","result_field":"example","maximum_bytes":limits::schema::EXAMPLE_BYTES,"fields":["kind","value","requires","usage"],"coverage":"focused_font_session_document_text_transform_boolean_fill;not_every_operation","executes_during_discovery":false},
+        "lookup":"schema.lookup", "index":"index", "command_fields":"command.fields", "operation_fields":"operation.fields", "vector_quickstart":"vector.quickstart", "svg_quickstart":"svg.quickstart", "image_quickstart":"image.quickstart", "screen_quickstart":"screen.quickstart", "handoff_quickstart":"handoff.quickstart",
+        "command_field_selectors":["family","command","field:COMMAND"],
         "large_schema_outline_bytes":schema::OUTLINE_BYTES,
         "schema_selector_separator":"/",
+        "schema_type_root_selector":true,
+        "schema_direct_field_variant":"unique_exact_tag",
+        "schema_field_selector_prefix":"field:",
         "schema_selector_max_bytes":limits::schema::MAX_SELECTOR_BYTES,
         "schema_variant_selector_field":"select",
         "schema_error_queries":["details.schema_lookup","details.suggested_lookup"],
@@ -2097,11 +2311,19 @@ fn capability_report() -> Value {
         "mcp_compact_arguments":["mcp","--tools","core"],
         "mcp_compact_budget_bytes":mcp::CORE_CATALOG_BYTES,
         "mcp_compact_first_tools":mcp::CORE_ENTRY_POINTS,
+        "mcp_essentials_arguments":["mcp","--tools","essentials"],
+        "mcp_essentials_budget_bytes":mcp::ESSENTIALS_CATALOG_BYTES,
+        "mcp_essentials_max_tools":mcp::ESSENTIALS_TOOLS,
+        "mcp_essentials_first_tools":mcp::CORE_ENTRY_POINTS,
         "mcp_dispatcher":"inkbolt_run", "execution_validation":"complete_typed_request"
     });
-    capabilities["request_diagnostics"] = json!({"code":"INVALID_REQUEST","scope":"typed_JSON_request_rejection","missing_fields":"schema_confirmed_names;not_JSON_instance_paths","schema_lookup":"details.schema_lookup","expected":"optional_compact_schema_fields_when_unambiguous","maximum_error_bytes":limits::request::MAX_DIAGNOSTIC_BYTES,"request_values_echoed":false,"execution_validation":"unchanged;hints_generated_only_after_rejection"});
+    capabilities["request_diagnostics"] = json!({"code":"INVALID_REQUEST","scope":"typed_JSON_request_rejection","command_name_required":"executable_command_index","missing_fields":"schema_confirmed_names;not_JSON_instance_paths","invalid_working_space":"cmyk_process_space_guidance","export_file_destination":"document.publish_output_schema","schema_lookup":"details.schema_lookup","expected":"optional_compact_schema_fields_when_unambiguous","maximum_error_bytes":limits::request::MAX_DIAGNOSTIC_BYTES,"request_values_echoed":false,"execution_validation":"unchanged;hints_generated_only_after_rejection"});
     capabilities["session_contract"]["svg_retry_fingerprints"] = json!({"accepted":["current","before_unsupported_policy","before_image_options"],"introduced_fields_must_equal_defaults":true,"stored_rows_rewritten":false});
     capabilities["session_proposals"] = json!({"dry_run":"session.dry_run","apply":"session.apply_proposal","version":1,"actions":"all_session_actions","database_dry_run_access":"read_only","history_changed_by_dry_run":false,"bound_inputs":["session_id","request_id","expected_revision","request_fingerprint","base_state_sha256","result_state_sha256"],"comparison":"structural_with_optional_pixels","preview":"optional_full_canvas_PNG_at_scale_one","persistent_proposal_store":false,"proposal_is_authorization":false,"history_storage_and_receipt_limits":"shared_with_real_apply;filesystem_commit_can_still_fail"});
+    capabilities["session_proposals"]["review_output"] = json!({
+        "optional":true, "file":"full_dry_run_result_JSON", "create_only":true,
+        "maximum_bytes":publish::MAX_OUTPUT_BYTES, "response":["proposal","base_ref","difference_summary","review_file"]
+    });
     capabilities["paged_inspection"] = json!({"command":"document.inspect.page","collections":["items","assets","fonts","anchors"],"maximum_records":inspection::MAX_PAGE_ITEMS,"maximum_result_bytes":inspection::MAX_PAGE_BYTES,"cursor":"document_content_and_view_and_limit_bound","order":"document_storage_for_items;id_for_resources;component_then_command_for_anchors","field_selection":true,"legacy_inspection":"unchanged","external_resources_verified":false});
     capabilities["document_checks"] = json!({"command":"document.check","report_version":1,"checks":["structure","pinned_resource_registries","authored_text_and_story_layout","retained_nested_snapshots","instance_replacement_content"],"maximum_issues":checks::MAX_ISSUES,"maximum_report_bytes":checks::MAX_REPORT_BYTES,"default_issues":limits::checks::DEFAULT_ISSUES,"font_axes":"validated_even_for_empty_text","incomplete":"explicit_for_skipped_layouts_or_stopped_work","errors":"located_original_codes_and_repair_guidance","external_object_links":"not_read_or_refreshed","delivery_certificate":false,"source_changed":false});
     capabilities["resource_import_recovery"] = json!({"commands":["asset.import","font.import","sequence.import"],"publication":"complete_flushed_content_addressed_blobs;create_only;existing_content_verified","source_preserved":true,"historical_request_receipt":false,"retry":"reread_unchanged_sources_and_settings;deduplicate_complete_blobs;creation_counts_describe_this_invocation","font_pair":"license_published_before_font;complete_license_can_remain_on_failure","sequence":"partial_complete_cache_entries_can_remain;only_complete_document_returned","cancellation":{"image_and_font":"shared_context_checked_before_entry;bounded_in_flight_operation_finishes","sequence":"between_frames_and_cache_entries;committed_cache_retained;final_publication_wins_late_cancel"},"orphans":"retained_after_process_death;no_directory_sweep","evidence_scope":"trusted_local_Windows_process_interruption"});
@@ -2113,7 +2335,7 @@ fn capability_report() -> Value {
     capabilities["job_process"] = json!({"interface":"Rust_library_worker_containment;used_by_durable_jobs","supported_here":cfg!(windows),"backend":"Windows_owned_job_object","cooperating_child_start_gate":true,"hidden":true,"active_processes":1,"default_lifetime_ms":job_process::Limits::default().lifetime_ms,"maximum_lifetime_ms":job_process::MAX_LIFETIME_MS,"default_committed_memory_mib":job_process::Limits::default().memory_mib,"maximum_committed_memory_mib":job_process::MAX_MEMORY_MIB,"deadline":"watchdog_independent_of_caller_polling","owner_process_death":"kill_on_job_close;before_assignment_startup_pipe_EOF","executable_identity":"exact_bytes_sha256;held_against_write_and_delete","process_identity":"PID_and_creation_time;unknown_access_never_assumed_dead","peak_memory":"OS_peak_committed_bytes;not_resident_set","elapsed":"launch_to_first_observed_exit;not_a_controlled_runtime_benchmark","durable_queue":false,"publication_reconciliation":false,"security_sandbox":false});
     capabilities["image_output"] = json!({"png":{"tiled_pixels":"bounded_output_bands","band_bytes":limits::png_output::MAX_BAND_BYTES,"codec_chunk_bytes":limits::png_output::STREAM_CHUNK_BYTES,"inline":"encoded_bytes_and_base64_retained","publication":"private_encoded_file_then_existing_create_only_stage","preflight":"count_and_hash_sink;no_file","private_file_bytes":limits::publish::MAX_FILE_IMAGE_BYTES,"inline_encoded_bytes":publish::MAX_OUTPUT_BYTES,"temporary_lifetime":"Windows_exclusive_delete_on_close;Unix_owner_only_unlinked_before_payload"},"tiff":{"publication":"private_seekable_encoded_file_then_existing_create_only_stage","preflight":"two_matching_seekable_encoding_passes;bounded_overwrite_journal;no_file","preflight_patch_bytes":limits::publish::MAX_PREFLIGHT_PATCH_BYTES,"preflight_patch_entries":limits::publish::MAX_PREFLIGHT_PATCHES,"preflight_patch_merge_peak":"at_most_twice_patch_bytes_plus_bounded_map_entries","preflight_rendering":"prepared_resources_and_native_decode_counters_shared;aggregate_work_charged;whole_pixels_prepared_once","inline":"encoded_bytes_and_base64_retained","native_tiled_pixels":"existing_bounded_strips","ordinary_rgba8_pixels":"whole_bounded_frame","final_hash":"bounded_readback_after_codec_backpatches","encoded_bytes":limits::publish::MAX_FILE_IMAGE_BYTES,"inline_encoded_bytes":publish::MAX_OUTPUT_BYTES},"jpeg":{"tiled_pixels":"bounded_output_bands","band_bytes":limits::jpeg_output::MAX_BAND_BYTES,"encoded_buffer_bytes":limits::jpeg_output::STREAM_BUFFER_BYTES,"codec_pixels":"one_MCU_row;three_planes;padded_width_times_8_or_16_rows","whole_pixels":"existing_bounded_composition_and_rgba8_frame","publication":"private_encoded_file_then_existing_create_only_stage","preflight":"count_and_hash_sink;no_file","inline":"encoded_bytes_and_base64_retained","encoded_bytes":limits::publish::MAX_FILE_IMAGE_BYTES,"inline_encoded_bytes":publish::MAX_OUTPUT_BYTES},"streaming_tiff_publication":true,"streaming_jpeg_publication":true,"larger_scale_verified":false});
     capabilities["export_preflight"] = json!({"command":"document.preflight","preparation":"same_encoder_and_destination_checks_as_document.publish","success":"created_false_receipt_with_exact_bytes_sha256_and_actual_losses","failure":"ready_false_with_original_error_and_repair_guidance","cancellation":"normal_error_no_partial_report","writes_files":false,"reserves_output":false,"predicts_filesystem_write_success":false,"durable_receipt_ledger":false});
-    capabilities["focused_previews"] = json!({"command":"document.preview","focus":["canvas","region","items","artboard"],"image":"PNG_with_existing_output_profile_and_loss_contract","region_and_items":"full_composition_crop;full_evaluation_limits_apply","item_bounds":"unclipped_geometry_without_strokes_or_effects;explicit_margin","artboard":"selected_subtree_or_shared_scene;existing_artboard_export_contract","coordinates":"explicit_document_world_to_pixel_and_inverse;pixel_edges_and_centers","quantization":"outward_to_original_render_grid_then_clip","source_identity":"canonical_document_sha256_and_revision","source_changed":false});
+    capabilities["focused_previews"] = json!({"command":"document.preview","focus":["canvas","region","items","artboard"],"image":"PNG_with_existing_output_profile_and_loss_contract","region_and_items":"full_composition_crop;full_evaluation_limits_apply;tiled_visits_intersecting_original_grid_tiles;full_scene_resource_verification","item_bounds":"unclipped_geometry_without_strokes_or_effects;explicit_margin","artboard":"selected_subtree_or_shared_scene;existing_artboard_export_contract","coordinates":"explicit_document_world_to_pixel_and_inverse;pixel_edges_and_centers","quantization":"outward_to_original_render_grid_then_clip","source_identity":"canonical_document_sha256_and_revision","source_changed":false});
     capabilities["focused_previews"]["vector_overview"] = json!({"option":"max_size","axes":[limits::previews::MIN_OVERVIEW_AXIS,limits::previews::MAX_OVERVIEW_AXIS],"focus":"canvas","scale":1,"evaluation":"whole","padding":0,"crop_to_canvas":true,"enlargement":false,"full_resolution_buffer":false,"coordinate_mapping":true,"admitted":["vector_fills","object_scaled_strokes","groups","frames","geometric_clips","scalar_masks","text","placed_and_retained_pixels"],"unsupported":["document_scaled_strokes","effects","filters","artwork_masks","pixel_warps","HDR_grades","backgrounds","native_ink_recipes","other_retained_generators","raster_documents"],"limits":"ordinary_geometry_matrix_pixel_work_and_memory_limits;supersampling_counts","contact_sheets":true});
     capabilities["visual_comparison"] = json!({"commands":["document.diff.preview","session.diff.preview"],"artifacts":["before","after","mask"],"color":"common_srgb_rgba8_view;original_output_profiles_recorded_but_not_applied","alignment":"world_grid_or_standalone_artboard_local;union_extents;transparent_missing_pixels;no_registration_or_resampling","fractional_grid_phase":"reject_unless_integer_at_requested_scale;1e-9_pixel_roundoff_tolerance","focus":["canvas","region","union_of_items_in_both_revisions","artboard"],"metrics":"exact_and_strictly_above_threshold_channel_deltas;end_exclusive_bounds;per_side_world_corners","maximum_output_pixels":visual_diff::MAX_PIXELS,"source_render_limits":"unchanged_full_render_limits","structural":"included_by_default;optional_omission_is_explicit_null","source_changed":false});
     capabilities["contact_sheets"] = json!({"command":"document.contact_sheet","maximum_views":contact_sheets::MAX_VIEWS,"maximum_aggregate_evaluation_pixels":contact_sheets::MAX_PIXELS,"maximum_sheet_pixels":contact_sheets::MAX_PIXELS,"maximum_cell_axis":limits::contact_sheets::MAX_CELL_AXIS,"columns":[1,limits::contact_sheets::MAX_COLUMNS],"gap":[0,limits::contact_sheets::MAX_GAP],"thumbnail_sampling":"nearest_center;no_enlargement;thin_details_can_disappear","coordinates":"per_view_world_to_sheet_and_inverse","color":"one_document_output_profile;transparent_gaps;96ppi_sheet","source_changed":false});
@@ -2129,13 +2351,18 @@ fn capability_report() -> Value {
         "request_bytes":MAX_REQUEST_BYTES,"expanded_request_bytes":MAX_REQUEST_BYTES,
         "workspace_is_os_sandbox":false
     });
-    capabilities["agent_outputs"] = json!({"response_mode_default":"full","compact_commands":responses::COMMANDS,"compact_target_bytes":responses::COMPACT_TARGET_BYTES,"compact_target_scope":"ordinary_result_JSON;long_explicit_paths_can_exceed_target","compact_omissions":["document","receipt.changes","snapshots"],"compact_recovery":"pinned_document_ref_and_receipt_ref;request_response_mode_full","presentation_in_retry_fingerprint":false,"inline_snapshot_results":"full_only"});
+    capabilities["agent_outputs"] = json!({"response_mode_default":"full","compact_commands":responses::COMMANDS,"compact_target_bytes":responses::COMPACT_TARGET_BYTES,"compact_target_scope":"ordinary_result_JSON;long_explicit_paths_can_exceed_target","compact_omissions":["document","receipt.changes","snapshots"],"compact_recovery":"pinned_document_ref_and_receipt_ref;request_response_mode_full","receipt_only":{"command":"session.receipt","response_mode":"receipt_only","result":"original_receipt_including_changes"},"presentation_in_retry_fingerprint":false,"inline_snapshot_results":"full_only"});
     capabilities["geometry_limits"]["primitives"] = json!({"minimum_extent":limits::primitives::MIN_EXTENT,"rotation_degrees":[-i64::from(limits::primitives::MAX_ROTATION_DEGREES),limits::primitives::MAX_ROTATION_DEGREES]});
     capabilities["native_prepress"]["color_conversion_batch_samples"] =
         json!(limits::profiles::MAX_CONVERSION_SAMPLES);
     capabilities["native_prepress"]["color_buffer_values"] =
         json!(limits::prepress::COLOR_BUFFER_VALUES);
     capabilities["session_backups"]["lock_wait_ms"] = json!(limits::sqlite::BUSY_TIMEOUT_MS);
+    capabilities["session_backups"]["cross_platform_recovery"] = json!({
+        "stored_paths": "preserved_verbatim",
+        "foreign_runtime_binding": "RESOURCE_REBIND_REQUIRED",
+        "rebind_action": "resources"
+    });
     capabilities["session_backups"]["retry_interval_ms"] =
         json!(limits::sessions::BACKUP_RETRY_INTERVAL_MS);
     capabilities["jobs"]["launch_lock_timeout_ms"] = json!(limits::jobs::LAUNCH_LOCK_TIMEOUT_MS);
@@ -2171,6 +2398,7 @@ fn capability_report() -> Value {
         json!(limits::pixel_warps::MIN_FRAME_EXTENT);
     capabilities["path_text"]["minimum_baseline_length"] =
         json!(limits::path_text::MIN_BASELINE_LENGTH);
+    capabilities["pdf"]["marks"] = json!({"vector":"pdf_options.marks","native_flattened":"pdf_options.prepress.marks","types":["crop","registration"],"units":"physical_points","colorant":"All","placement":"outside_bleed","rgb_blending":"opaque_paints_or_opaque_full_bleed_paper","opaque_rgb_paper":["document_matte","covering_item","export_matte"],"display_matte":"pdf_options.matte_sRGB8_triplet_behind_completed_artwork","calibrated_native_inks":"opaque_knockout_paints_only","native_cmyk_blending":"retains_existing_vector_transparency"});
     capabilities["pdf"]["mark_limits"] = json!({"gap_pt":[limits::pdf_marks::MIN_GAP,limits::pdf_marks::MAX_GAP],"length_pt":[limits::pdf_marks::MIN_LENGTH,limits::pdf_marks::MAX_LENGTH],"line_width_pt":[limits::pdf_marks::MIN_LINE_WIDTH,limits::pdf_marks::MAX_LINE_WIDTH],"registration_radius_pt":[limits::pdf_marks::MIN_REGISTRATION_RADIUS,limits::pdf_marks::MAX_REGISTRATION_RADIUS],"defaults":{"gap_pt":limits::pdf_marks::DEFAULT_GAP,"length_pt":limits::pdf_marks::DEFAULT_LENGTH,"line_width_pt":limits::pdf_marks::DEFAULT_LINE_WIDTH,"registration_radius_pt":limits::pdf_marks::DEFAULT_REGISTRATION_RADIUS}});
     capabilities["print_proof"]["delta_e76_threshold"] =
         json!([0, limits::proof::MAX_DELTA_E76_THRESHOLD]);
@@ -2179,6 +2407,16 @@ fn capability_report() -> Value {
     capabilities["meshes"]["maximum_svg_coverage_coordinate"] =
         json!(limits::svg::MAX_MESH_COVERAGE_COORDINATE);
     capabilities["svg_import"]["validation_limits"] = json!({"canvas_extent":[limits::vector_canvas::MIN_LOGICAL_SIZE,model::MAX_DIMENSION],"stroke_width":[0,limits::strokes::MAX_WIDTH],"miter_limit":[limits::strokes::MIN_MITER_LIMIT,limits::strokes::MAX_MITER_LIMIT],"font_size":[limits::text::MIN_FONT_SIZE,limits::text::MAX_FONT_SIZE]});
+    capabilities["platform"] = json!({
+        "os":std::env::consts::OS, "arch":std::env::consts::ARCH,
+        "tier":match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("windows", "x86_64") => "core_and_background_jobs",
+            ("linux", "x86_64") | ("macos", "aarch64") => "core",
+            _ => "unverified_target",
+        },
+        "background_jobs":capabilities["jobs"]["supported_here"],
+        "publication_receipts":capabilities["durable_publication"]["supported_here"]
+    });
     capabilities
 }
 pub fn execute(request: Request) -> Result<Value, Error> {
@@ -2231,13 +2469,19 @@ pub fn execute_controlled(request: Request, context: &control::Control) -> Resul
             embedded_objects,
             control,
             text_fonts,
-        } => layered::import_with_text_fonts(
+            storage,
+            resource_profile,
+        } => layered::import_with_options(
             &source_path,
             expected_sha256.as_deref(),
             id,
             color_policy,
-            embedded_objects,
-            text_fonts.as_ref(),
+            &layered::ImportOptions {
+                embedded_objects,
+                text_fonts,
+                storage,
+                resource_profile,
+            },
             &context.scoped(&control)?,
         ),
         Request::PresetList {} => Ok(presets::catalog()),
@@ -2505,6 +2749,44 @@ pub fn execute_controlled(request: Request, context: &control::Control) -> Resul
             &source_path,
             color_policy,
             resource_profile,
+            &context.scoped(&control)?,
+        ),
+        Request::EpsImport {
+            id,
+            source_path,
+            color_policy,
+            resource_profile,
+            control,
+        } => eps_import::import(
+            id,
+            &source_path,
+            color_policy,
+            resource_profile,
+            &context.scoped(&control)?,
+        ),
+        Request::PdfImport {
+            id,
+            source_path,
+            page_index,
+            as_placement,
+            font_bindings,
+            font_root,
+            color_policy,
+            resource_profile,
+            control,
+        } => pdf_import::import_page(
+            id,
+            &source_path,
+            page_index,
+            color_policy,
+            resource_profile,
+            pdf_import::PageOptions {
+                fonts: pdf_import::FontOptions {
+                    font_bindings,
+                    font_root,
+                },
+                as_placement,
+            },
             &context.scoped(&control)?,
         ),
         Request::MeshInspect {
@@ -3126,7 +3408,18 @@ pub fn execute_controlled(request: Request, context: &control::Control) -> Resul
             ids,
             mode,
             curve_tolerance,
-        } => booleans::compute(&document, &ids, mode, curve_tolerance),
+            precision,
+            output,
+        } => booleans::compute_with_output(
+            &document,
+            &ids,
+            mode,
+            booleans::Options {
+                precision,
+                curve_tolerance,
+            },
+            output,
+        ),
         Request::Select { document, ids } => {
             model::validate_controlled(&document, context)?;
             let indices = scene::selection(&document, &ids, false)?;
@@ -3286,6 +3579,9 @@ pub(crate) fn inspect_item(
         _ => None,
     };
     let mut result = json!({"object":match &item.content{model::Content::Object{object}=>Some(object.summary()),_=>None},"hdr_grade":item.hdr_grade,"samples":samples::inspect(&item.content),"pixel_warp":item.pixel_warp,"metadata":item.metadata,"id":item.id,"name":item.name,"content_type":query::item_type(item),"warp":match &item.content{model::Content::Warp{warp}=>Some(warp),_=>None},"repeat":match &item.content{model::Content::Repeat{repeat}=>Some(repeat),_=>None},"interpolation":match &item.content{model::Content::Interpolation{interpolation}=>Some(interpolation),_=>None},"instance":match &item.content{model::Content::Instance{instance}=>Some(instance),_=>None},"artwork_mask_source_sha256":artwork_masks::dependency_hash(document,i)?,"component_source_sha256":instances::dependency_hash(document,i)?,"group":match &item.content{model::Content::Group{isolated,knockout,role}=>Some(json!({"isolated":isolated,"knockout":knockout,"role":role})),_=>None},"geometry":match &item.content{model::Content::Vector{geometry,..}|model::Content::WorkPath{geometry,..}=>Some(geometry),_=>None},"stroke":match &item.content{model::Content::Vector{stroke,..}=>stroke.as_ref(),_=>None},"index":i,"sibling_index":sibling_index,"parent":item.parent,"clip_to":item.clip_to,"visible":item.visible,"effective_visible":scene::effective_visible(document,i)?,"locked":item.locked,"effective_locked":scene::effective_locked(document,i)?,"opacity":item.opacity,"fill_opacity":item.fill_opacity,"coverage":item.coverage,"effects":item.effects,"blend":item.blend,"world_transform":world,"geometry_bounds":bounds,"clip":item.clip,"mask":item.mask,"artwork_mask":item.artwork_mask,"artwork_mask_world_transform":item.artwork_mask.as_ref().map(|m|m.world_transform(world)),"filters":item.filters,"mask_world_transform":item.mask.as_ref().map(|m|m.world_transform(world)),"image":image,"adjustment":match &item.content{model::Content::Adjustment{adjustment}=>Some(adjustment),_=>None},"frame":match &item.content{model::Content::Frame{frame}=>Some(frame),_=>None}});
+    if !item.knockout_target.is_none() {
+        result["knockout_target"] = json!(item.knockout_target);
+    }
     if matches!(
         &item.content,
         model::Content::WorkPath {

@@ -1,12 +1,13 @@
 """External-client and transcript-import lifecycle; client data never supplies a verdict."""
-import json
+import io
 import math
 from pathlib import Path
 import shutil
 import traceback
 
-from benchmark_runtime import Trial, require, safe_name, strict_json
-from benchmark_tasks import TASKS, CHECKS, BASELINE_NOT_APPLICABLE
+from benchmark_runtime import MAX_METADATA, Trial, canonical, read_json, require, safe_name, strict_json
+from benchmark_stores import recorded_path
+from benchmark_tasks import TASKS, CHECKS, BASELINE_NOT_APPLICABLE, PREVIEWS_IN_SUBFOLDERS, allowed_preview_file
 import benchmark_diagram
 import benchmark_icons
 import benchmark_large_layout
@@ -28,6 +29,7 @@ import benchmark_conflict
 import benchmark_recovery_external
 import benchmark_handoff_external
 from benchmark_baseline import judge_diagram, file_hash
+from benchmark_codex_driver import transcript_activity
 from benchmark_baseline_icons import judge_icons
 from benchmark_baseline_large_layout import judge_large_layout
 from benchmark_baseline_svg import judge_svg_artwork
@@ -58,18 +60,16 @@ MIGRATIONS = {'B01':(benchmark_diagram, judge_diagram), 'B02':(benchmark_icons, 
               'B17':(benchmark_retry, None), 'B18':(benchmark_conflict, None), 'B19':(benchmark_recovery_external,None),
               'B20':(benchmark_handoff_external,benchmark_handoff_external.judge_baseline)}
 MIGRATED_TASKS = tuple(MIGRATIONS)
-MAX_METADATA = 1024*1024
 MAX_TRANSCRIPT = 64*1024*1024
 
 
-def read_json(path):
-    require(path.is_file() and not path.is_symlink() and path.stat().st_size <= MAX_METADATA,
-            'Missing, linked or oversized driver metadata')
-    return strict_json(path.read_bytes())
-
-
-def canonical(value):
-    return json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+def migration(task,variant='standard'):
+    require(variant in ('standard','photo-50mp-v1'),'Unknown benchmark variant')
+    if variant=='photo-50mp-v1':
+        require(task=='B10','The photo-50mp-v1 variant selects only B10')
+        import benchmark_photo_large
+        return benchmark_photo_large,benchmark_photo_large.judge_baseline
+    return MIGRATIONS[task]
 
 
 def config(path):
@@ -123,12 +123,12 @@ def transcript(evidence, name):
     return path
 
 
-def observations(result):
+def observations(result, preview_files=(), *, subfolders=False):
     value=result.get('observations')
     if value is None: return dict(token_usage=None,model_calls=None,agent_seconds=None)
     require(isinstance(value,dict) and value.get('source') == 'client_reported', 'Observations must be reported by the client')
     allowed={'source','token_usage','model_calls','agent_seconds','engine_commands','request_bytes','response_bytes',
-             'invalid_calls','retries','first_preview_seconds','first_preview_sha256'}
+             'invalid_calls','retries','first_preview_seconds','first_preview_sha256','completed_event_previews'}
     require(set(value)<=allowed, 'Unknown observation field')
     answer={key:None for key in ('token_usage','model_calls','agent_seconds','engine_commands','request_bytes','response_bytes','invalid_calls','retries')}
     for key in answer.keys()-{'token_usage'}:
@@ -150,6 +150,24 @@ def observations(result):
         require(isinstance(value.get('first_preview_sha256'),str) and len(value['first_preview_sha256'])==64,
                 'Preview timing needs an artifact identity')
         answer.update(first_preview_seconds=seconds,first_preview_sha256=value['first_preview_sha256'])
+    if 'completed_event_previews' in value:
+        samples=value['completed_event_previews']
+        require(isinstance(samples,list) and len(samples)<=64
+                and answer['agent_seconds'] is not None and value.get('first_preview_seconds') is None,
+                'Invalid completed-event preview observations')
+        seen=set()
+        previous=0
+        for sample in samples:
+            require(isinstance(sample,dict) and set(sample)=={'file','sha256','seconds'}
+                    and allowed_preview_file(sample['file'],preview_files,subfolders=subfolders), 'Unexpected sampled preview file')
+            digest=sample['sha256']; seconds=sample['seconds']
+            require(isinstance(digest,str) and len(digest)==64 and all(c in '0123456789abcdef' for c in digest)
+                    and (sample['file'],digest) not in seen, 'Invalid sampled preview identity')
+            require(type(seconds) in (int,float) and previous<=seconds<=answer['agent_seconds'],
+                    'Invalid sampled preview timestamp')
+            seen.add((sample['file'],digest))
+            previous=seconds
+        answer['completed_event_previews']=samples
     return answer
 
 
@@ -196,23 +214,43 @@ class ExternalTrial(Trial):
     def extra_results(self):
         evidence=self.driver_evidence or {}
         observed=evidence.get('observations',{})
-        preview=None
-        for check,filename in MIGRATIONS[self.task][0].PREVIEW_FILES.items():
-            if any(c['name']==check and c['status']=='pass' for c in self.checks):
-                path=self.root/getattr(self,'preview_paths',{}).get(filename,filename)
-                if path.is_file() and observed.get('first_preview_sha256')==file_hash(path):
-                    preview=observed.get('first_preview_seconds')
+        matches=[]
+        samples=observed.get('completed_event_previews',[])
+        adapter=migration(self.task,getattr(self,'benchmark_variant','standard'))[0]
+        for check,filename in adapter.PREVIEW_FILES.items():
+            if not (samples or observed.get('first_preview_sha256')):
+                break
+            if not any(c['name']==check and c['status']=='pass' for c in self.checks):
+                continue
+            name=getattr(self,'preview_paths',{}).get(filename,filename)
+            path=self.root/name
+            if path.is_file():
+                digest=file_hash(path)
+                if observed.get('first_preview_sha256')==digest:
+                    matches.append((observed['first_preview_seconds'],name,'client_reported'))
+                matches.extend((sample['seconds'],name,'client_completed_event') for sample in samples
+                               if sample['file']==name and sample['sha256']==digest)
+        preview,preview_file,source=min(matches,default=(None,None,None))
+        event_file=preview_file if source=='client_completed_event' else None
+        # The controlled model arms report their bridge clock in the legacy
+        # preview fields. Keep the client file observation on its own clock.
+        bridge_clock=self.arm=='model' and hasattr(adapter,'execute_client')
         return dict(driver=evidence,driver_failure=self.driver_failure,model_trials=evidence.get('kind')=='model',
             harness_setup=evidence.get('harness_setup',self.setup),
             token_usage=observed.get('token_usage'),model_calls=observed.get('model_calls'),
+            client_tool_activity=evidence.get('client_tool_activity'),
             agent_seconds=observed.get('agent_seconds'),scripted_wall_seconds=None,
-            first_verified_preview_seconds=preview,
+            first_verified_preview_seconds=preview,preview_timing_source=source,
+            first_verified_preview_file=event_file if not bridge_clock else None,
+            client_event_preview_file=event_file,client_event_preview_seconds=preview if event_file else None,
             engine_commands=observed.get('engine_commands'),request_bytes=observed.get('request_bytes'),
             response_bytes=observed.get('response_bytes'),invalid_calls=observed.get('invalid_calls'),
             retries=observed.get('retries'),engine_roundtrip_seconds=None,
             process_calls=None,protocol_requests=None,
             external_process_tree_memory=execution_memory(evidence.get('execution',self.driver_execution)),
             memory_complete=False,memory_scope='Engine-only memory was not separately observed',
+            server_memory=None,resident_memory_complete=False,peak_resident_bytes=None,
+            resident_memory_method=None,resident_memory_scope=None,resident_supervisor_sha256=None,
             peak_commit_bytes=None,peak_working_set_bytes=None)
 
 
@@ -222,7 +260,7 @@ def contract(case, configuration, tools):
         model=configuration['model'],kind=configuration['kind'],
         engine_sha256=file_hash(case.executable) if case.executable else None,
         baseline_tools=None if tools is None else {k:{a:b for a,b in v.items() if a!='path'} for k,v in tools.items()})
-    adapter=MIGRATIONS[case.task][0]
+    adapter=migration(case.task,getattr(case,'benchmark_variant','standard'))[0]
     if hasattr(adapter,'control_identity'):value['control_files']=adapter.control_identity()
     if hasattr(adapter,'contract_fields'):value.update(adapter.contract_fields(case))
     return value
@@ -260,17 +298,26 @@ def validate_result(evidence, request_contract, capture, files):
     for key in ('kind','client','model'):
         require(result[key]==request_contract[key], 'Driver changed '+key)
     raw=transcript(evidence,result['transcript'])
-    observed=observations(result)
+    adapter=migration(request_contract['task'],request_contract.get('benchmark_variant','standard'))[0]
+    observed=observations(result,tuple(adapter.PREVIEW_FILES.values()),
+                          subfolders=request_contract['task'] in PREVIEWS_IN_SUBFOLDERS)
+    with raw.open('rb') as stream:
+        transcript_bytes = stream.read(MAX_TRANSCRIPT + 1)
     require(capture['workspace_files']==files and capture['contract']==request_contract and
             capture['result_sha256']==file_hash(evidence/'driver-result.json') and
-            capture['transcript_sha256']==file_hash(raw), 'Captured evidence identity mismatch')
+            0 < len(transcript_bytes) <= MAX_TRANSCRIPT and capture['transcript_sha256']==sha(transcript_bytes),
+            'Captured evidence identity mismatch')
     execution_memory(capture['execution'])
     setup=validate_setup(evidence,request_contract['task'],capture.get('harness_setup'))
     validated=dict(kind=result['kind'],client=result['client'],model=result['model'],observations=observed,
         transcript_sha256=capture['transcript_sha256'],result_sha256=capture['result_sha256'],
         workspace_sha256=sha(canonical(files)),contract_sha256=sha(canonical(request_contract)),
         original_host=capture['host'],execution=capture['execution'],harness_setup=setup)
-    adapter=MIGRATIONS[request_contract['task']][0]
+    validated['client_tool_activity'] = transcript_activity(io.BytesIO(transcript_bytes), request_contract,
+                                                            result['contract_sha256'], observed['token_usage'])
+    if 'solve_workspace' in capture:
+        recorded_path(capture['solve_workspace'])
+        validated['solve_workspace'] = capture['solve_workspace']
     if hasattr(adapter,'validate_capture'):
         key=getattr(adapter,'CAPTURE_KEY','harness_recovery')
         validated[key]=adapter.validate_capture(evidence,capture.get(key))
@@ -300,7 +347,7 @@ def import_capture(source, case, evidence, expected):
     for name in (validated['harness_setup'] or {}).get('files',{}):
         save(evidence/name,(source/'evidence'/name).read_bytes())
     validate_setup(evidence,expected['task'],validated['harness_setup'])
-    adapter=MIGRATIONS[expected['task']][0];key=getattr(adapter,'CAPTURE_KEY','harness_recovery')
+    adapter=migration(expected['task'],expected.get('benchmark_variant','standard'))[0];key=getattr(adapter,'CAPTURE_KEY','harness_recovery')
     if validated.get(key):
         for name in validated[key]['files']:save(evidence/name,(source/'evidence'/name).read_bytes())
         adapter.validate_capture(evidence,validated[key])
@@ -308,7 +355,7 @@ def import_capture(source, case, evidence, expected):
     return validated
 
 
-def run_external_task(executable, base, task, repetition, arm, configuration, tools=None, import_source=None, prepare=False,consumer_tools=None):
+def run_external_task(executable, base, task, repetition, arm, configuration, tools=None, import_source=None, prepare=False,consumer_tools=None, *, variant='standard'):
     base.mkdir();evidence=base/'evidence';evidence.mkdir()
     if arm=='baseline' and task in BASELINE_NOT_APPLICABLE:
         row=dict(task=task,repetition=repetition,arm=arm,status='not_applicable',reason=BASELINE_NOT_APPLICABLE[task],model_trials=False)
@@ -318,10 +365,11 @@ def run_external_task(executable, base, task, repetition, arm, configuration, to
             reason='The separated fixture, prompt and artifact judge are not migrated yet.',model_trials=False)
         save_json(base/'result.json',row);return row
     require(arm in ('model','baseline'), 'Invalid external arm')
-    adapter,baseline_judge=MIGRATIONS[task]
+    adapter,baseline_judge=migration(task,variant)
     factory=getattr(adapter,'external_trial',ExternalTrial)
     options=dict(consumer_tools=consumer_tools) if task=='B20' else {}
     case=factory(executable if arm=='model' else None,base/'workspace',task,repetition,'cli',CHECKS[task],arm=arm,**options)
+    case.benchmark_variant=variant
     case.judge_root=evidence
     case.result_path=base/'result.json'
     adapter.fixture(case);case.begin(adapter.PROMPT.read_text(encoding='utf-8'))
@@ -332,13 +380,19 @@ def run_external_task(executable, base, task, repetition, arm, configuration, to
         result_path=str((evidence/'driver-result.json').resolve()),transcript_directory=str(evidence.resolve()),
         baseline_tools=tools,mcp_config=None,
         tool_policy='Use only file writing, shell and the pinned baseline tools; Inkbolt is unavailable.' if arm=='baseline' else
-            'Use the supplied Inkbolt executable or its MCP configuration; preserve all original inputs.')
+            'Use the supplied Inkbolt CLI argument array or its MCP configuration. Preserve all original inputs.')
     if arm=='model':
-        save_json(evidence/'mcp-config.json',dict(mcpServers=dict(inkbolt=dict(command=str(case.executable.resolve()),
-            args=['--workspace',str(case.root.resolve()),'mcp','--tools','core']))))
-        request['mcp_config']=str((evidence/'mcp-config.json').resolve())
         request['engine_executable']=str(case.executable.resolve())
     if hasattr(adapter,'configure_request'):adapter.configure_request(case,request)
+    request['preview_files']=sorted(set(adapter.PREVIEW_FILES.values()))
+    if task in PREVIEWS_IN_SUBFOLDERS:
+        request['preview_subfolders']=True
+    if request.get('engine_executable'):
+        cli = [request['engine_executable'], '--workspace', request['workspace']]
+        request['engine_cli_argv'] = cli
+        save_json(evidence/'mcp-config.json',dict(mcpServers=dict(inkbolt=dict(command=cli[0],
+            args=[*cli[1:], 'mcp', '--tools', 'core']))))
+        request['mcp_config']=str((evidence/'mcp-config.json').resolve())
     save_json(evidence/'request.json',request)
     if not import_source and hasattr(adapter,'prepare_external'):
         adapter.prepare_external(case)
@@ -371,7 +425,8 @@ def run_external_task(executable, base, task, repetition, arm, configuration, to
             files=workspace_files(case.root)
             capture=dict(schema_version=1,contract=expected,workspace_files=files,
                 result_sha256=file_hash(evidence/'driver-result.json'),transcript_sha256=file_hash(raw),
-                host=measurement_host.identity(),execution=execution,driver_identity=pinned)
+                host=measurement_host.identity(),execution=execution,driver_identity=pinned,
+                solve_workspace=str(case.root.resolve()))
             if case.setup is not None:capture['harness_setup']=case.setup
             key=getattr(adapter,'CAPTURE_KEY','harness_recovery')
             if hasattr(case,key):capture[key]=getattr(case,key)
@@ -396,5 +451,6 @@ def model_run_complete(rows, selected, repetitions, inputs_unchanged):
     return (inputs_unchanged and set(selected)==set(TASKS) and repetitions>=5 and len(rows)==len(expected)
         and {(row['task'],row['repetition']) for row in rows}==expected and all(
             row.get('arm')=='model' and row.get('model_trials') is True and row.get('driver',{}).get('kind')=='model'
+            and row.get('benchmark_variant','standard')=='standard'
             and not row.get('driver_failure')
             and row.get('status') in ('passed','failed') and bool(row.get('driver',{}).get('transcript_sha256')) for row in rows))

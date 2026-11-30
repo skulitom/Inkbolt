@@ -9,12 +9,20 @@ Reports retain explicit platform skip counts and reasons separately from tests
 actually executed; unsupported jobs and unavailable memory measurements do not
 count as Linux feature passes.
 
+The verifier counts tests in already discovered modules before it schedules
+them. Package discovery, custom loaders and skipped imports still use their
+normal filename patterns. In three fresh processes per implementation, the
+median time to count the same 3,150 tests fell from 5.34 to 1.19 seconds on
+Windows and from 3.75 to 3.30 seconds on Linux under WSL2.
+
 | Need | Command |
 | --- | --- |
 | Default change-aware check | `python tools/verify.py` |
 | Selected Python modules | `python tools/verify.py --only test_session_proposals,test_session_backups` |
-| Selected Rust tests | `python tools/verify.py --rust sample_store::tests` |
-| Both targeted boundaries | Combine `--only` and `--rust` |
+| One Python test | `python tools/verify.py --only test_benchmark_screen.ScreenBenchmarkTests.test_bounded_svg_rejects_changed_paint_metadata_paths_and_dimensions` |
+| Library unit tests | `python tools/verify.py --rust-lib sample_store::tests` |
+| Rust tests across targets | `python tools/verify.py --rust nested_transformed_clips` |
+| Python and Rust together | Combine `--only` with either Rust selector |
 | Fix unresolved failures | `python tools/verify.py --last-failed` |
 | Explain current selection | `python tools/verify.py --list` |
 | Force a focused rerun | Add `--force` to a quick command |
@@ -25,6 +33,11 @@ count as Linux feature passes.
 When adding test modules or changing helper imports, include `test_verification`
 in the focused selection. Its dependency-boundary checks catch stale expected
 consumer lists before a full CI run.
+
+For a unit test inside `src/lib.rs` or one of its modules, `--rust-lib` runs
+`cargo test --locked --lib FILTER`. Cargo can skip linking the integration-test
+binaries for this check. A library-only pass has its own cache entry. Use
+`--rust` when the filter also needs to cover tests under `tests/`.
 
 The checked-in toolchain pins Rust 1.98.1, rustfmt and Clippy. Rust 1.89 is the
 verified compiler minimum for the locked dependency graph and current sources;
@@ -56,17 +69,33 @@ Do not separately repeat formatting, Clippy, build and full Rust tests after the
 
 Quick mode has a **180-second total check budget**, including Cargo stages. `--budget SECONDS` explicitly changes it. When the budget ends, owned running process trees stop and checks remain pending. Shutdown, source-identity checks and report writing add a small amount of bookkeeping after the deadline. A fresh build or a broad engine change can require more work than one quick window; this is reported, never silently waived. Rerun to resume already completed stages, narrow the selection for immediate feedback, or use thorough acceptance at the milestone.
 
-The default selects all checks without an identical valid pass. Up to four isolated workers run concurrently, including the Rust test stage. Long checks start first using saved durations; failures and directly edited fixtures break timing ties. `--jobs 1` is serial and the explicit maximum is eight. Before each launch, quick mode checks whether the saved duration plus a 10% reserve fits the remaining budget. A known overrun stays pending without starting, leaving workers available for checks that fit. Unknown durations still run under the hard deadline. Deferred and failing checks retain useful timing history; a new completed pass refreshes it. Estimates guide scheduling only and never count as passes. Use a narrower selection for feedback, `--force` to remeasure a stale estimate under the same deadline, or `--thorough` for full acceptance without duration deferral.
+A check left pending before launch preserves any earlier pass for its original
+inputs. Returning to those exact inputs can reuse the pass. Changed inputs still
+need a successful run, and the current report lists every pending check.
+
+The default selects all checks without an identical valid pass. Quick verification uses six workers on Windows hosts with at least 12 logical CPUs. Other hosts and thorough runs use up to four. The Rust test stage occupies one worker. Quick runs schedule previously failing checks first and directly edited test modules next. Within each group, the longest checks start first. Thorough runs start the longest checks first across the full suite. `--jobs 1` is serial and the explicit maximum is eight. When several checks need to run, the scheduler adds a 10% reserve to each saved duration. If only one check needs to run after identical-pass reuse or explicit selection, it can start when its saved duration fits the remaining time. The worker still stops at the deadline and reports unfinished work as pending. Unknown durations still run under the hard deadline. Deferred and failing checks retain useful timing history; a new completed pass refreshes it. Estimates guide scheduling only and never count as passes. Use a narrower selection for feedback, `--force` to remeasure a stale estimate under the same deadline, or `--thorough` for full acceptance without duration deferral.
 
 The CLI is copied to an owned run directory so Python fixtures do not lock the developer's executable. Rust tests use Cargo's ordinary target directory. Changes to the original executable during a run invalidate acceptance. The owned CLI copy is removed after the run; if Windows retains a file lock, the report records its retained path without discarding completed test results.
 
-On Windows, a waiting launcher joins an owned kill-on-close Job Object before it can start the command. The job contains its descendants, including persistent fixture workers; closing it stops only that tree on timeout or completion. Cleanup pins handles to current job members, rechecks their membership, terminates the owned job, and waits for both zero active processes and those process handles within the existing three-second shutdown bound. This prevents temporary-folder cleanup from racing terminated descendants that still hold their working directories. Enumeration/query/wait failures keep memory evidence explicitly unavailable. [Windows process termination is asynchronous](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess). POSIX uses an owned process group. The process-tree guarantees have Windows tests; this does not establish whole-engine support for additional platforms.
+On Windows, a waiting launcher joins an owned kill-on-close Job Object before it can start the command. The job contains its descendants, including persistent fixture workers; closing it stops only that tree on timeout or completion. Cleanup pins handles to current job members, rechecks their membership, terminates the owned job, and waits for both zero active processes and those process handles within the existing three-second shutdown bound. This prevents temporary-folder cleanup from racing terminated descendants that still hold their working directories. Enumeration/query/wait failures keep memory evidence explicitly unavailable. [Windows process termination is asynchronous](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess). On POSIX the verifier signals its process group and waits for it to finish before returning captured output. On Linux, terminated members awaiting reaping no longer hold files and count as finished. A group that stays active beyond the three-second cleanup deadline fails the check.
 
 | Exit | Meaning |
 | --- | --- |
 | 0 | Every selected check passed or reused an identical pass |
 | 1 | A check/harness failed or inputs changed during execution |
 | 2 | Checks remain pending because of the quick budget/prerequisites |
+
+A dotted `--only` selector runs one discovered Python test method. Its report
+records the method name, timing and any platform skip. The full module stays
+outside the scope of that run. A failed method enters `--last-failed` and
+invalidates an earlier passing module result. A fresh passing module can
+resolve a previous method failure while preserving its original log. WSL
+accepts the same selectors.
+
+The verifier removes Codex's per-command `CODEX_TOOL_CALL_ID` before discovery
+and subprocess launch. This lets unchanged checks reuse a pass across separate
+shell commands. Toolchain versions, source inputs and the remaining environment
+continue to participate in cache validation.
 
 Invalid arguments also use the standard argument-parser exit 2 with an explicit diagnostic. A successful `--only`/`--rust` run proves only its listed scope. A quick run, even when every check is covered, is development feedback and does not award engine points or claim current full acceptance. No-match Rust filters and missing/incorrect Python test counts fail instead of reporting green.
 
@@ -86,7 +115,7 @@ Local state and logs live under the checkout's Git directory in `inkbolt-verify/
 
 Pass reuse binds to raw candidate bytes, local Python import closures and referenced fixture files, verifier implementation, toolchain versions, Python/platform identity, the environment digest, checkout path and the executable hash for CLI tests. Environment values are hashed, not written to reports. Added/deleted files participate in invalidation. Literal file-based imports bind the referenced local module; glob patterns bind matching candidate files across every directory. Unresolved dynamic imports/patterns, complete repository enumeration and unparseable Python conservatively depend on the entire candidate. Unclassified non-Markdown inputs invalidate engine checks. A failure invalidates the old pass; a later timeout cannot hide an unresolved failure. Changes observed between initial and final identities discard the run's reusable results.
 
-Every Rust source change conservatively invalidates the full Rust stage and all Python engine checks. There is no claim that an unmeasured function-level impact map can prove other fixtures irrelevant. For a small engine edit use the relevant `--rust` and `--only` selectors, then complete broad acceptance at the milestone. Python/helper-only edits automatically invalidate dependent modules through their transitive imports. Ordinary unrelated Markdown edits keep engine passes, except for fixtures that read those files or enumerate the repository. `--force` is available when investigating external conditions the fingerprint cannot observe.
+Every Rust source change conservatively invalidates the full Rust stage and all Python engine checks. There is no claim that an unmeasured function-level impact map can prove other fixtures irrelevant. For a small engine edit use the relevant `--rust` and `--only` selectors, then complete broad acceptance at the milestone. Python/helper-only edits automatically invalidate dependent modules through their transitive imports. Ordinary unrelated Markdown edits keep engine passes, except for fixtures that read those files or enumerate the repository. For example, a README edit reruns benchmark capture checks that inventory the checkout. The independent typography and layout-variant checks can reuse their previous passes. Editing the corresponding judge or engine invalidates those passes. `--force` is available when investigating external conditions the fingerprint cannot observe.
 
 Keep shared test helpers separate from repository-wide checks. The generated
 report check lives outside the commonly imported PNG/CLI helper module. Shared

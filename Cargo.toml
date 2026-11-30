@@ -1,6 +1,6 @@
 [package]
 name = "inkbolt"
-version = "0.82.0"
+version = "0.86.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
@@ -15,6 +15,8 @@ tiny-skia = { version = "=0.12.0", default-features = false, features = ["std"] 
 png = "=0.18.1"
 base64 = "=0.22.1"
 sha2 = "=0.10.9"
+subsetter = { version = "=0.2.6", default-features = false }
+write-fonts = { version = "=0.48.0", features = ["read"] }
 crc32fast = "=1.5.2"
 ruzstd = { version = "=0.9.0", default-features = false, features = ["std", "hash"] }
 flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
@@ -32,7 +34,16 @@ jpeg-decoder = { version = "=0.3.2", default-features = false, features = ["plat
 tiff = { version = "=0.11.3", default-features = false, features = ["deflate", "lzw"] }
 moxcms = { version = "=0.9.1", default-features = false, features = ["lut", "extended_range", "options"] }
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc = "=0.2.190"
+
 # Development jobs repeatedly verify the entire pinned worker executable.
 # Keep those content checks while avoiding unoptimized hash compression in tests.
 [profile.dev.package.sha2]
 opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "unwind"

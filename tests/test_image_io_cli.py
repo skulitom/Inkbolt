@@ -198,6 +198,40 @@ class ImageInterchangeTests(unittest.TestCase):
         for format,options in cases:
             with self.subTest(format=format,options=options):self.assertEqual(self.exported(d,format,1,image_options=options)['code'],'INVALID_REQUEST')
 
+    def test_png_accepts_explicit_output_settings_and_keeps_encoded_samples(self):
+        document, pixels = self.document(7, 5)
+        settings = dict(depth='u8', channels='rgba', alpha='unassociated')
+        self.assertEqual(capabilities()['image_io']['png']['export'], settings)
+        expected = self.exported(document, 'png')
+        data = base64.b64decode(expected['data'])
+        samples = b''.join(pixels[i:i+4] if pixels[i+3] else bytes(4) for i in range(0,len(pixels),4))
+        self.assertEqual(editing.png_pixels(data)[:3], (7, 5, samples))
+        for keys in (('depth',), ('channels',), ('alpha',), ('depth','channels'),
+                     ('alpha','channels'), ('alpha','depth'), tuple(settings)):
+            options = {k:settings[k] for k in keys}
+            self.assertEqual(self.exported(document, 'png', image_options=options), expected)
+        for key,value in dict(depth='u16',channels='gray_alpha',alpha='associated',quality=90,
+                              chroma='full',matte=[255,255,255],compression='deflate').items():
+            error = self.exported(document, 'png', 1, image_options={**settings,key:value})
+            self.assertEqual(error['code'], 'INVALID_REQUEST')
+            self.assertEqual(error['details']['invalid_fields'], [key])
+            self.assertEqual(error['details']['accepted'], settings)
+        self.assertEqual(self.invoke(error['details']['schema_lookup'])['detail'], 'full')
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            client = Client(workspace=root)
+            self.addCleanup(client.close)
+            client.initialize()
+            client.success('session.create', session_id='photo', request_id='save', document=document)
+            publication = dict(session_id='photo', expected_revision=0,
+                               output=dict(format='png',file_name='image.png',image_options=settings))
+            receipt = client.success('session.publish', **publication)
+            self.assertEqual(receipt['sha256'], hashlib.sha256(data).hexdigest())
+            repeated = client.tool('session.publish', **publication)['structuredContent']
+            self.assertEqual(repeated['error']['code'], 'OUTPUT_EXISTS')
+            self.assertEqual((root/'image.png').read_bytes(), data)
+
     def test_jpeg_truncation_trailing_marker_metadata_and_limits_fail_before_storage(self):
         d,_=self.document(4,4,True);data=base64.b64decode(self.exported(d,'jpeg')['data'])
         cases=[data[:-2],data+b'trailing',data[:25],b'\xff\xd8\xff\xd9',data[:2]+b'\xff\xe0\x00\x01'+data[2:]]
@@ -248,6 +282,9 @@ class ImageInterchangeTests(unittest.TestCase):
         helper=boards.BoardCliTests();d=helper.fixture('raster');original=copy.deepcopy(d)
         for scale in (1,2):
             pngs=self.invoke(dict(command='artboard.export',document=d,format='png',include_bleed=True,scale=scale))
+            explicit=self.invoke(dict(command='artboard.export',document=d,format='png',include_bleed=True,scale=scale,
+                                      image_options=dict(depth='u8',channels='rgba')))
+            self.assertEqual(explicit,pngs)
             for format in ('tiff','jpeg'):
                 options=dict(compression='none') if format=='tiff' else dict(matte=[255]*3)
                 result=self.invoke(dict(command='artboard.export',document=d,format=format,image_options=options,include_bleed=True,scale=scale))

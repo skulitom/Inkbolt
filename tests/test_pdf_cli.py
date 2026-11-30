@@ -35,6 +35,41 @@ class PdfTests(unittest.TestCase):
             self.assertEqual(a,self.export(d));self.assertEqual(a['pdf']['image_pixels'],0)
             self.assertEqual(p.get(p.trailer['Info']),{'Producer':'Inkbolt'})
 
+    def test_page_and_transparency_form_compression_preserves_every_path(self):
+        doc=self.invoke(dict(command='document.create',id='rows',kind='vector',width=64,height=64))
+        doc['resolution_ppi']=72
+        for grouped in (False,True):
+            with self.subTest(grouped=grouped):
+                parent='sheet' if grouped else None
+                doc['items']=[dict(id='sheet',opacity=.5,content=dict(type='group',isolated=True))] if grouped else []
+                for y in range(24):
+                    doc['items'].append(self.rectangle('row'+str(y),parent,'vector',2,y*2,40,1,[0,0,0,255]))
+                result=self.export(doc)
+                pdf=Pdf(result)
+                self.assertEqual(result,self.export(doc))
+                paths=pdf.paths()
+                self.assertEqual([p['path'][0] for p in paths],[('m',[[2,2*y]]) for y in range(24)])
+                self.assertEqual([p['alpha'] for p in paths],[.5 if grouped else 1.]*24)
+                selected=([n for n,obj in pdf.objects.items() if obj.get('Subtype')=='Form']
+                          if grouped else [pdf.pages[0]['Contents']])
+                self.assertTrue(any(pdf.objects[n].get('Filter')=='FlateDecode' and
+                                    pdf.objects[n]['Length']<len(pdf.streams[n])//2 for n in selected))
+
+    def test_stroked_circle_uses_the_generated_outline_budget(self):
+        doc = self.invoke(dict(command='document.create',id='diagram',kind='vector',width=96,height=96))
+        doc['items'] = [dict(id='node',content=dict(type='vector',
+            geometry=dict(shape='ellipse',cx=48,cy=48,rx=24,ry=24),
+            fill=[240,170,30,255],stroke=dict(width=3,color=[255,255,255,255])))]
+        result = self.export(doc)
+        source_limit = capabilities()['limits']['path_commands']
+        self.assertGreater(result['pdf']['path_commands'],source_limit)
+        self.assertEqual(result['pdf']['image_pixels'],0)
+        self.assertEqual(len(Pdf(result).paths()),2)
+        # The same number of hand-authored commands still exceeds the source limit.
+        doc['items'][0]['content']['geometry'] = dict(shape='path',commands=[
+            dict(verb='move',to=[0,0]), *[dict(verb='line',to=[1,1])]*source_limit])
+        self.assertEqual(self.export(doc,1)['code'],'RESOURCE_LIMIT')
+
     def test_two_artboards_have_independently_parsed_sizes_content_bounds_and_order(self):
         d=self.fixture();before=copy.deepcopy(d)
         a=self.export(d,pdf_options=dict(artboards=dict(type='all')));p=Pdf(a)
@@ -175,9 +210,8 @@ class PdfTests(unittest.TestCase):
         for kw in [dict(scale=2),dict(image_options=dict(quality=90)),dict(pdf_options=dict(include_bleed=True)),dict(pdf_options=dict(unknown=True)),dict(pdf_options=dict(artboards=dict(type='ids',ids=['missing']))),dict(pdf_options=dict(artboards=dict(type='range',start=1,end=1)))]:
             self.assertIn('code',self.export(d,1,**kw))
         self.assertEqual(self.invoke(dict(command='document.export',document=d,format='png',pdf_options={}),1)['code'],'INVALID_REQUEST')
-        for property,value in [('blend','multiply'),('mask',dict(width=1,height=1,gray_hex='80'))]:
-            bad=copy.deepcopy(d);next(i for i in bad['items'] if i['id']=='red')[property]=value
-            self.assertIn('code',self.export(bad,1))
+        bad=copy.deepcopy(d);next(i for i in bad['items'] if i['id']=='red')['blend']='linear_burn'
+        self.assertEqual(self.export(bad,1)['code'],'UNSUPPORTED')
         bad=self.fixture('raster');next(i for i in bad['items'] if i['id']=='red')['content']['sampling']='bilinear'
         self.assertEqual(self.export(bad,1)['code'],'UNSUPPORTED')
         with tempfile.TemporaryDirectory() as directory:
@@ -212,7 +246,7 @@ class PdfTests(unittest.TestCase):
         self.assertEqual(self.export(d,1,pdf_options=dict(artboards=dict(type='all')))['code'],'RESOURCE_LIMIT')
 
     def test_artboard_selection_does_not_include_unselected_unsupported_appearance(self):
-        d=self.fixture();next(i for i in d['items'] if i['id']=='blue')['blend']='multiply'
+        d=self.fixture();next(i for i in d['items'] if i['id']=='blue')['blend']='linear_burn'
         self.assertEqual(self.export(d,1)['code'],'UNSUPPORTED')
         selected=self.export(d,pdf_options=dict(artboards=dict(type='ids',ids=['wide'])))
         self.assertEqual(len(Pdf(selected).pages),1)
@@ -224,10 +258,12 @@ class PdfTests(unittest.TestCase):
         for key,value in [('spread','reflect'),('space','linear_rgb')]:
             paint[key]=value;self.assertEqual(self.export(d,1)['code'],'UNSUPPORTED');paint.pop(key)
         paint['stops'][1]['color'][3]=0
-        self.assertEqual(self.export(d,1)['code'],'UNSUPPORTED')
+        self.assertEqual(self.export(d)['pdf']['gradient_opacity_masks'],1)
         paint['stops'][1]['color'][3]=255
         red['mask']=dict(width=1,height=1,gray_hex='80',enabled=False)
-        self.assertEqual(len(Pdf(self.export(d)).pages),1)
+        solid_alpha=self.export(d)
+        self.assertNotIn('gradient_opacity_masks',solid_alpha['pdf'])
+        self.assertEqual(len(Pdf(solid_alpha).pages),1)
 
     def test_document_scaled_and_object_scaled_stroke_bounds_remain_distinct(self):
         d=self.fixture();d['items']=[]
@@ -251,6 +287,14 @@ class PdfTests(unittest.TestCase):
             receipt=c.success('session.publish',**s,expected_revision=0,output=output)
             self.assertEqual(receipt['observed_current_revision'],0);self.assertTrue(receipt['include_bleed'])
             self.assertEqual((Path(directory)/'pages.pdf').read_bytes(),base64.b64decode(a['data']))
+            marked = dict(options, marks=dict(registration=False))
+            marked_output = dict(output, file_name='marked.pdf', pdf_options=marked)
+            receipt = c.success('session.publish', **s, expected_revision=0, output=marked_output)
+            pages = Pdf((Path(directory)/'marked.pdf').read_bytes()).pages
+            self.assertEqual([p['artboard_id'] for p in receipt['pages']], ['wide', 'tall'])
+            for page, entry in zip(pages, receipt['pages'], strict=True):
+                self.assertEqual(page['BleedBox'], entry['bleed_box'])
+                self.assertGreater(page['MediaBox'][2], page['BleedBox'][2])
             self.assertEqual(c.success('session.history',**s,limit=10),before)
             error=c.tool('session.publish',**s,expected_revision=1,output=dict(output,file_name='absent.pdf'))
             self.assertEqual(error['structuredContent']['error']['code'],'REVISION_CONFLICT')
