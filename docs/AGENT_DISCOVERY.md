@@ -228,9 +228,9 @@ Results report `detail`, `name`, `select` and the serialized `schema_bytes`. Sch
 `select` chooses a public field (`field:output`), a variant (such as `transform`) or a
 reachable definition. Use the listed name or write `definition:NAME` explicitly.
 For example, `name:"document.export", select:"definition:ExportFormat"` returns
-the available file formats. For PDF settings, `select:"field:pdf_options"`
-works independently of generated type names. For a named type, its exact root name can start the
-selector when `agent_discovery.schema_type_root_selector` is true.
+the available file formats. Use `select:"field:pdf_options"` for PDF settings
+regardless of their generated type name. The [pen-edit trials](PAGE_PLACEMENT.md#looking-up-export-settings-during-the-same-edit)
+report actual lookup traffic. For a named type, its exact root name can start the selector when `agent_discovery.schema_type_root_selector` is true.
 For example, `name:"document", select:"Document"` returns the document
 outline, and `Document/field:width` selects its width. Separate components with
 `/` to follow nested selections.

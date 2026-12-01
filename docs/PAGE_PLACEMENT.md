@@ -169,6 +169,30 @@ matched both PDFs to independently drawn EPS revisions in all 12 RGB
 comparisons at 72, 144 and 288 dpi, with antialiasing on and off. WSL Linux
 reproduced each completed final PDF byte for byte from the Windows snapshot.
 
+#### Looking up export settings during the same edit
+
+Two further pairs used the same EPS, task checks, reader and client settings.
+The later build accepts `definition:NAME` for a reachable definition in a
+schema outline. Replaying Luna’s earlier request for `definition:Options9`
+under `document.export` returned the complete selected schema in 6,280 bytes.
+Its request for the unlisted `definition:PdfOptions` received the exact
+`field:pdf_options` lookup, whose reply was 6,360 bytes. The full export
+schema was 95,258 bytes in this CLI replay without a workspace.
+
+| Source build | Runtime model | Checks passed | Native calls (failed) | Native reply bytes | Client time |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `ed63971` | GPT-6 Luna | 6/6 | 22 (1) | 162,573 | 125 s |
+| `ed63971` | GPT-6.1 Sol | 6/6 | 22 (0) | 59,416 | 84 s |
+| `08c2674` | GPT-6 Luna | 6/6 | 24 (3) | 294,648 | 117 s |
+| `08c2674` | GPT-6.1 Sol | 6/6 | 23 (0) | 57,659 | 83 s |
+
+All four sessions delivered both revisions. Every pair of PDFs matched the
+independent EPS references in all 12 renders, and Linux reproduced each final
+PDF from its snapshot. Luna fetched the full export schema on both builds. On
+`08c2674` it also tried the unlisted `definition:PrintOptions` and fetched the
+full edit schema. Sol used focused lookups on both builds. These single trials
+establish that the edit remained achievable. Their traffic results were mixed.
+
 ### CMYK fills
 
 A drawing painted entirely in CMYK gets one editable process swatch for
