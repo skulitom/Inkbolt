@@ -944,12 +944,12 @@ over partially transparent artwork. After changing each group's opacity
 from 50% to 75%, the original and edited PDFs matched all 54 comparisons
 across the three readers and three resolutions.
 
-The standard item budget previously stopped 31 pages. Reusing the original
-mask forms lets ten of those pages reach the 32-reference limit in the
-standard profile. The remaining 21 reach that limit when retried with
-`resource_profile: "large_vector"`. All 163 previously delivered PDFs remain
-byte-identical. Other refusals include unsupported composition inside mask
-sources, mask-group color spaces and profiled palettes.
+For a sheet with more than 32 mask references, set `resource_profile` to
+`large_vector` on import. Of 36 archive pages that hit the standard item or
+mask-reference limit, 16 open and export with that profile. Seventeen exceed
+32 distinct mask sources and three contain unsupported mask compositions.
+The 170 standard-profile deliveries stayed byte-identical on Windows and
+Linux. [Shared mask limits](ARTWORK_MASKS.md#limits-and-verification)
 
 ### Linked mask edits
 
@@ -963,9 +963,20 @@ drawn original and edited pages at 72, 144 and 288 dpi in all 18 comparisons.
 PDF delivery can keep one shared form for normal, flat luminosity paths
 used by top-level solid fills on a display-color page. Each fill establishes
 the form in its own coordinate system. This path supports per-owner transfers,
-backdrops and placement. Other mask compositions can export with a separate
-form per placement. A saved Inkbolt document keeps its source links in both
-cases.
+backdrops and placement. The large-vector profile also shares a nested form
+when the source, sheet transform, mode and clipping agree on a display page
+without knockout or external backdrop processing. Distinct source IDs stay
+separately editable. Other compositions can export a separate form per placement.
+
+A 64 × 60-point sheet with 48 placements reopened with one twelve-path source
+and 61 items, including after recoloring one path and exporting. All 18
+original and edited reference renders matched at 72, 144 and 288 dpi.
+Of the 16 additional archive pages, 12 survived a second import and export.
+Their second deliveries matched the original pages in all 108 comparisons
+across MuPDF, Poppler and Ghostscript. The other four first exports contained
+grayscale gradient stops outside the editable byte-color range. Across all
+16 first exports the largest channel differences were 4, 15 and 2 out of
+255 respectively.
 
 ### RGB profiles in alpha masks
 

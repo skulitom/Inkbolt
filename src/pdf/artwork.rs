@@ -60,6 +60,113 @@ fn full_form_shading<'a>(
         .map(|(field, _, _)| field))
 }
 
+// A form contains the source artwork in a particular coordinate system.
+// Backdrop, transfer and owner opacity belong to the invoking graphics state.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct PlacedForm<'a> {
+    source: &'a str,
+    source_to_sheet: [u64; 6],
+    region: [u64; 4],
+    region_transform: [u64; 6],
+    clipped: bool,
+    luminosity: bool,
+    pdf_form: bool,
+}
+
+fn placed_form(
+    writer: &mut Writer,
+    document: &Document,
+    instance: &Document,
+    mask: &artwork_masks::Mask,
+    source_to_sheet: Matrix,
+    mut resources: PageResources,
+) -> Result<usize, Error> {
+    let mut stream = Stream {
+        scalar_artwork: true,
+        default_rgb: writer.default_rgb,
+        ..Stream::default()
+    };
+    let region = mask.region_geometry();
+    let region_world = geometry::multiply(source_to_sheet, mask.region_transform);
+    let form_region = region
+        .as_ref()
+        .filter(|_| mask.clip_region && mask.pdf_form.is_some())
+        .map(|_| (mask.region, region_world));
+    if let Some(region) = region
+        .as_ref()
+        .filter(|_| mask.clip_region && form_region.is_none())
+    {
+        clip(writer, &mut stream, region, region_world, FillRule::Nonzero)?;
+    }
+    let local_shading = match (form_region, &region) {
+        (Some(_), Some(geometry)) => full_form_shading(document, instance, mask, geometry)?,
+        _ => None,
+    };
+    if let Some(field) = local_shading {
+        gradient(writer, &mut stream, field, identity(), None)?;
+    } else if !mask.clip_region || region.is_some() {
+        let scalar_luminosity = mask.mode == Mode::Luminance && mask.pdf_form.is_some();
+        let mut gray_difference = false;
+        let mut nested_gray_difference = false;
+        if scalar_luminosity {
+            for (i, item) in instance.items.iter().enumerate() {
+                if item.blend != BlendMode::Difference {
+                    continue;
+                }
+                if std::iter::once(i)
+                    .chain(scene::ancestors(instance, i)?)
+                    .all(|j| {
+                        let node = &instance.items[j];
+                        node.visible && node.opacity > 0. && node.fill_opacity > 0.
+                    })
+                {
+                    gray_difference = true;
+                    if matches!(item.content, Content::Group { isolated: true, .. }) {
+                        nested_gray_difference = true;
+                        break;
+                    }
+                }
+            }
+        }
+        resources.scalar_luminosity = scalar_luminosity;
+        resources.nested_gray_difference = nested_gray_difference;
+        // The mask form already isolates its artwork. An extra group can
+        // round gray samples or change the backdrop of a Difference fill.
+        let source = &instance.items[scene::index(instance, &mask.source)?];
+        let direct_source = source.visible
+            && source.opacity == 1.
+            && source.fill_opacity == 1.
+            && source.blend == BlendMode::Normal
+            && source.clip.is_none()
+            && !resources.artwork_masks.contains_key(&source.id)
+            && (gray_difference
+                || instance.items.iter().any(|item| {
+                    matches!(
+                        &item.content, Content::Samples { grid } if grid.pdf_gray_decode.is_some()
+                    )
+                }));
+        items(
+            writer,
+            &mut stream,
+            instance,
+            direct_source.then_some(source),
+            &resources,
+            None,
+            None,
+        )?;
+    }
+    if local_shading.is_none()
+        && let Some((_, transform)) = form_region
+    {
+        // Other mask artwork is already expressed in sheet coordinates.
+        stream.content.insert_str(
+            0,
+            &format!("{} cm\n", numbers(&geometry::inverse(transform)?)?),
+        );
+    }
+    opacity::artwork_form(writer, &stream, form_region)
+}
+
 pub(super) fn prepare(
     writer: &mut Writer,
     document: &Document,
@@ -73,6 +180,12 @@ pub(super) fn prepare(
     let nested = placements.iter().any(|p| p.parent.is_some());
     let mut source_uses = BTreeMap::new();
     let mut flat_forms = BTreeMap::new();
+    let mut placed_forms = BTreeMap::new();
+    let share_placements = document.resource_profile == ResourceProfile::LargeVector
+        && placements.len() > artwork_masks::MAX_MASKS
+        && !unweighted
+        && !writer.native_inks
+        && writer.form_depths.is_none();
     if !nested
         && !writer.native_inks
         && !unweighted
@@ -146,108 +259,44 @@ pub(super) fn prepare(
                 continue;
             }
         }
-        let mut stream = Stream {
-            scalar_artwork: true,
-            default_rgb: writer.default_rgb,
-            ..Stream::default()
-        };
-        let region = mask.region_geometry();
-        let region_world = geometry::multiply(placement.source_to_sheet, mask.region_transform);
-        let form_region = region
-            .as_ref()
-            .filter(|_| mask.clip_region && mask.pdf_form.is_some())
-            .map(|_| (mask.region, region_world));
-        if let Some(region) = region
-            .as_ref()
-            .filter(|_| mask.clip_region && form_region.is_none())
-        {
-            clip(writer, &mut stream, region, region_world, FillRule::Nonzero)?;
-        }
-        let local_shading = match (form_region, &region) {
-            (Some(_), Some(geometry)) => full_form_shading(document, &instance, mask, geometry)?,
-            _ => None,
-        };
-        if let Some(field) = local_shading {
-            gradient(writer, &mut stream, field, identity(), None)?;
-        } else if !mask.clip_region || region.is_some() {
-            let scalar_luminosity = mask.mode == Mode::Luminance && mask.pdf_form.is_some();
-            let mut gray_difference = false;
-            let mut nested_gray_difference = false;
-            if scalar_luminosity {
-                for (i, item) in instance.items.iter().enumerate() {
-                    if item.blend != BlendMode::Difference {
-                        continue;
-                    }
-                    if std::iter::once(i)
-                        .chain(scene::ancestors(&instance, i)?)
-                        .all(|j| {
-                            let node = &instance.items[j];
-                            node.visible && node.opacity > 0. && node.fill_opacity > 0.
-                        })
-                    {
-                        gray_difference = true;
-                        if matches!(item.content, Content::Group { isolated: true, .. }) {
-                            nested_gray_difference = true;
-                            break;
-                        }
-                    }
-                }
-            }
+        let key = share_placements.then(|| PlacedForm {
+            source: &mask.source,
+            source_to_sheet: placement.source_to_sheet.map(f64::to_bits),
+            region: mask.region.map(f64::to_bits),
+            region_transform: mask.region_transform.map(f64::to_bits),
+            clipped: mask.clip_region,
+            luminosity: mask.mode == Mode::Luminance,
+            pdf_form: mask.pdf_form.is_some(),
+        });
+        let form = if let Some(&form) = key.as_ref().and_then(|k| placed_forms.get(k)) {
+            form
+        } else {
             let resources = PageResources {
                 layouts,
-                scalar_luminosity,
-                nested_gray_difference,
                 artwork_masks: std::mem::take(&mut children[index]),
                 ..PageResources::default()
             };
-            // The mask form already isolates its artwork. An extra group can
-            // round gray samples or change the backdrop of a Difference fill.
-            let source = &instance.items[scene::index(&instance, &mask.source)?];
-            let direct_source = source.visible
-                && source.opacity == 1.
-                && source.fill_opacity == 1.
-                && source.blend == BlendMode::Normal
-                && source.clip.is_none()
-                && !resources.artwork_masks.contains_key(&source.id)
-                && (gray_difference || instance.items.iter().any(|item| {
-                    matches!(
-                        &item.content, Content::Samples { grid } if grid.pdf_gray_decode.is_some()
-                    )
-                }));
-            items(
+            let form = placed_form(
                 writer,
-                &mut stream,
+                document,
                 &instance,
-                direct_source.then_some(source),
-                &resources,
-                None,
-                None,
+                mask,
+                placement.source_to_sheet,
+                resources,
             )
             .map_err(|e| e.at_item(&owner.id))?;
-        }
-        if local_shading.is_none()
-            && let Some((_, transform)) = form_region
-        {
-            // Other mask artwork is already expressed in sheet coordinates.
-            stream.content.insert_str(
-                0,
-                &format!("{} cm\n", numbers(&geometry::inverse(transform)?)?),
-            );
-        }
+            if let Some(key) = key {
+                placed_forms.insert(key, form);
+            }
+            form
+        };
         let parent = owner
             .parent
             .as_ref()
             .map(|id| scene::index(document, id))
             .transpose()?;
         let knockout_child = parent.is_some_and(|i| document.items[i].content.is_knockout());
-        let field = opacity::artwork_field(
-            writer,
-            stream,
-            mask.mode,
-            mask.backdrop_gray(),
-            form_region,
-            mask.pdf_form,
-        )?;
+        let field = opacity::field_for_form(form, mask.mode, mask.backdrop_gray(), mask.pdf_form)?;
         let mut mask_states = field.states(
             writer,
             if knockout_child || unweighted && placement.parent.is_none() {
@@ -317,7 +366,7 @@ fn flat_luminosity_form(
             && matches!(
                 item.content,
                 Content::Vector {
-                    fill: Some(Paint::Precise(_)),
+                    fill: Some(Paint::Solid(_) | Paint::Precise(_)),
                     stroke: None,
                     ..
                 }
@@ -367,7 +416,7 @@ pub(super) fn uniform_fill(
     };
     let [r, g, b, alpha] = match paint {
         Paint::Precise(p) => p.rgba,
-        Paint::Solid(color) if !stream.scalar_artwork => color.map(|v| f64::from(v) / 255.),
+        Paint::Solid(color) => color.map(|v| f64::from(v) / 255.),
         _ => return Ok(false),
     };
     // Each scalar paint sets its own blend, opacity and mask. Saving and

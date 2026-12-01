@@ -1347,7 +1347,15 @@ fn items(
                             || artwork_state.is_some_and(|s| s.direct_sampled_fill)
                     })
             });
-        if (resources.scalar_luminosity
+        let precise_scalar_fill = resources.scalar_luminosity
+            && matches!(
+                &item.content,
+                Content::Vector {
+                    fill: Some(Paint::Precise(_)),
+                    ..
+                }
+            );
+        if (precise_scalar_fill
             || direct_luminosity
             || artwork_state.is_some_and(|s| s.source_to_sheet.is_some()))
             && artwork::uniform_fill(

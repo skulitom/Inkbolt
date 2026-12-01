@@ -300,6 +300,33 @@ class ArtworkMaskTests(unittest.TestCase):
             self.assertEqual(error['code'], 'RESOURCE_LIMIT')
             self.assertIn('placement limit', error['message'])
 
+    def test_large_vector_bounds_stored_references_sources_and_expanded_bytes(self):
+        doc = self.document()
+        doc['resource_profile'] = 'large_vector'
+        doc['items'] = [source(), rect('window', parent='source')]
+        owners = [rect(f'ink{i}', artwork_mask=mask(enabled=False)) for i in range(256)]
+        doc['items'].extend(owners)
+        def validate(expected=0):
+            return self.invoke(dict(command='document.validate', document=doc), expected)
+        validate()
+        doc['items'].append(rect('one-more', artwork_mask=mask(enabled=False)))
+        self.assertIn('placement limit', validate(1)['message'])
+        doc['items'].pop()
+        for i in range(32):
+            key = f'other{i}'
+            doc['items'].append(dict(id=key, content=dict(type='mask_source')))
+            owners[i]['artwork_mask']['source'] = key
+        self.assertIn('distinct sources', validate(1)['message'])
+        for item in owners:
+            item['artwork_mask'] = mask(enabled=False)
+        # A small number of active placements fits with the same stored artwork.
+        for item in owners[:4]:
+            item['artwork_mask']['enabled'] = True
+        validate()
+        for item in owners:
+            item['artwork_mask']['enabled'] = True
+        self.assertIn('snapshot byte budget', validate(1)['message'])
+
     def test_adjustments_skip_resource_roots_and_nested_masks_attenuate_once(self):
         color=[30,90,180,160]
         # A resource between a base and its bound correction must not break the chain.
@@ -330,6 +357,7 @@ class ArtworkMaskTests(unittest.TestCase):
         self.assertEqual(caps['limits']['artwork_mask_references'],32)
         self.assertEqual(caps['limits']['artwork_mask_coverage_pixels'],1048576)
         self.assertTrue(caps['artwork_masks']['svg_import'])
+        self.assertEqual(caps['pdf']['artwork_masks']['shared_form'], 'flat_luminosity_paths_on_top_level_solid_display_fills')
         self.assertEqual(caps['artwork_masks']['luminance_coefficients'],[.2125,.7154,.0721])
         d=self.document([source(),rect('r',parent='source'),rect('ink')])
         bad=self.edit(d,[dict(op='artwork_mask',id='ink',mask=dict(mask(),unsupported=True))],1)

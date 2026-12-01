@@ -426,6 +426,64 @@ class EditablePdfPage(unittest.TestCase):
             self.assertEqual(reopened_sources[0], reopened_sources[1])
             self.assertEqual(len(set(reopened_sources)), 3)
 
+    def test_large_vector_shares_one_editable_mask_across_48_placements(self):
+        # Each 6 by 6 cell contains a 2 by 2 masked red square.
+        stamps = [b'q 1 0 0 1 %d %d cm /M gs 1 0 0 rg 0 0 2 2 re f Q' % (6*x, 6*y)
+                  for y in range(6) for x in range(8)]
+        table = page_objects(b' '.join(stamps), fields=b'/MediaBox [0 0 48 36]',
+                             resources=b'<< /ExtGState << /M << /SMask << /S /Luminosity /G 5 0 R >> >> >> >>')
+        table[5] = stream(b'.5 g 0 0 2 2 re f', b'/Subtype /Form /BBox [0 0 2 2] '
+                          b'/Group << /S /Transparency /CS /DeviceGray /I true >>')
+        source = pdf(table)
+        self.assertEqual(self.read(source, 1)['code'], 'RESOURCE_LIMIT')
+        doc = self.read(source, resource_profile='large_vector')['document']
+        mask_ids = [i['artwork_mask']['source'] for i in doc['items'] if 'artwork_mask' in i]
+        self.assertEqual(len(mask_ids), 48)
+        self.assertEqual(len(set(mask_ids)), 1)
+        path = next(i for i in doc['items'] if i.get('parent') == mask_ids[0])
+        edited = self.edit(doc, [dict(op='fill', id=path['id'], paint=[255,255,255,255])])
+        for current, alpha in [(doc, 128), (edited, 255)]:
+            expected = bytes(alpha if x % 6 < 2 and y % 6 >= 4 else 0 for y in range(36) for x in range(48))
+            self.assertEqual(self.rgba(current)[3::4], expected)
+            delivered = Pdf(self.invoke(dict(command='document.export', document=current, format='pdf')))
+            reopened = self.read(delivered.data, resource_profile='large_vector')['document']
+            self.assertEqual(self.rgba(reopened)[3::4], expected)
+            self.assertEqual(len({i['artwork_mask']['source'] for i in reopened['items'] if 'artwork_mask' in i}), 1)
+
+    def test_repeated_nested_masks_keep_independent_sources_and_owner_transfer(self):
+        # All 40 paths see the same sheet coordinates. A and C name identical
+        # but independently editable forms, and B applies half of A's coverage.
+        states = (b'/A << /SMask << /S /Luminosity /G 5 0 R >> >> '
+                  b'/B << /SMask << /S /Luminosity /G 5 0 R /TR << /FunctionType 2 '
+                  b'/Domain [0 1] /C0 [0] /C1 [.5] /N 1 >> >> >> '
+                  b'/C << /SMask << /S /Luminosity /G 6 0 R >> >>')
+        stamps = [b'q /%s gs 1 0 0 rg %d %d 3 3 re f Q' %
+                  ([b'A', b'B', b'C'][i % 3], (i % 8)*6, (i // 8)*8) for i in range(40)]
+        objects = page_objects(b' '.join(stamps), resources=b'<< /ExtGState << '+states+b' >> >>')
+        fields = (b'/Subtype /Form /BBox [0 0 48 40] '
+                  b'/Group << /S /Transparency /CS /DeviceGray /I true >>')
+        objects[5] = objects[6] = stream(b'/Nested gs .5 g 0 0 48 40 re f', fields +
+                                          b' /Resources << /ExtGState << /Nested << /SMask '
+                                          b'<< /S /Luminosity /G 7 0 R >> >> >> >>')
+        objects[7] = stream(b'1 g 0 0 48 40 re f', fields + b' /Resources << >>')
+        document = self.read(pdf(objects), resource_profile='large_vector')['document']
+        for generation in range(3):
+            with self.subTest(generation=generation):
+                top = [item['artwork_mask'] for item in document['items']
+                       if item.get('parent') is None and 'artwork_mask' in item]
+                self.assertEqual(len(top), 40)
+                self.assertEqual(top[0]['source'], top[1]['source'])
+                self.assertNotEqual(top[0]['source'], top[2]['source'])
+                masks = {item['artwork_mask']['source'] for item in document['items'] if 'artwork_mask' in item}
+                self.assertEqual(len(masks), 3)
+                pixels = self.rgba(document)
+                for i in range(40):
+                    offset = ((38 - (i // 8)*8)*48 + (i % 8)*6 + 1)*4 + 3
+                    self.assertAlmostEqual(pixels[offset], [128,64,128][i % 3], delta=1)
+                if generation < 2:
+                    output = Pdf(self.invoke(dict(command='document.export', document=document, format='pdf')))
+                    document = self.read(output.data, resource_profile='large_vector')['document']
+
     def test_shared_mask_respects_inherited_resources_and_fill(self):
         # Both invoking forms call the same mask. Its /Opacity resolves in the caller.
         objects = page_objects(b'/A Do /B Do', resources=b'<< /XObject << /A 5 0 R /B 6 0 R >> >>')

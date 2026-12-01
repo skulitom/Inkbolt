@@ -190,17 +190,28 @@ fn gray_fill(item: &Item) -> bool {
         _ => false,
     }
 }
-pub(crate) fn validate(document: &Document) -> Result<(), Error> {
-    if document
+/// Return the number of document-sized copies to budget for expanded mask work.
+pub(crate) fn validate(document: &Document) -> Result<usize, Error> {
+    let references = document
         .items
         .iter()
         .filter(|i| i.artwork_mask.is_some())
-        .count()
-        > MAX_MASKS
-    {
+        .count();
+    let shared = references > MAX_MASKS;
+    if shared && document.resource_profile != ResourceProfile::LargeVector {
+        let hint = if document.kind == DocumentKind::Vector {
+            ". Use resource_profile large_vector for shared sources"
+        } else {
+            ""
+        };
         return Err(limit(&format!(
-            "Document exceeds {MAX_MASKS} artwork-mask references"
+            "Document exceeds {MAX_MASKS} artwork-mask references{hint}"
         )));
+    }
+    if references > MAX_INSTANCES {
+        return Err(limit(
+            "Large-vector artwork-mask references exceed the placement limit",
+        ));
     }
     let mut edges = BTreeMap::<&str, Vec<&str>>::new();
     let mut gray_blend_sources = HashSet::new();
@@ -212,6 +223,11 @@ pub(crate) fn validate(document: &Document) -> Result<(), Error> {
     {
         let exclusively_alpha = alpha_only.entry(mask.source.as_str()).or_insert(true);
         *exclusively_alpha &= mask.mode == Mode::Alpha;
+    }
+    if shared && alpha_only.len() > MAX_MASKS {
+        return Err(limit(&format!(
+            "Large-vector artwork masks may share up to {MAX_MASKS} distinct sources"
+        )));
     }
     for (i, item) in document.items.iter().enumerate() {
         if let Some(source) = source_owner(document, i)? {
@@ -396,7 +412,12 @@ pub(crate) fn validate(document: &Document) -> Result<(), Error> {
     for &id in edges.keys() {
         depth(id, &edges, &mut Vec::new(), &mut done)?;
     }
-    Ok(())
+    if shared {
+        // A nested source may occur repeatedly. Count its actual occurrences
+        // after checking the graph, including the transforms of each one.
+        return Ok(placements(document)?.len().max(1));
+    }
+    Ok(1)
 }
 pub(crate) fn check_dependents_unlocked(document: &Document, index: usize) -> Result<(), Error> {
     if let Some(source) = source_owner(document, index)? {
@@ -431,39 +452,53 @@ pub(crate) fn instance(
     source_to_sheet: Matrix,
 ) -> Result<Document, Error> {
     let source = scene::index(document, &mask.source)?;
-    let members: HashSet<_> = scene::subtree(document, source).into_iter().collect();
-    let mut instance = document.clone();
-    instance.background = None;
-    instance.variants = None;
-    instance.kind = DocumentKind::Vector;
-    instance.vector_canvas = None;
-    // Mask artwork always uses the declared encoded scalar contract, including
-    // when its owner composites signed linear samples.
-    instance.color_space = ColorSpace::Srgb;
-    instance.selection = None;
-    instance.channels.clear();
-    instance.assets.clear();
-    instance.items = document
-        .items
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| members.contains(i))
-        .map(|(_, i)| {
-            let mut node = i.clone();
+    let mut members = scene::subtree(document, source);
+    // Preserve the original sibling order without copying unrelated artwork.
+    members.sort_unstable();
+    let root = members
+        .binary_search(&source)
+        .expect("source belongs to its subtree");
+    let mut items: Vec<_> = members
+        .into_iter()
+        .map(|index| {
+            let mut item = document.items[index].clone();
             // The caller supplies coverage for this occurrence separately.
-            node.artwork_mask = None;
-            node
+            item.artwork_mask = None;
+            item
         })
         .collect();
-    let index = scene::index(&instance, &mask.source)?;
-    instance.items[index].content = Content::Group {
+    items[root].content = Content::Group {
         isolated: true,
         role: GroupRole::Group,
         knockout: false,
     };
-    instance.items[index].transform =
-        geometry::multiply(source_to_sheet, instance.items[index].transform);
-    Ok(instance)
+    items[root].transform = geometry::multiply(source_to_sheet, items[root].transform);
+    Ok(Document {
+        items,
+        kind: DocumentKind::Vector,
+        // Scalar mask artwork uses encoded sRGB even for a linear owner.
+        color_space: ColorSpace::Srgb,
+        resource_profile: document.resource_profile,
+        schema_version: document.schema_version,
+        id: document.id.clone(),
+        width: document.width,
+        height: document.height,
+        revision: document.revision,
+        resolution_ppi: document.resolution_ppi,
+        global_light: document.global_light,
+        ink_recipe: document.ink_recipe.clone(),
+        stories: document.stories.clone(),
+        swatches: document.swatches.clone(),
+        fonts: document.fonts.clone(),
+        metadata: document.metadata.clone(),
+        output_profile: document.output_profile.clone(),
+        vector_canvas: None,
+        variants: None,
+        background: None,
+        selection: None,
+        assets: Default::default(),
+        channels: Default::default(),
+    })
 }
 /// Fingerprint transitive source artwork, including component and font dependencies.
 pub(crate) fn dependency_hash(document: &Document, index: usize) -> Result<Option<String>, Error> {

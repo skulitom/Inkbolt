@@ -1182,7 +1182,7 @@ fn validate_document(
     drop(worlds);
     crate::backgrounds::validate(document)?;
     crate::masks::validate_budget(document)?;
-    crate::artwork_masks::validate(document)?;
+    let mask_copies = crate::artwork_masks::validate(document)?;
     crate::adjustments::validate_document(document)?;
     crate::layer_clipping::validate(document)?;
     crate::effects::validate(document)?;
@@ -1195,12 +1195,17 @@ fn validate_document(
     crate::interpolation::validate(document, control)?;
     crate::variants::validate(document, control)?;
     crate::stored_samples::check_pending_budget(document)?;
-    if serde_json::to_vec(crate::stored_samples::durable_document(document).as_ref())
-        .map_err(|_| invalid("Document cannot be serialized"))?
-        .len()
-        > budget.bytes()
-    {
+    let snapshot_bytes =
+        serde_json::to_vec(crate::stored_samples::durable_document(document).as_ref())
+            .map_err(|_| invalid("Document cannot be serialized"))?
+            .len();
+    if snapshot_bytes > budget.bytes() {
         return Err(limit("Snapshot exceeds its resource-profile byte budget"));
+    }
+    if snapshot_bytes > budget.bytes() / mask_copies {
+        return Err(limit(
+            "Expanded shared artwork masks exceed the large-vector snapshot byte budget",
+        ));
     }
     control.check()?;
     Ok(())

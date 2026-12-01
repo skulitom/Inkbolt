@@ -14,6 +14,9 @@ A [saved session review](SESSION_PROPOSALS.md#save-the-review-to-a-file) uses
 The native store tile-count ceiling remains independent of its pixel ceiling:
 partial edge blocks consume tile entries too. See [scale admission](SCALE_ADMISSION.md)
 for current measured scope and the remaining W4 acceptance gates.
+For [shared artwork masks](ARTWORK_MASKS.md#limits-and-verification), large-vector owners
+share the placement and snapshot budgets as well as the distinct-source limit.
+
 Resource policies share this catalog with validation, discovery and diagnostics.
 Format cardinalities and mathematical definitions remain with their algorithms.
 
