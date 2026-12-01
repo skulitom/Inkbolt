@@ -1,6 +1,7 @@
 """Conservative content fingerprints; no coverage heuristic can waive a check."""
 import ast
 from fnmatch import fnmatchcase
+from functools import cache
 import hashlib
 import json
 import os
@@ -30,22 +31,31 @@ def snapshot(root):
 def dependency_graph(root, files, *, roots=None):
     """Index every candidate name, then parse the Python files reachable from roots."""
     modules, references, graph = {}, {}, {}
-    for name in files:
+    basenames = {name: Path(name).name for name in files}
+    for name, basename in basenames.items():
         references.setdefault(name, set()).add(name)
-        references.setdefault(Path(name).name, set()).add(name)
+        references.setdefault(basename, set()).add(name)
         if name.startswith(('tests/', 'tools/', 'examples/')) and name.endswith('.py'):
             modules.setdefault(Path(name).stem, set()).add(name)
     directories = {'examples': 'examples/', '.github': '.github/',
                    'workflows': '.github/workflows/', '.github/workflows': '.github/workflows/'}
     members = {alias: {name for name in files if name.startswith(prefix)} for alias, prefix in directories.items()}
+
+    @cache
     def imported(module):
         parts = module.split('.')
         # Package imports must not silently drop dependencies. Select the
         # package's Python files as well as ambiguous flat module matches.
         matches = set(modules.get(parts[0], ()))
-        for prefix in (parts[0] + '/', 'tests/' + parts[0] + '/', 'tools/' + parts[0] + '/', 'examples/' + parts[0] + '/'):
-            matches.update(p for p in files if p.startswith(prefix) and p.endswith('.py'))
+        prefixes = tuple(base + parts[0] + '/' for base in ('', 'tests/', 'tools/', 'examples/'))
+        matches.update(p for p in files if p.startswith(prefixes) and p.endswith('.py'))
         return matches
+
+    @cache
+    def matching_files(pattern):
+        return {path for path, basename in basenames.items()
+                if fnmatchcase(path, pattern) or fnmatchcase(basename, pattern)}
+
     pending = list(files if roots is None else roots)
     while pending:
         name = pending.pop()
@@ -97,8 +107,7 @@ def dependency_graph(root, files, *, roots=None):
                         # not import every Python module. Bind all candidate
                         # files matching the pattern, regardless of directory;
                         # newly matching files also change this fingerprint.
-                        pattern = node.args[0].value
-                        edges.update(p for p in files if fnmatchcase(p, pattern) or fnmatchcase(Path(p).name, pattern))
+                        edges.update(matching_files(node.args[0].value))
                 elif function == 'spec_from_file_location':
                     file_loaders += 1
                     literals = [v.value for v in ast.walk(node.args[1]) if isinstance(v, ast.Constant) and isinstance(v.value, str)] if len(node.args) > 1 else []

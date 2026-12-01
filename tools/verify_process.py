@@ -210,7 +210,9 @@ def run(argv, root, timeout=None, env=None, observe_memory=False, *, separate_st
         output = files.enter_context(tempfile.TemporaryFile())
         error = files.enter_context(tempfile.TemporaryFile()) if separate_stderr else subprocess.STDOUT
         try:
-            process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--child'],
+            # The stdlib launcher only waits for containment and starts argv.
+            # Python workloads run their own site initialization with their original flags.
+            process = subprocess.Popen([sys.executable, '-S', str(Path(__file__).resolve()), '--child'],
                                        cwd=root, env=env, stdin=subprocess.PIPE, stdout=output,
                                        stderr=error, start_new_session=os.name != 'nt',
                                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)

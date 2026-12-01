@@ -360,8 +360,18 @@ class VerificationTests(unittest.TestCase):
                 # Do not reap the child until the group wait has returned.
                 done.result(timeout=2)
 
+    def test_python_workload_runs_its_site_startup_once(self):
+        self.write('sitecustomize.py',
+                   "import os\nwith open('started.txt', 'a') as f: print(os.getpid(), file=f)\n")
+        env = dict(os.environ, PYTHONPATH=str(self.root))
+        row = process.run([sys.executable, '-c', 'import os; print(os.getpid())'],
+                          self.root, timeout=20, env=env)
+        self.assertEqual(row['status'], 'passed', row)
+        self.assertEqual((self.root / 'started.txt').read_text().splitlines(),
+                         [row['output'].strip()])
+
     def test_optional_memory_distinguishes_unavailable_from_zero_and_preserves_default_results(self):
-        command = [sys.executable, '-c', "print('completed')"]
+        command = [sys.executable, '-S', '-c', "print('completed')"]
         ordinary = process.run(command, self.root, timeout=5)
         self.assertEqual(set(ordinary), {'status','seconds','output','exit_code'})
         observed = process.run(command, self.root, timeout=5, observe_memory=True)
@@ -429,8 +439,8 @@ class VerificationTests(unittest.TestCase):
 
     def test_normal_completion_also_stops_owned_background_workers(self):
         child = self.write('child.py', 'import time\ntime.sleep(60)\n')
-        parent = self.write('parent.py', 'import subprocess,sys\nsubprocess.Popen([sys.executable,sys.argv[1]])\n')
-        row = process.run([sys.executable, str(parent), str(child)], self.root, timeout=3)
+        parent = self.write('parent.py', "import subprocess,sys\nsubprocess.Popen([sys.executable,'-S',sys.argv[1]])\n")
+        row = process.run([sys.executable, '-S', str(parent), str(child)], self.root, timeout=3)
         self.assertEqual(row['status'], 'passed')
         self.assertLess(row['seconds'], 3)
 

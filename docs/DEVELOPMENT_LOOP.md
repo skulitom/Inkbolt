@@ -15,6 +15,17 @@ normal filename patterns. In three fresh processes per implementation, the
 median time to count the same 3,150 tests fell from 5.34 to 1.19 seconds on
 Windows and from 3.75 to 3.30 seconds on Linux under WSL2.
 
+The internal Python process that starts each command loads only the standard library.
+Python commands still apply their own startup settings. In five paired launches of a
+command that printed one line, median elapsed time including process cleanup fell
+from 0.66 to 0.44 seconds on Windows and from 0.18 to 0.17 seconds on WSL Linux.
+
+The verifier looks up each repeated Python import or file pattern once per dependency graph.
+Across 296 test modules, all 522 reachable files had the same dependencies and every
+module retained the same input fingerprint in a before-and-after comparison. In
+three paired runs, median time to compute default test fingerprints fell from 7.19
+to 5.58 seconds on Windows and from 10.50 to 7.63 seconds on WSL Linux.
+
 The verifier streams the executable when checking its SHA-256 before and after a run.
 On a 68 MB Windows build and a 384 MB Linux build, peak Python allocation for
 one hash stayed below 272 KB on each host. Three alternated reads per method
