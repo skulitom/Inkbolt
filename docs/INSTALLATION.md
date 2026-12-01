@@ -26,7 +26,9 @@ Download the archive for your system from
 `SHA256SUMS`, and extract it, for example to `C:\Tools\Inkbolt`. Create your
 workspace folder first.
 
-Each 0.84 archive includes an editable postcard. Open PowerShell or a Unix
+Each native archive includes an editable postcard. The [v0.87.0 platform checks](PLATFORMS.md#v0870-platform-checks) cover all four downloads and the Windows extension.
+
+Open PowerShell or a Unix
 shell in the extracted folder and run the following command. It writes
 `postcard.png` in that folder and works offline.
 

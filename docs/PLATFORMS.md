@@ -22,6 +22,21 @@ three regular CI jobs. Set `source_revision` to the full release commit SHA
 when `main` has advanced. The verification artifact includes the checked-out
 commit. The Intel source job allows two hours for the full suite.
 
+## v0.87.0 platform checks
+
+All four release platforms passed 301 source stages at `1557f96`. Each extracted archive passed eight installation checks and all 296 Python test modules. The locked source installation also passed on Windows and Ubuntu under WSL2. [Release workflow](https://github.com/skulitom/Inkbolt/actions/runs/46543853855)
+
+| Platform | Source Rust tests | Source Python executed / skipped | Installed Python executed / skipped |
+| --- | ---: | ---: | ---: |
+| Windows x64 | [332](https://github.com/skulitom/Inkbolt/actions/runs/46501253278/job/142139578934) | 3,133 / 68 | [3,133 / 68](https://github.com/skulitom/Inkbolt/actions/runs/46543853855/job/142289263005) |
+| Linux x64 | [298](https://github.com/skulitom/Inkbolt/actions/runs/46501253278/job/142139578393) | 3,105 / 96 | [3,105 / 96](https://github.com/skulitom/Inkbolt/actions/runs/46543853855/job/142289262927) |
+| macOS, Apple silicon | [298](https://github.com/skulitom/Inkbolt/actions/runs/46501253278/job/142139578893) | 3,090 / 111 | [3,090 / 111](https://github.com/skulitom/Inkbolt/actions/runs/46543853855/job/142289262962) |
+| macOS, Intel | [298](https://github.com/skulitom/Inkbolt/actions/runs/46501253266/job/142213290479) | 3,090 / 111 | [3,090 / 111](https://github.com/skulitom/Inkbolt/actions/runs/46543853855/job/142365586105) |
+
+The Windows and Linux downloads each reopened 35 print proofs and five sampled-mask controls. Their editable documents and exported PDFs matched the independently checked files byte for byte. Both hosts also placed a selected PDF page and a bounded EPS drawing. Linux recovered the resulting Windows session from backup and moved the EPS frame. Windows undid that move and reproduced the original render. [Editable print proofs](PDF.md#edit-a-sampled-grayscale-mask) · [Page placement](PAGE_PLACEMENT.md)
+
+The SVG walkthrough produced the expected 48 × 32 preview on both hosts and preserved the position of the sibling path. All eleven downloads matched their GitHub asset digests. The four native archives, four dependency inventories and Windows extension also passed provenance verification against the release tag. [Download v0.87.0](https://github.com/skulitom/Inkbolt/releases/tag/v0.87.0)
+
 ## v0.86.0 platform checks
 
 Windows, Linux and both Mac architectures passed all 299 source stages at

@@ -34,9 +34,8 @@ inkbolt --workspace PATH_TO_EXISTING_FOLDER mcp --tools essentials
 The agent starts with ten tools and can look up editing commands as it works.
 A desktop extension is also available for Windows. [Installation and client setup](docs/INSTALLATION.md) · [First vector edit](docs/AGENT_DISCOVERY.md#vector-quickstart)
 
-Already have an SVG? This example moves one path inside a group, leaves its
-sibling in place and saves both an editable SVG and a PNG preview. It runs
-with the v0.86.0 download. [Move one object in an SVG](docs/SVG_EDIT_EXAMPLE.md)
+To try an edit, move one path inside an SVG group, keep its sibling in place
+and export both the edited drawing and a PNG preview. [Move one object in an SVG](docs/SVG_EDIT_EXAMPLE.md)
 
 For CLI scripts, pass the same absolute `--workspace` on every request.
 If an edit succeeds but its reply is lost, the next process can recover the
