@@ -66,6 +66,9 @@ impl Channels {
 pub struct Grid {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_gray_decode: Option<PdfGrayDecode>,
+    /// Bounds [x0, x1, y0, y1] of the first and last sample knots in a PDF mask shading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_function_domain: Option<[f64; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<crate::profiles::Profile>,
     #[serde(default, skip_serializing_if = "crate::hdr::Encoding::is_default")]
@@ -80,6 +83,14 @@ pub struct Grid {
 }
 impl Grid {
     pub fn geometry(&self) -> Geometry {
+        if let Some([x0, x1, y0, y1]) = self.pdf_function_domain {
+            return Geometry::Rect {
+                x: x0,
+                y: y0,
+                width: x1 - x0,
+                height: y1 - y0,
+            };
+        }
         Geometry::Rect {
             x: 0.0,
             y: 0.0,
@@ -115,12 +126,26 @@ impl Grid {
             self.channels,
             self.encoding,
         )?;
+        if let Some([x0, x1, y0, y1]) = self.pdf_function_domain
+            && (self.pdf_gray_decode != Some(PdfGrayDecode::Identity)
+                || self.depth != Depth::U16
+                || self.width < 2
+                || self.height < 2
+                || ![x0, x1, y0, y1].into_iter().all(f64::is_finite)
+                || x1 <= x0
+                || y1 <= y0
+                || self.sampling != Sampling::Bilinear)
+        {
+            return Err(invalid(
+                "PDF mask functions require 16-bit gray knots, bilinear sampling and an increasing domain on both axes",
+            ));
+        }
         if self.pdf_gray_decode.is_some() {
             let half = self.depth.bytes() * 2;
             if self.channels != Channels::GrayAlpha
                 || !matches!(self.depth, Depth::U8 | Depth::U16)
                 || self.encoding != crate::hdr::Encoding::EncodedSrgb
-                || self.sampling != Sampling::Nearest
+                || (self.pdf_function_domain.is_none() && self.sampling != Sampling::Nearest)
                 || !self
                     .data_hex
                     .as_bytes()
@@ -128,7 +153,7 @@ impl Grid {
                     .all(|pixel| pixel[half..].iter().all(|b| b.eq_ignore_ascii_case(&b'f')))
             {
                 return Err(invalid(
-                    "PDF mask images require opaque, nearest-sampled 8- or 16-bit gray-alpha samples",
+                    "PDF mask samples require opaque gray-alpha channels and the sampling mode of their source",
                 ));
             }
         }
@@ -258,6 +283,22 @@ pub(crate) trait Source {
         point: Point,
         plan: &resample::Plan,
     ) -> Result<[f64; 4], Error>;
+}
+/// A sampled PDF function places its first and last knots on the domain boundary.
+pub(crate) struct FunctionKnots<'a>(pub &'a Decoded);
+impl Source for FunctionKnots<'_> {
+    fn sample_planned(
+        &self,
+        crop: Crop,
+        point: Point,
+        plan: &resample::Plan,
+    ) -> Result<[f64; 4], Error> {
+        let point = [
+            0.5 + point[0] * f64::from(crop.width - 1) / f64::from(crop.width),
+            0.5 + point[1] * f64::from(crop.height - 1) / f64::from(crop.height),
+        ];
+        self.0.sample_planned(crop, point, plan)
+    }
 }
 /// Convert byte source taps directly, without a full f64 copy of an image.
 pub(crate) struct WorkingPixels<'a> {
@@ -443,6 +484,9 @@ pub(crate) fn inspect(content: &Content) -> Option<Value> {
     let mut summary = json!({"width":grid.width,"height":grid.height,"depth":grid.depth,"channels":grid.channels,"sampling":grid.sampling,"sample_encoding":grid.encoding,"source_profile":grid.profile.as_ref().map(crate::sample_profiles::identity).transpose().ok().flatten(),"data_bytes":grid.data_hex.len()/2,"data_sha256":crate::assets::sha256(&crate::render::unhex(&grid.data_hex)),"encoding":"little_endian_straight_channel_bytes"});
     if let Some(decode) = grid.pdf_gray_decode {
         summary["pdf_gray_decode"] = json!(decode);
+    }
+    if let Some(domain) = grid.pdf_function_domain {
+        summary["pdf_function_domain"] = json!(domain);
     }
     Some(summary)
 }

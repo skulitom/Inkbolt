@@ -472,6 +472,10 @@ impl Plan {
 pub(crate) fn frame(item: &Item) -> Result<Point, Error> {
     match item.content {
         Content::Object { ref object } => Ok([object.width, object.height]),
+        Content::Samples { ref grid } if grid.pdf_function_domain.is_some() => Err(Error::new(
+            "UNSUPPORTED",
+            "Pixel deformation requires image pixels. Use an item transform to place a sampled PDF function.",
+        )),
         Content::Samples { ref grid } => Ok([grid.width as f64, grid.height as f64]),
         Content::StoredSamples { ref grid } => {
             Ok([grid.base.spec.width as f64, grid.base.spec.height as f64])

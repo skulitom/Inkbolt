@@ -13,6 +13,7 @@ pub(super) struct States {
     pub paint: usize,
     pub shape: usize,
     pub source_to_sheet: Option<Matrix>,
+    pub direct_sampled_fill: bool,
 }
 
 pub(super) struct Field {
@@ -136,6 +137,7 @@ impl Field {
             paint,
             shape,
             source_to_sheet: None,
+            direct_sampled_fill: false,
         })
     }
 }
@@ -249,6 +251,20 @@ pub(super) fn grid_state(
     .map(Some)
 }
 
+/// Keep the source domain. Reader tessellation can change along shared edges if it is rebased.
+pub(super) fn sampled_shading(
+    writer: &mut Writer,
+    [width, height]: [u32; 2],
+    domain: [f64; 4],
+    data: &[u8],
+) -> Result<usize, Error> {
+    let [left, right, bottom, top] = domain;
+    let bbox = numbers(&[left, bottom, right, top])?;
+    let domain = numbers(&domain)?;
+    let function = writer.stream(&format!("/FunctionType 0 /Domain [{domain}] /Range [0 1] /Size [{width} {height}] /BitsPerSample 16 /Order 1"), data)?;
+    writer.add(format!("<< /ShadingType 1 /ColorSpace /DeviceGray /Domain [{domain}] /BBox [{bbox}] /Function {function} 0 R >>"))
+}
+
 fn bilinear_grid(
     writer: &mut Writer,
     stream: &mut Stream,
@@ -276,22 +292,17 @@ fn bilinear_grid(
                 let start = 2 * (y * w + left) as usize;
                 patch.extend_from_slice(&data[start..start + 2 * width as usize]);
             }
-            let domain = numbers(&[
-                coordinate(left),
-                coordinate(right),
-                coordinate(top),
-                coordinate(bottom),
-            ])?;
-            // The function domain bounds its inputs. The optional shading box
-            // also bounds device painting, avoiding a page scan per patch.
-            let bbox = numbers(&[
-                coordinate(left),
-                coordinate(top),
-                coordinate(right),
-                coordinate(bottom),
-            ])?;
-            let function = writer.stream(&format!("/FunctionType 0 /Domain [{domain}] /Range [0 1] /Size [{width} {height}] /BitsPerSample 16 /Order 1"), &patch)?;
-            let shading = writer.add(format!("<< /ShadingType 1 /ColorSpace /DeviceGray /Domain [{domain}] /BBox [{bbox}] /Function {function} 0 R >>"))?;
+            let shading = sampled_shading(
+                writer,
+                [width, height],
+                [
+                    coordinate(left),
+                    coordinate(right),
+                    coordinate(top),
+                    coordinate(bottom),
+                ],
+                &patch,
+            )?;
             stream.use_resource("Shading", shading, "sh");
         }
     }

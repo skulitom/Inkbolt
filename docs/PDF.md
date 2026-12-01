@@ -686,6 +686,29 @@ write probe before the model ran. These are two completed trials of one edit.
 
 #### Edit a sampled grayscale mask
 
+A DeviceGray function in a mask can store a rectangular grid of 16-bit
+knots. Inkbolt reads a type 1 shading with a type 0 sampled function, linear
+interpolation, default sample encoding and gray range, and a bounding box
+equal to the function domain (or omitted). The shading matrix is the identity.
+The grid records the original `pdf_function_domain` and uses bilinear sampling.
+Edit a knot with `sample_replace` or place the field using an item transform.
+The first and last knots lie on each edge of the domain. The PDF exporter
+preserves the domain and the 16-bit values. Pixel warps on these fields
+return an explicit refusal.
+
+Six archived pages contain 115 such grids. Windows and Linux reopened and
+exported 170 of 256 archived pages with identical PDF bytes on both hosts.
+The previous 164 deliveries stayed byte-identical. All 115 grids kept their
+knots and domains after a second import and export. For each generation,
+MuPDF and Ghostscript matched all 18 original-page renders at 72, 144 and
+288 dpi. Poppler matched 17 of 18. One RGB pixel differed by one level in
+all three channels at 288 dpi.
+
+A separate 3 × 2 grid with a sheared placement was tested before and after
+changing one knot. The exported samples matched both reference streams.
+Ghostscript and Poppler reproduced all six renders from each reader exactly.
+MuPDF differed by at most one level out of 255 in each of its six renders.
+
 A soft-mask form can contain an opaque, nearest-sampled DeviceGray image at
 8 or 16 bits per component. Import accepts raw or Flate-compressed rows and
 identity or inverted decode ranges. The sample stream may also have an

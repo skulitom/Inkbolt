@@ -1329,7 +1329,9 @@ fn items(
             continue;
         }
         let artwork_state = resources.artwork_masks.get(&item.id);
-        let reverse_luminosity = artwork_state.is_some()
+        // Apply a recoverable mask to the original opaque fill. An extra isolated
+        // RGB owner form changes the printed coverage of a sampled gray function.
+        let direct_luminosity = artwork_state.is_some()
             && !writer.native_inks
             && !output.scalar_artwork
             && knockout_group.is_none()
@@ -1340,12 +1342,13 @@ fn items(
             && item.artwork_mask.as_ref().is_some_and(|mask| {
                 mask.enabled
                     && mask.mode == crate::artwork_masks::Mode::Luminance
-                    && mask
-                        .pdf_form
-                        .is_some_and(|f| f.survival_opacity == Some(0.))
+                    && mask.pdf_form.is_some_and(|f| {
+                        f.survival_opacity == Some(0.)
+                            || artwork_state.is_some_and(|s| s.direct_sampled_fill)
+                    })
             });
         if (resources.scalar_luminosity
-            || reverse_luminosity
+            || direct_luminosity
             || artwork_state.is_some_and(|s| s.source_to_sheet.is_some()))
             && artwork::uniform_fill(
                 writer,

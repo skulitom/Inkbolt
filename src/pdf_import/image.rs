@@ -10,6 +10,7 @@ pub(super) struct Images {
     pub assets: BTreeMap<String, assets::ImageAsset>,
     pub sources: BTreeMap<String, serde_json::Value>,
     pub mask_sources: BTreeMap<String, serde_json::Value>,
+    pub mask_function_sources: BTreeMap<String, serde_json::Value>,
     mask_pixels: usize,
     pixels: u64,
     encoded_size: usize,
@@ -500,6 +501,48 @@ fn unfilter(filter: u8, row: &mut [u8], previous: &[u8], step: usize) -> Result<
     Ok(())
 }
 
+fn gray_mask_grid(
+    [width, height]: [u32; 2],
+    unit: usize,
+    bytes: &[u8],
+    decode: crate::samples::PdfGrayDecode,
+    domain: Option<[f64; 4]>,
+    control: &Control,
+) -> Result<Content, Error> {
+    use crate::samples::{Channels, Depth, Grid, PdfGrayDecode};
+    let mut native = Vec::with_capacity(bytes.len() * 2);
+    let xor = if decode == PdfGrayDecode::Inverted {
+        255
+    } else {
+        0
+    };
+    for row in bytes.chunks_exact(width as usize * unit) {
+        control.check()?;
+        for gray in row.chunks_exact(unit) {
+            native.extend(gray.iter().rev().map(|b| b ^ xor));
+            native.extend_from_slice(&[255; 2][..unit]);
+        }
+    }
+    Ok(Content::Samples {
+        grid: Box::new(Grid {
+            pdf_gray_decode: Some(decode),
+            pdf_function_domain: domain,
+            profile: None,
+            encoding: Default::default(),
+            width,
+            height,
+            depth: if unit == 1 { Depth::U8 } else { Depth::U16 },
+            channels: Channels::GrayAlpha,
+            data_hex: crate::render::hex(&native),
+            sampling: if domain.is_some() {
+                assets::Sampling::Bilinear
+            } else {
+                assets::Sampling::Nearest
+            },
+        }),
+    })
+}
+
 impl Images {
     pub fn mask_placement(
         &mut self,
@@ -509,7 +552,7 @@ impl Images {
         profile: ResourceProfile,
         control: &Control,
     ) -> Result<(Content, [u32; 2]), Error> {
-        use crate::samples::{Channels, Depth, Grid, PdfGrayDecode};
+        use crate::samples::PdfGrayDecode;
         let plane = Plane::describe(pdf, pdf.stream_dict(id)?, remaining, control, true)?;
         if !matches!(plane.encoding, Encoding::Samples { predictor: 1 }) {
             return Err(unsupported(
@@ -517,20 +560,8 @@ impl Images {
             ));
         }
         let [width, height] = plane.size;
-        let count = width as usize * height as usize;
         let unit = plane.bits / 8;
-        let expected = count * unit;
-        self.mask_pixels += count;
-        self.encoded_size += expected * 4; // decoded gray-alpha, two hex digits per byte
-        if self.mask_pixels > crate::model::MAX_STORED_PIXELS || self.encoded_size > profile.bytes()
-        {
-            return Err(limit(
-                "PDF mask images exceed inline sample or snapshot capacity",
-            ));
-        }
-        if expected > *remaining {
-            return Err(limit("PDF decoded stream budget exceeded"));
-        }
+        let expected = self.charge_mask_samples(plane.size, unit, profile, *remaining)?;
         *remaining -= expected;
         let payload = plane
             .filters
@@ -542,15 +573,6 @@ impl Images {
             ));
         }
         let inverted = plane.invert[0];
-        let mut native = Vec::with_capacity(expected * 2);
-        let xor = if inverted { 255 } else { 0 };
-        for row in bytes.chunks_exact(width as usize * unit) {
-            control.check()?;
-            for gray in row.chunks_exact(unit) {
-                native.extend(gray.iter().rev().map(|b| b ^ xor));
-                native.extend_from_slice(&[255; 2][..unit]);
-            }
-        }
         let decode = if inverted {
             PdfGrayDecode::Inverted
         } else {
@@ -561,21 +583,123 @@ impl Images {
             "bits_per_component":plane.bits,"decode":decode,"sample_sha256":assets::sha256(&bytes)
         }));
         Ok((
-            Content::Samples {
-                grid: Box::new(Grid {
-                    pdf_gray_decode: Some(decode),
-                    profile: None,
-                    encoding: Default::default(),
-                    width,
-                    height,
-                    depth: if unit == 1 { Depth::U8 } else { Depth::U16 },
-                    channels: Channels::GrayAlpha,
-                    data_hex: crate::render::hex(&native),
-                    sampling: assets::Sampling::Nearest,
-                }),
-            },
+            gray_mask_grid(plane.size, unit, &bytes, decode, None, control)?,
             plane.size,
         ))
+    }
+
+    fn charge_mask_samples(
+        &mut self,
+        [width, height]: [u32; 2],
+        unit: usize,
+        profile: ResourceProfile,
+        remaining: usize,
+    ) -> Result<usize, Error> {
+        let count = width as usize * height as usize;
+        let expected = count * unit;
+        self.mask_pixels += count;
+        self.encoded_size += expected * 4; // gray-alpha, two hex digits per byte
+        if self.mask_pixels > crate::model::MAX_STORED_PIXELS || self.encoded_size > profile.bytes()
+        {
+            return Err(limit(
+                "PDF mask images exceed inline sample or snapshot capacity",
+            ));
+        }
+        if expected > remaining {
+            return Err(limit("PDF decoded stream budget exceeded"));
+        }
+        Ok(expected)
+    }
+
+    pub fn mask_function(
+        &mut self,
+        pdf: &Container,
+        id: Id,
+        domain: [f64; 4],
+        remaining: &mut usize,
+        profile: ResourceProfile,
+        control: &Control,
+    ) -> Result<Content, Error> {
+        let f = pdf.stream_dict(id)?;
+        allowed(
+            f,
+            &[
+                b"FunctionType",
+                b"Domain",
+                b"Range",
+                b"Size",
+                b"BitsPerSample",
+                b"Order",
+                b"Encode",
+                b"Decode",
+                b"Length",
+                b"Filter",
+                b"DecodeParms",
+            ],
+        )?;
+        if pdf.resolve(field(f, b"FunctionType")?)?.integer()? != 0
+            || pdf.resolve(field(f, b"BitsPerSample")?)?.integer()? != 16
+            || numbers::<4>(pdf, field(f, b"Domain")?)? != domain
+            || numbers::<2>(pdf, field(f, b"Range")?)? != [0., 1.]
+            || f.get(b"Order".as_slice())
+                .map(|v| pdf.resolve(v)?.integer())
+                .transpose()?
+                .unwrap_or(1)
+                != 1
+        {
+            return Err(unsupported(
+                "PDF mask shading requires a linearly interpolated 16-bit gray function with matching domains",
+            ));
+        }
+        let Value::Array(parts) = pdf.resolve(field(f, b"Size")?)? else {
+            return Err(invalid("Expected two PDF mask knot counts"));
+        };
+        let [w, h] = parts.as_slice() else {
+            return Err(invalid("Expected two PDF mask knot counts"));
+        };
+        let dims = [pdf.resolve(w)?.integer()?, pdf.resolve(h)?.integer()?];
+        if !dims
+            .iter()
+            .all(|v| (2..=crate::model::MAX_DIMENSION as usize).contains(v))
+        {
+            return Err(limit(
+                "PDF mask function dimensions exceed the editable sample grid or contain too few knots",
+            ));
+        }
+        let size = dims.map(|v| v as u32);
+        let [w, h] = size;
+        if f.get(b"Encode".as_slice())
+            .map(|v| numbers::<4>(pdf, v))
+            .transpose()?
+            .is_some_and(|v| v != [0., f64::from(w - 1), 0., f64::from(h - 1)])
+            || f.get(b"Decode".as_slice())
+                .map(|v| numbers::<2>(pdf, v))
+                .transpose()?
+                .is_some_and(|v| v != [0., 1.])
+        {
+            return Err(unsupported(
+                "PDF mask function requires the default sample encoding and gray decode range",
+            ));
+        }
+        let expected = self.charge_mask_samples(size, 2, profile, *remaining)?;
+        let bytes = filters::stream(pdf, id, expected, remaining, control)?;
+        if bytes.len() != expected {
+            return Err(invalid(
+                "PDF mask function sample length disagrees with its knot counts",
+            ));
+        }
+        *remaining -= expected;
+        self.mask_function_sources.insert(format!("function-{}-{}",id.0,id.1),json!({
+            "object": id.0, "generation":id.1, "size":size, "domain":domain, "bits_per_sample":16, "sample_sha256":assets::sha256(&bytes)
+        }));
+        gray_mask_grid(
+            size,
+            2,
+            &bytes,
+            crate::samples::PdfGrayDecode::Identity,
+            Some(domain),
+            control,
+        )
     }
     pub fn placement(
         &mut self,

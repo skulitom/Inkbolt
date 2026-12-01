@@ -57,6 +57,7 @@ pub(crate) fn apply(
         } => (
             Grid {
                 pdf_gray_decode: None,
+                pdf_function_domain: None,
                 profile: None,
                 encoding: Default::default(),
                 width: *width,

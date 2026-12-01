@@ -248,7 +248,7 @@ pub(super) fn prepare(
             form_region,
             mask.pdf_form,
         )?;
-        let mask_states = field.states(
+        let mut mask_states = field.states(
             writer,
             if knockout_child || unweighted && placement.parent.is_none() {
                 1.0
@@ -257,6 +257,27 @@ pub(super) fn prepare(
             },
             parent.is_some_and(|i| unions.contains(&i)),
         )?;
+        let opaque_fill = match &owner.content {
+            Content::Vector {
+                fill: Some(Paint::Solid(color)),
+                stroke: None,
+                ..
+            } => color[3] == 255,
+            Content::Vector {
+                fill: Some(Paint::Precise(paint)),
+                stroke: None,
+                ..
+            } => paint.rgba[3] == 1.,
+            _ => false,
+        };
+        mask_states.direct_sampled_fill = opaque_fill
+            && owner.opacity == 1.
+            && owner.fill_opacity == 1.
+            && instance.items.iter().any(|item| {
+                matches!(
+                    &item.content, Content::Samples { grid } if grid.pdf_function_domain.is_some()
+                )
+            });
         if let Some(parent) = placement.parent {
             children[parent].insert(owner.id.clone(), mask_states);
         } else {
@@ -412,9 +433,24 @@ pub(super) fn sampled_image(
             );
         }
     }
-    let decode = if inverted { " /Decode [1 0]" } else { "" };
-    let bits = grid.depth.bits();
-    let id = writer.stream(&format!("/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent {bits} /Interpolate false{decode}"), &gray)?;
+    let (id, resource, operator, placement) = if let Some(domain) = grid.pdf_function_domain {
+        (
+            opacity::sampled_shading(writer, [width, height], domain, &gray)?,
+            "Shading",
+            "sh",
+            world,
+        )
+    } else {
+        let decode = if inverted { " /Decode [1 0]" } else { "" };
+        let bits = grid.depth.bits();
+        let id = writer.stream(&format!("/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent {bits} /Interpolate false{decode}"), &gray)?;
+        (
+            id,
+            "XObject",
+            "Do",
+            image_matrix(world, [f64::from(width), f64::from(height)]),
+        )
+    };
     stream.content.push_str("q\n");
     item_clip(writer, stream, item, world, false)?;
     graphics_state(
@@ -430,11 +466,10 @@ pub(super) fn sampled_image(
     if let Some(mask) = mask {
         stream.use_resource("ExtGState", mask.paint, "gs");
     }
-    let placement = image_matrix(world, [f64::from(width), f64::from(height)]);
     stream
         .content
         .push_str(&format!("{} cm\n", numbers(&placement)?));
-    stream.use_resource("XObject", id, "Do");
+    stream.use_resource(resource, id, operator);
     stream.content.push_str("Q\n");
     Ok(())
 }

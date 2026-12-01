@@ -275,6 +275,88 @@ impl Drawing<'_> {
         });
     }
 
+    fn gray_mask_shading(
+        &mut self,
+        state: &State,
+        def: &Dict,
+        loc: (Id, usize),
+    ) -> Result<(), Error> {
+        let pdf = self.pdf;
+        allowed(
+            def,
+            &[
+                b"ShadingType",
+                b"ColorSpace",
+                b"Function",
+                b"Domain",
+                b"BBox",
+                b"Matrix",
+                b"AntiAlias",
+            ],
+        )?;
+        if state.mask_source.is_none()
+            || state.blend != BlendMode::Normal
+            || state.fill_overprint
+            || state.intent != crate::profiles::Intent::RelativeColorimetric
+            || state.black_point != PdfBlackPoint::Inherited
+            || !pdf
+                .resolve(field(def, b"ColorSpace")?)?
+                .named(b"DeviceGray")
+            || def
+                .get(b"AntiAlias".as_slice())
+                .is_some_and(|v| !matches!(v, Value::Bool(false)))
+            || def
+                .get(b"Matrix".as_slice())
+                .map(|v| numbers::<6>(pdf, v))
+                .transpose()?
+                .is_some_and(|v| v != identity())
+        {
+            return Err(unsupported(
+                "Editable function shading requires normal DeviceGray mask artwork and the identity shading matrix",
+            ));
+        }
+        let domain = def
+            .get(b"Domain".as_slice())
+            .map(|v| numbers::<4>(pdf, v))
+            .transpose()?
+            .unwrap_or([0., 1., 0., 1.]);
+        let [x0, x1, y0, y1] = domain;
+        if x1 <= x0 || y1 <= y0 {
+            return Err(invalid("PDF mask function has an empty domain"));
+        }
+        if def
+            .get(b"BBox".as_slice())
+            .map(|v| rect(pdf, v))
+            .transpose()?
+            .is_some_and(|v| v != [x0, y0, x1, y1])
+        {
+            return Err(unsupported(
+                "PDF mask function bounding box must match the sample domain",
+            ));
+        }
+        let id = reference(field(def, b"Function")?)?;
+        let content = self
+            .images
+            .mask_function(
+                pdf,
+                id,
+                domain,
+                &mut self.remaining_bytes,
+                self.profile,
+                self.control,
+            )
+            .map_err(|e| located(e, self.page_index, id, None))?;
+        self.add(
+            state,
+            content,
+            None,
+            (state.alpha, state.blend),
+            state.matrix,
+            loc,
+        )?;
+        Ok(())
+    }
+
     pub(in crate::pdf_import) fn shade(
         &mut self,
         state: &State,
@@ -286,6 +368,10 @@ impl Drawing<'_> {
         let def = pdf
             .resolve(resource(pdf, resources, b"Shading", name)?)?
             .dict()?;
+        let kind = pdf.resolve(field(def, b"ShadingType")?)?.integer()?;
+        if kind == 1 {
+            return self.gray_mask_shading(state, def, loc);
+        }
         allowed(
             def,
             &[
@@ -298,7 +384,6 @@ impl Drawing<'_> {
                 b"AntiAlias",
             ],
         )?;
-        let kind = pdf.resolve(field(def, b"ShadingType")?)?.integer()?;
         if !matches!(kind, 2 | 3)
             || def
                 .get(b"AntiAlias".as_slice())

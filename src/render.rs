@@ -983,10 +983,26 @@ fn drawable_pixels(
                 decoded = grid.decode(resources.linear)?;
                 &decoded
             };
+            let knots;
+            let (pixels, frame, world): (&dyn crate::samples::Source, _, _) =
+                if let Some([x0, x1, y0, y1]) = grid.pdf_function_domain {
+                    knots = crate::samples::FunctionKnots(pixels);
+                    (
+                        &knots,
+                        [x1 - x0, y1 - y0],
+                        geometry::multiply(world, [1., 0., 0., 1., x0, y0]),
+                    )
+                } else {
+                    (
+                        pixels,
+                        [f64::from(grid.width), f64::from(grid.height)],
+                        world,
+                    )
+                };
             image_region(
                 pixels,
                 assets::crop(grid.width, grid.height, None)?,
-                [grid.width as f64, grid.height as f64],
+                frame,
                 grid.sampling,
                 (
                     size,

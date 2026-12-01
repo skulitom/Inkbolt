@@ -591,6 +591,9 @@ fn read_page(
     if !drawing.images.mask_sources.is_empty() {
         result["mask_image_sources"] = json!(drawing.images.mask_sources);
     }
+    if !drawing.images.mask_function_sources.is_empty() {
+        result["mask_function_sources"] = json!(drawing.images.mask_function_sources);
+    }
     if !drawing.fonts.sources.is_empty() {
         result["font_sources"] = json!(drawing.fonts.sources);
     }

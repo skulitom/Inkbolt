@@ -180,6 +180,67 @@ class EditablePdfPage(unittest.TestCase):
                     else:
                         self.assertEqual((shading['Coords'],shading['Domain'],function['FunctionType']), (coords,[0,1],2))
 
+    def test_bilinear_gray_function_preserves_editable_knots_domain_and_painted_edges(self):
+        domain = [-2, 2, 1, 3]
+        raw_domain = b'[-2 2 1 3]'
+        values = [0, 32769, 65535, 65535, 32769, 0]
+        def encoded(codes):
+            return b''.join(value.to_bytes(2, 'big') for value in codes)
+        objects = page_objects(b'/M gs 1 0 0 rg 0 0 48 40 re f', resources=(
+            b'<< /ExtGState << /M << /SMask << /S /Luminosity /G 5 0 R >> >> >> >>'))
+        objects[5] = stream(b'0 g 0 0 48 40 re f 4 0 0 4 12 8 cm /F sh',
+                            b'/Subtype /Form /BBox [0 0 48 40] /Group << /S /Transparency /CS /DeviceGray /I true >> '
+                            b'/Resources << /Shading << /F 6 0 R >> >>')
+        objects[6] = b'<< /ShadingType 1 /ColorSpace /DeviceGray /Domain '+raw_domain+b' /BBox [-2 1 2 3] /Function 7 0 R >>'
+        fields = b'/FunctionType 0 /Domain '+raw_domain+b' /Size [3 2] /Range [0 1] /BitsPerSample 16 /Order 1'
+        objects[7] = stream(encoded(values), fields, compress=True)
+        result = self.read(pdf(objects))
+        source = result['mask_function_sources']['function-7-0']
+        self.assertEqual(source['sample_sha256'], hashlib.sha256(encoded(values)).hexdigest())
+        doc = result['document']
+        item, = [i for i in doc['items'] if i['content']['type'] == 'samples']
+        grid = item['content']['grid']
+        self.assertEqual((grid['pdf_function_domain'], grid['sampling']), (domain, 'bilinear'))
+        error = self.edit(doc, [dict(op='pixel_warp', id=item['id'], warp=dict(
+            type='perspective', corners=[[0,0],[3,0],[3,2],[0,2]]))], 1)
+        self.assertEqual(error['code'], 'UNSUPPORTED')
+        self.assertIn('sampled PDF function', error['message'])
+        changed = list(values)
+        changed[1] += 1
+        edited = self.edit(doc, [dict(op='sample_replace', id=item['id'], region=dict(x=1,y=0,width=1,height=1),
+                                      data_hex=(changed[1].to_bytes(2, 'little') + b'\xff\xff').hex())])
+        for snapshot, codes in ((doc, values), (edited, changed)):
+            delivery = self.invoke(dict(command='document.export', document=snapshot, format='pdf'))
+            output = Pdf(delivery)
+            shading, = [obj for obj in output.objects.values() if obj.get('ShadingType') == 1]
+            self.assertFalse(any(obj.get('Subtype') == 'Form' and obj.get('Group', {}).get('CS') == 'DeviceRGB'
+                                 for obj in output.objects.values()))
+            self.assertEqual((shading['Domain'], shading['BBox']), (domain, [-2,1,2,3]))
+            self.assertEqual(output.streams[shading['Function']], encoded(codes))
+            reopened = self.read(base64.b64decode(delivery['data']))['document']
+            again, = [i['content']['grid'] for i in reopened['items'] if i['content']['type'] == 'samples']
+            self.assertEqual(again['data_hex'], ''.join(v.to_bytes(2, 'little').hex()+'ffff' for v in codes))
+            pixels = self.rgba(snapshot)
+            self.assertEqual(pixels, self.rgba(reopened))
+            for x,y in [(3,24), (20,24), (4,20), (12,21), (17,26), (19,27)]:
+                alpha = 0
+                if 4 <= x < 20:
+                    u = (x + .5 - 4) / 8
+                    v = (28 - y - .5) / 8
+                    i = int(u)
+                    low = codes[i]*(1-u+i) + codes[i+1]*(u-i)
+                    high = codes[i+3]*(1-u+i) + codes[i+4]*(u-i)
+                    alpha = round(((1-v)*low+v*high)/65535*255)
+                self.assertAlmostEqual(pixels[4*(y*48+x)+3], alpha, delta=1)
+        for key, replacement in ((6, objects[6].replace(b'/DeviceGray', b'/DeviceRGB')),
+                                 (6, objects[6].replace(b'[-2 1 2 3]', b'[-1 1 2 3]')),
+                                 (7, stream(encoded(values), fields.replace(b'/Order 1', b'/Order 3'))),
+                                 (7, stream(encoded(values)[:-1], fields))):
+            with self.subTest(replacement=replacement[:40]):
+                error = self.read(pdf({**objects, key:replacement}), 1)
+                self.assertIn(error['code'], ('UNSUPPORTED','INVALID_PDF'))
+                self.assertEqual(error['details']['page_index'], 0)
+
     def test_sampled_gray_mask_retains_native_codes_and_one_code_edits(self):
         for bits, inverted, mode in [(8, False, 'Luminosity'), (16, False, 'Luminosity'),
                                      (16, True, 'Luminosity'), (16, True, 'Alpha')]:
