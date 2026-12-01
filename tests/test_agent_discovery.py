@@ -561,6 +561,24 @@ class AgentDiscoveryTests(unittest.TestCase):
                     self.assertEqual(lookup(name='document.export', select='field:pdf_options/unknown')['error']['code'],
                                      'SCHEMA_NOT_FOUND')
 
+                    for name, bare, explicit in (
+                            ('document.export', 'ExportFormat', 'definition:ExportFormat'),
+                            ('document', 'Document/field:width', 'definition:Document/field:width'),
+                            ('session.apply', 'Action/edit/Operation/transform',
+                             'definition:Action/edit/definition:Operation/transform')):
+                        expected = lookup(name=name, select=bare)['result']
+                        self.assertEqual(lookup(name=name, select=explicit)['result'], dict(expected, select=explicit))
+                    for bad, good in [('definition:PdfOptions', 'field:pdf_options'),
+                                      ('definition:exportformat', 'definition:ExportFormat')]:
+                        failure = lookup(name='document.export', select=bad)['error']
+                        self.assertEqual(failure['code'], 'SCHEMA_NOT_FOUND')
+                        self.assertEqual(failure['details']['suggested_lookup'],
+                                         {'command':'schema.lookup','name':'document.export','select':good})
+                        self.assertIn('result', lookup(name='document.export', select=good))
+                    inaccessible = lookup(name='document.create', select='definition:ExportFormat')['error']
+                    self.assertEqual(inaccessible['code'], 'SCHEMA_NOT_FOUND')
+                    self.assertNotIn('suggested_lookup', inaccessible['details'])
+
                     error = lookup(name='session.apply', select='EDIT')['error']
                     self.assertEqual(error['code'], 'SCHEMA_NOT_FOUND')
                     self.assertEqual(error['details']['field'], 'select')

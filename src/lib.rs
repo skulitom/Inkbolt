@@ -2309,6 +2309,7 @@ fn capability_report() -> Value {
         "large_schema_outline_bytes":schema::OUTLINE_BYTES,
         "schema_selector_separator":"/",
         "schema_type_root_selector":true,
+        "schema_definition_selector":"definition:NAME",
         "schema_direct_field_variant":"unique_exact_tag",
         "schema_field_selector_prefix":"field:",
         "schema_selector_max_bytes":limits::schema::MAX_SELECTOR_BYTES,

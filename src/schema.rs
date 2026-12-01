@@ -291,6 +291,9 @@ fn select_component<'a>(
     prefix: Option<&str>,
     segment: &str,
 ) -> Option<(&'a Value, String)> {
+    if let Some(name) = segment.strip_prefix("definition:") {
+        return Some((value["$defs"].get(name)?, name.to_owned()));
+    }
     if let Some(field) = segment.strip_prefix("field:") {
         return Some((
             shape.get("properties")?.get(field)?,
@@ -339,6 +342,31 @@ fn select_component<'a>(
 fn selector_suggestion(value: &Value, prefix: Option<&str>, selector: &str) -> Option<String> {
     let definitions = value.get("$defs").and_then(Value::as_object);
     let mut candidates = BTreeSet::new();
+    if let Some(name) = selector.strip_prefix("definition:") {
+        for key in definitions.into_iter().flat_map(|defs| defs.keys()) {
+            if key.eq_ignore_ascii_case(name) {
+                candidates.insert(format!("definition:{key}"));
+            }
+        }
+        if candidates.is_empty()
+            && let Some(properties) =
+                fields::shape(value, &value["$defs"])["properties"].as_object()
+        {
+            // Agents sometimes use a field's type name, such as PdfOptions,
+            // when the public request calls that field pdf_options.
+            let compact = name.replace('_', "");
+            for field in properties.keys() {
+                if field.replace('_', "").eq_ignore_ascii_case(&compact) {
+                    candidates.insert(variant_path(prefix, &format!("field:{field}")));
+                }
+            }
+        }
+        return if candidates.len() == 1 {
+            candidates.pop_first()
+        } else {
+            None
+        };
+    }
     for (_, tag, _) in variants(value) {
         if tag.eq_ignore_ascii_case(selector) {
             candidates.insert(variant_path(prefix, tag));
@@ -488,7 +516,7 @@ pub(crate) fn lookup_in_workspace(
         {
             // The selected type is already at the root. Recursive definitions
             // keep their existing routes and advertised child selectors.
-            components.next_if_eq(&root);
+            components.next_if(|part| part.strip_prefix("definition:").unwrap_or(part) == root);
         }
         for segment in components {
             let shape = fields::shape(&value, &value["$defs"]);
@@ -497,7 +525,7 @@ pub(crate) fn lookup_in_workspace(
                 .ok_or_else(|| {
                     let mut error = Error::new(
                         "SCHEMA_NOT_FOUND",
-                        "Use field:NAME, a listed variant or a reachable definition in each select component. See details.schema_lookup for choices.",
+                        "Use field:NAME, a listed variant or definition:NAME for a reachable definition in each select component. See details.schema_lookup for choices.",
                     );
                     let mut details = json!({"field":"select", "schema_lookup":lookup_request(name, prefix.as_deref())});
                     let suggestion = selector_suggestion(&value, prefix.as_deref(), segment)
@@ -528,7 +556,7 @@ pub(crate) fn lookup_in_workspace(
     let mut outline = json!({"name":name, "select":select, "detail":"outline", "schema_bytes":bytes,
         "fields":fields::outline(shape, &value["$defs"], prefix.as_deref()), "variants":variants(shape).iter().map(|(field, tag, _)| json!({"field":field,"value":tag,"select":variant_path(prefix.as_deref(), tag)})).collect::<Vec<_>>(),
         "definitions":value.get("$defs").and_then(Value::as_object).map(|m| m.keys().collect::<Vec<_>>()).unwrap_or_default(),
-        "usage":"Keep name and use a field or variant's select value, or a listed definition. Join components with / to follow nested fields and variants. Use full:true for the complete validation schema."});
+        "usage":"Keep name and use a field or variant's select value, or a listed definition by name or definition:NAME. Join components with / to follow nested fields and variants. Use full:true for the complete validation schema."});
     if variants(&value).is_empty()
         && let Some(choices) = fields::alternatives(&value)
     {
