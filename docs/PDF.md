@@ -742,6 +742,22 @@ matched the corresponding source or edited reference exactly in MuPDF,
 Poppler and Ghostscript at 72, 144 and 288 dpi. The default display export
 of the RGB control differed by up to one level in MuPDF.
 
+On `d2e6496`, two agents received the same 48 × 40 point sheet. Each was
+asked to set one mask pixel's opacity to 85/255, export a PDF, reopen that
+PDF, set the pixel to 192/255 and save a second PDF and editable snapshot.
+Each configuration used Codex CLI 0.160.0 with medium reasoning on Windows.
+
+| Model | Delivered the two revisions | Native CLI calls | Reply bytes | Input + output tokens |
+| --- | --- | ---: | ---: | ---: |
+| GPT-6.1 Sol | Yes | 19 | 50,989 | 263,210 |
+| GPT-6 Luna | No | 10 | 40,032 | 149,045 |
+
+Sol's two PDFs and the PDF regenerated from its snapshot matched the reference
+in all 27 reader comparisons. Linux reproduced its final PDF byte for byte
+from the snapshot. Luna imported the sheet and searched for a pixel edit,
+then stopped before exporting the first PDF. Both left the source intact.
+These are single attempts with each configuration.
+
 #### Edit a sampled grayscale mask
 
 A grayscale mask image can retain the rendering intent and black-point setting
