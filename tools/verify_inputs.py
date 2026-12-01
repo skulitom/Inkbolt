@@ -27,8 +27,8 @@ def snapshot(root):
     return result
 
 
-def dependency_graph(root, files):
-    """Parse each helper once; file-reference lookup is constant-time."""
+def dependency_graph(root, files, *, roots=None):
+    """Index every candidate name, then parse the Python files reachable from roots."""
     modules, references, graph = {}, {}, {}
     for name in files:
         references.setdefault(name, set()).add(name)
@@ -43,8 +43,10 @@ def dependency_graph(root, files):
         for prefix in (parts[0] + '/', 'tests/' + parts[0] + '/', 'tools/' + parts[0] + '/'):
             matches.update(p for p in files if p.startswith(prefix) and p.endswith('.py'))
         return matches
-    for name in files:
-        if not name.endswith('.py') or files[name] == '<missing>':
+    pending = list(files if roots is None else roots)
+    while pending:
+        name = pending.pop()
+        if name in graph or not name.endswith('.py') or files.get(name, '<missing>') == '<missing>':
             continue
         try:
             source = (root / name).read_text(encoding='utf-8-sig')
@@ -99,12 +101,14 @@ def dependency_graph(root, files):
         if 'importlib' in source and not file_loaders:
             unknown = True
         graph[name] = None if unknown else edges
+        if roots is not None and not unknown:
+            pending.extend(edges - graph.keys())
     return graph
 
 
 def python_closure(root, start, files, graph=None):
     """Transitive imports/literal files; unknown dynamic dependencies use all inputs."""
-    graph = dependency_graph(root, files) if graph is None else graph
+    graph = dependency_graph(root, files, roots=[start]) if graph is None else graph
     pending, seen = [start], set()
     while pending:
         name = pending.pop()
@@ -132,9 +136,10 @@ def fingerprints(root, files, environment, modules):
     def key(name, selected):
         return digest([name, environment, {p: files[p] for p in sorted(selected | infrastructure)}])
     result = {name: key(name, rust) for name in ('build', 'fmt', 'clippy', 'rust')}
-    graph = dependency_graph(root, files)
-    for name in modules:
-        result[name] = key(name, engine | python_closure(root, f'tests/{name}.py', files, graph))
+    module_paths = {name: f'tests/{name}.py' for name in modules}
+    graph = dependency_graph(root, files, roots=module_paths.values())
+    for name, path in module_paths.items():
+        result[name] = key(name, engine | python_closure(root, path, files, graph))
     return result
 
 

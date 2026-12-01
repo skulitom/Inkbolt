@@ -81,6 +81,30 @@ class VerificationTests(unittest.TestCase):
     def files(self):
         return {p.relative_to(self.root).as_posix(): verify.file_hash(p) for p in self.root.rglob('*') if p.is_file()}
 
+    def test_focused_graph_reads_only_reachable_modules_and_keeps_full_fingerprints(self):
+        self.write('tests/test_pen.py', 'import shared')
+        self.write('tests/shared.py', 'from nested import value')
+        self.write('tests/nested.py', "value = 'palette.json'")
+        self.write('examples/palette.json', '[]')
+        self.write('tests/test_dynamic.py', "import importlib\nimportlib.import_module(variable)")
+        self.write('tests/test_other.py', 'value = 1')
+        files = self.files()
+        names = ['test_pen', 'test_dynamic', 'test_other']
+        full = inputs.dependency_graph(self.root, files)
+        for name in names:
+            target = f'tests/{name}.py'
+            focused = inputs.dependency_graph(self.root, files, roots=[target])
+            self.assertEqual(inputs.python_closure(self.root, target, files, focused),
+                             inputs.python_closure(self.root, target, files, full))
+            if name == 'test_pen':
+                self.assertEqual(set(focused), {target, 'tests/shared.py', 'tests/nested.py'})
+            if name == 'test_dynamic':
+                self.assertEqual(inputs.python_closure(self.root, target, files, focused), set(files))
+        all_keys = inputs.fingerprints(self.root, files, 'env', names)
+        pen_keys = inputs.fingerprints(self.root, files, 'env', ['test_pen'])
+        self.assertEqual(pen_keys, {k: v for k, v in all_keys.items() if k in pen_keys})
+        self.assertEqual(set(pen_keys), {'test_pen', 'build', 'fmt', 'clippy', 'rust'})
+
     def test_transitive_helpers_rust_additions_removals_and_environment_invalidate(self):
         self.write('src/lib.rs', 'original')
         self.write('Cargo.lock', 'locked')

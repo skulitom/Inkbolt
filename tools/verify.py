@@ -305,7 +305,8 @@ def verify(args, state, started, deadline):
     cache = load_state(state / 'state.json')
     history = cache['checks']
     names = select(args, modules, history)
-    keys = fingerprints(ROOT, baseline, environment, modules)
+    selected_modules = {case_module(name) or name for name in names if name.startswith('test_')}
+    keys = fingerprints(ROOT, baseline, environment, selected_modules)
     selected = names | {'guard', 'fmt', 'clippy', 'build'}
     excluded = sorted((set(modules) | {'rust'}) - names)
     changed = {p for p in baseline.keys() | cache.get('files', {}).keys() if baseline.get(p) != cache.get('files', {}).get(p)}
