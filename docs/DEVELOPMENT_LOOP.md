@@ -113,7 +113,31 @@ A check left pending before launch preserves any earlier pass for its original
 inputs. Returning to those exact inputs can reuse the pass. Changed inputs still
 need a successful run, and the current report lists every pending check.
 
-The default selects all checks without an identical valid pass. Quick verification uses six workers on Windows hosts with at least 12 logical CPUs. Other hosts and thorough runs use up to four. The Rust test stage occupies one worker. Quick runs schedule previously failing checks first and directly edited test modules next. Within each group, the longest checks start first. Thorough runs start the longest checks first across the full suite. `--jobs 1` is serial and the explicit maximum is eight. When several checks need to run, the scheduler adds a 10% reserve to each saved duration. If only one check needs to run after identical-pass reuse or explicit selection, it can start when its saved duration fits the remaining time. The worker still stops at the deadline and reports unfinished work as pending. Unknown durations still run under the hard deadline. Deferred and failing checks retain useful timing history; a new completed pass refreshes it. Estimates guide scheduling only and never count as passes. Use a narrower selection for feedback, `--force` to remeasure a stale estimate under the same deadline, or `--thorough` for full acceptance without duration deferral.
+The default selects all checks without an identical valid pass. Quick verification uses six workers on Windows hosts with at least 12 logical CPUs. Other hosts and thorough runs use up to four. The Rust test stage occupies one worker. Quick runs schedule previously failing checks first and directly edited test modules next. When a local coverage measurement exists, the default run then schedules modules that exercised a changed Rust function. Within each group, the longest checks start first. Thorough runs start the longest checks first across the full suite. `--jobs 1` is serial and the explicit maximum is eight. When several checks need to run, the scheduler adds a 10% reserve to each saved duration. If only one check needs to run after identical-pass reuse or explicit selection, it can start when its saved duration fits the remaining time. The worker still stops at the deadline and reports unfinished work as pending. Unknown durations still run under the hard deadline. Deferred and failing checks retain useful timing history; a new completed pass refreshes it. Estimates guide scheduling only and never count as passes. Use a narrower selection for feedback, `--force` to remeasure a stale estimate under the same deadline, or `--thorough` for full acceptance without duration deferral.
+
+To measure Rust coverage for a checkout, install the pinned compiler's optional
+tools with `rustup component add llvm-tools-preview`. Run
+`python tools/verify.py --measure-impact` once, or add
+`--only test_pdf_import,test_publication_receipts` to measure selected modules.
+On WSL, use the same options with `python tools/verify_wsl.py` after installing
+the component in the distribution. Collection builds a separate instrumented
+executable and runs the selected fixtures outside the quick budget. A successful
+collection replaces that checkout's previous measurements. The next default
+quick run compares edits with the measured source and prints the names of
+modules that exercised those functions. The JSON report also gives the matched
+source paths. Unmeasured checks keep their ordinary execution and cache rules.
+Use `--thorough` for full acceptance on the current build.
+
+In a scheduling test, a private copy of the native vector importer added one
+pixel to the height of an eight-point canvas. Eight measured modules covered
+185 Rust files on each host. Three workers ran all eight modules on the same
+already-built executable, alternating the two schedules in reverse order for
+the second pair. The existing geometry check caught the wrong height every
+time. With duration ordering, it reported the failure after 78.6 and 78.9
+seconds on Windows, and 26.0 and 30.3 seconds on WSL Linux. With coverage
+ordering, it reported after 9.4 and 9.3 seconds on Windows, and 1.3 and 2.3
+seconds on Linux. These timings start after compilation. A preliminary Linux
+batch also reported a busy publication receipt during simultaneous writes.
 
 The CLI is copied to an owned run directory so Python fixtures do not lock the developer's executable. Rust tests use Cargo's ordinary target directory. Changes to the original executable during a run invalidate acceptance. The owned CLI copy is removed after the run; if Windows retains a file lock, the report records its retained path without discarding completed test results.
 

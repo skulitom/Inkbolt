@@ -1,6 +1,7 @@
 """Verification must be fast without turning missing or stale checks into passes."""
 from contextlib import redirect_stdout, redirect_stderr
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+import gzip
 import io
 import json
 import os
@@ -16,6 +17,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import verify
 import verify_inputs as inputs
+import verify_impact as impact
 import verify_process as process
 
 
@@ -440,6 +442,44 @@ class VerificationTests(unittest.TestCase):
                 self.assertTrue(all(rows[name]['status'] == 'passed' for name in expected))
                 if deadline is not None:
                     self.assertEqual(rows['test_long']['status'], 'deferred')
+
+    def test_measured_functions_prioritize_only_matching_current_source_ranges(self):
+        source = self.write('src/brush.rs', 'before\nfirst\nmid\nsecond\nend\n')
+        original = source.read_text()
+        digest = verify.file_hash(source)
+        name = 'src/brush.rs'
+        record = dict(sources={name: dict(digest=digest, text=original,
+                                          spans=[[2, 2, ['test_first']], [4, 4, ['test_second']]])})
+        with gzip.open(self.root / impact.MAP, 'wt', encoding='utf-8') as stream:
+            json.dump(record, stream)
+        def matches():
+            return impact.likely_modules(self.root, self.root, {name: verify.file_hash(source) or '<missing>'})
+        self.assertEqual(matches(), {})
+        source.write_text(original.replace('second', 'corrected'))
+        self.assertEqual(matches(), {'test_second': [name]})
+        source.write_text(original.replace('first', 'inserted\nfirst'))
+        self.assertEqual(matches(), {'test_first': [name]})
+        source.unlink()
+        self.assertEqual(matches(), {'test_first': [name], 'test_second': [name]})
+        self.assertEqual(impact.likely_modules(self.root, self.root, {}), matches())
+        (self.root / impact.MAP).write_bytes(b'incomplete')
+        self.assertEqual(matches(), {})
+
+    def test_source_coverage_reorders_quick_work_without_dropping_any_checks(self):
+        previous = {name: dict(status='passed', seconds=seconds) for name, seconds in
+                    [('test_other', 20), ('test_hit', 5), ('test_edited', 4), ('test_retry', 3)]}
+        previous['test_retry'].update(status='failed', duration_hint_seconds=3)
+        def order(deadline):
+            launched = []
+            def worker(name):
+                launched.append(name)
+                return dict(status='passed', seconds=1)
+            with redirect_stdout(io.StringIO()):
+                rows = verify.schedule(previous, worker, 1, deadline, previous, {'tests/test_edited.py'}, {'test_hit'})
+            self.assertEqual(set(rows), set(previous))
+            return launched
+        self.assertEqual(order(time.monotonic() + 100), ['test_retry', 'test_edited', 'test_hit', 'test_other'])
+        self.assertEqual(order(None), ['test_other', 'test_hit', 'test_edited', 'test_retry'])
 
     def test_scheduler_skips_known_overrun_but_runs_fitting_and_unknown_checks(self):
         launched = []
@@ -947,8 +987,8 @@ class VerificationTests(unittest.TestCase):
         # The next window can expire before scheduling. Already completed
         # checks must remain reusable instead of becoming new pending work.
         schedule = verify.schedule
-        with patch.object(verify, 'schedule', side_effect=lambda names, worker, jobs, deadline, previous, changed:
-                          schedule(names, worker, jobs, time.monotonic() - 1, previous, changed)):
+        with patch.object(verify, 'schedule', side_effect=lambda names, worker, jobs, deadline, previous, changed, impact:
+                          schedule(names, worker, jobs, time.monotonic() - 1, previous, changed, impact)):
             self.assertEqual(self.mini_run([], fake, state), 2)
         saved = verify.load_state(state/'state.json')
         record = json.loads(Path(saved['latest_report']).read_text())

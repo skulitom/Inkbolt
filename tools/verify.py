@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verify_inputs import digest, environment_identity, fingerprints, snapshot
 from verify_process import run
 from verify_case import case_module
+import verify_impact
 
 ROOT = Path(__file__).resolve().parents[1]
 PY = [sys.executable, '-X', 'utf8']
@@ -205,7 +206,7 @@ def retain_duration(row, previous):
         row['duration_hint_seconds'] = hint
 
 
-def schedule(names, worker, jobs, deadline, previous, changed):
+def schedule(names, worker, jobs, deadline, previous, changed, impact=()):
     """Give quick feedback on changed fixtures and reserve time for long checks."""
     def priority(name):
         old = previous.get(name, {})
@@ -213,7 +214,7 @@ def schedule(names, worker, jobs, deadline, previous, changed):
         seconds = duration_hint(old) or (90 if is_rust_check(name) or name == 'test_jobs' else 5)
         failed = old.get('status') == 'failed'
         if deadline is not None:
-            return (not failed, not direct, -seconds, name)
+            return (not failed, not direct, (case_module(name) or name) not in impact, -seconds, name)
         return (-seconds, not failed, not direct, name)
     pending = sorted(names, key=priority)
     # With only one unchecked stage, a forecast reserve cannot free a worker
@@ -307,6 +308,12 @@ def verify(args, state, started, deadline):
     baseline = snapshot(ROOT)
     environment = environment_identity(ROOT)
     modules = sorted(p.stem for p in (ROOT / 'tests').glob('test_*.py'))
+    if args.measure_impact:
+        chosen = set(args.only.split(',')) if args.only else set(modules)
+        if not chosen.issubset(modules):
+            raise ValueError('Coverage measurement accepts complete, discovered Python module names')
+        return verify_impact.measure(ROOT, state, chosen, python_counts(modules), baseline, args.public,
+                                     run=run, checked_result=checked_result, snapshot=snapshot, file_hash=file_hash)
     cache = load_state(state / 'state.json')
     history = cache['checks']
     names = select(args, modules, history)
@@ -318,6 +325,11 @@ def verify(args, state, started, deadline):
     if not cache.get('files'):
         changed = set()  # A first run has no meaningful edit-priority baseline.
     before_exe = file_hash(EXE)
+    automatic = not (args.thorough or args.only or args.rust or args.rust_lib or args.last_failed)
+    impact = verify_impact.likely_modules(ROOT, state, baseline) if automatic else {}
+    impact = {name: paths for name, paths in impact.items() if name in names}
+    if impact:
+        print('Prioritizing measured Rust coverage in ' + ', '.join(impact) + '.', flush=True)
     if args.list:
         for name in sorted(selected):
             fingerprint = keys.get(name, keys['rust'])
@@ -414,7 +426,7 @@ def verify(args, state, started, deadline):
         # Explicit force permits a new timing measurement, still under the hard
         # quick deadline. Thorough mode has no deadline and never defers by hint.
         def run_tests(jobs):
-            return schedule(work, worker, jobs, deadline, {} if args.force else history, changed)
+            return schedule(work, worker, jobs, deadline, {} if args.force else history, changed, impact)
 
         if parallel_lint:
             # Python workers use the copied executable. Clippy can inspect the
@@ -449,7 +461,7 @@ def verify(args, state, started, deadline):
     deferred = sorted(n for n, row in rows.items() if row['status'] == 'deferred')
     code = 1 if failures or not stable else 2 if deferred else 0
     report = dict(version=1, mode='thorough' if args.thorough else 'quick', seconds=time.monotonic() - started,
-                  repository_guard=guard_policy,
+                  repository_guard=guard_policy, measured_rust_coverage=impact,
                   budget_seconds=None if args.thorough else args.budget, inputs_unchanged=stable,
                   input_fingerprint=digest(baseline), environment=environment, executable=binary,
                   checks=rows, failed=failures, deferred=deferred, outside_scope=excluded,
@@ -522,6 +534,7 @@ def verify(args, state, started, deadline):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--thorough', action='store_true', help='Rerun every check without cache reuse or the quick budget')
+    parser.add_argument('--measure-impact', action='store_true', help='Measure native functions exercised by Python modules for quick-test scheduling (optional one-time setup)')
     parser.add_argument('--public', action='store_true', help='Use the explicit public structural guard for clones/CI; private policy is not evaluated')
     parser.add_argument('--jobs', type=int, choices=range(1, 9),
                         help='Concurrent stages (default: up to 4, or 6 for quick Windows runs with 12+ logical CPUs)')
@@ -546,6 +559,8 @@ def parse_args(argv=None):
         parser.error('Rust selectors require a non-option test filter')
     if args.thorough and (args.only or rust_filter or args.last_failed or args.force or args.budget != 180):
         parser.error('--thorough always runs every check; selection/cache/budget options are quick-only')
+    if args.measure_impact and (args.thorough or rust_filter or args.last_failed or args.force or args.list or args.report or args.budget != 180):
+        parser.error('--measure-impact accepts --only with whole module names and the applicable guard mode')
     if args.last_failed and (args.only or rust_filter):
         parser.error('--last-failed cannot be combined with another selector')
     return args

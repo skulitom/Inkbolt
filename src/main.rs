@@ -172,10 +172,10 @@ fn start(result_only: &mut bool) -> Result<Option<Value>, Error> {
     run(args, workspace.as_ref()).map(Some)
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     let mut result_only = false;
     let (value, code) = match start(&mut result_only) {
-        Ok(None) => return,
+        Ok(None) => return std::process::ExitCode::SUCCESS,
         Ok(Some(result)) if result_only => (result, 0),
         Ok(Some(result)) => (json!({"ok": true, "result": result}), 0),
         Err(error) => (json!({"ok": false, "error": error}), 1),
@@ -186,7 +186,7 @@ fn main() {
         writeln!(std::io::stdout().lock(), "{value}")
     };
     if written.is_err() {
-        std::process::exit(1);
+        return std::process::ExitCode::FAILURE;
     }
-    std::process::exit(code);
+    std::process::ExitCode::from(code)
 }
