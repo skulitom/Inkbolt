@@ -2,6 +2,7 @@
 
 import base64
 import copy
+import shutil
 import unittest
 
 from cmyk_fixtures import cmyk_profile
@@ -9,6 +10,7 @@ from native_vector_fixture import pdf
 from pdf_reader import Pdf
 from test_device_color_cli import gray_profile
 from test_ink_delivery_cli import painted
+from test_pdf_blends_cli import poppler_rgb
 import test_pdf_import as pages
 from test_profiles_cli import linear_profile
 
@@ -46,6 +48,25 @@ def spot_objects(raw, values, program, group=b''):
     return table
 
 
+def blended_page(mode=b'Multiply', *, grouped=True, calibrated_page=True):
+    group = b'/Group << /S /Transparency /CS [/ICCBased 5 0 R] /I true >>'
+    ink = b'/ColorSpace << /Ink [/ICCBased 5 0 R] >>'
+    background = b'/Ink cs .62 .17 .77 scn 0 0 48 40 re f '
+    front = b'/Front gs /Ink cs .31 .65 .23 scn 8 7 26 22 re f'
+    resources = b'<< ' + ink + b' /ExtGState << /Front << /BM /' + mode + b' /ca .625 >> >> >>'
+    if grouped:
+        table = pages.page_objects(
+            b'/Ink cs .13 .74 .53 scn 0 0 48 40 re f /Layer gs /Art Do',
+            fields=group if calibrated_page else b'',
+            resources=b'<< ' + ink + b' /ExtGState << /Layer << /BM /Screen /ca .7 >> >> /XObject << /Art 6 0 R >> >>')
+        table[6] = pages.stream(background + front,
+                                b'/Subtype /Form /BBox [3 2 43 37] ' + group + b' /Resources ' + resources)
+    else:
+        table = pages.page_objects(background + front, fields=group, resources=resources)
+    table[5] = pages.stream(linear_profile(gamma=1), b'/N 3 /Alternate /DeviceRGB')
+    return pdf(table)
+
+
 class ProfiledPdf(unittest.TestCase):
     setUp = pages.EditablePdfPage.setUp
     invoke = pages.EditablePdfPage.invoke
@@ -54,6 +75,73 @@ class ProfiledPdf(unittest.TestCase):
 
     def export(self, doc, options):
         return self.invoke(dict(command='document.export', format='pdf', document=doc, pdf_options=options))
+
+    def test_calibrated_path_and_group_keep_independent_blends_and_opacities(self):
+        opened = self.read(blended_page())
+        doc, options = opened['document'], opened['page']['pdf_options']
+        foreground, = [i for i in doc['items'] if i.get('blend') == 'multiply']
+        group, = [i for i in doc['items'] if i.get('blend') == 'screen']
+        self.assertEqual((group['opacity'], group['pdf_blending_profile']), (.7, doc['output_profile']))
+        self.assertTrue(group['clip']['pdf_form_box'])
+        fill = foreground['content']['fill']
+        self.assertEqual(fill['opacity'], .625)
+        self.assertEqual(doc['swatches'][fill['swatch']]['definition']['color']['components'], [.31, .65, .23])
+        edited = self.edit(doc, [dict(op='properties', id=foreground['id'], blend='difference', opacity=.5)])
+        delivery = self.export(edited, options)
+        self.assertEqual(delivery['pdf']['blend_modes'], ['Difference', 'Screen'])
+        reader = Pdf(delivery)
+        clipped, = [o for o in reader.objects.values() if isinstance(o, dict)
+                    and o.get('Subtype') == 'Form' and o.get('BBox') == [3, 3, 43, 38]]
+        self.assertEqual(clipped['Group']['CS'], reader.pages[0]['Group']['CS'])
+        paint = painted(reader)[-1]
+        self.assertEqual((paint['state']['BM'], paint['state']['ca'], paint['values']),
+                         ('Difference', .3125, [.31, .65, .23]))
+        reopened = self.read(reader.data)['document']
+        self.assertEqual(reopened['swatches'], doc['swatches'])
+        self.assertEqual(reopened['output_profile'], doc['output_profile'])
+        self.assertIn('enclosing RGB blending profile',
+                      self.read(blended_page(calibrated_page=False), 1)['message'])
+
+    def test_color_dodge_preserves_profiled_palette_bytes_and_fractional_operands(self):
+        profile = linear_profile(gamma=1)
+        table = pages.page_objects(
+            b'/Ink cs .1234 .625 .9 scn 0 0 48 40 re f /Dodge gs /Palette cs 0 scn 0 0 32 40 re f',
+            fields=b'/Group << /S /Transparency /CS [/ICCBased 5 0 R] >>',
+            resources=(b'<< /ColorSpace << /Ink [/ICCBased 5 0 R] '
+                       b'/Palette [/Indexed [/ICCBased 5 0 R] 0 <01feff>] >> '
+                       b'/ExtGState << /Dodge << /BM /ColorDodge >> >> >>'))
+        table[1] = table[1].replace(b'/Catalog', b'/Catalog /Version /2.0')
+        table[5] = pages.stream(profile, b'/N 3')
+        opened = self.read(pdf(table))
+        reader = Pdf(self.export(opened['document'], opened['page']['pdf_options']))
+        back, front = painted(reader)
+        self.assertEqual(back['values'], [.1234, .625, .9])
+        self.assertEqual(back['space'][0], 'ICCBased')
+        self.assertEqual(front['space'], ['Indexed', back['space'], 0, bytes([1, 254, 255])])
+        self.assertEqual(reader.streams[back['space'][1]], profile)
+        self.assertEqual((front['state']['BM'], front['values']), ('ColorDodge', [0]))
+        self.assertEqual(self.read(reader.data)['document']['swatches'], opened['document']['swatches'])
+
+    @unittest.skipUnless(shutil.which('pdftoppm'), 'calibrated PDF pixel comparison requires pdftoppm')
+    def test_calibrated_blends_match_independently_drawn_paths_and_clipped_groups(self):
+        for grouped in (False, True):
+            with self.subTest(grouped=grouped):
+                source = blended_page(grouped=grouped)
+                opened = self.read(source)
+                options = opened['page']['pdf_options']
+                doc = opened['document']
+                foreground, = [i for i in doc['items'] if i.get('blend') == 'multiply']
+                edited = self.edit(doc, [dict(op='properties', id=foreground['id'], blend='difference')])
+                edited_pdf = Pdf(self.export(edited, options)).data
+                reference = blended_page(b'Difference', grouped=grouped)
+                again = self.read(edited_pdf)
+                repeat = Pdf(self.export(again['document'], again['page']['pdf_options'])).data
+                original_pixels = poppler_rgb(source, 144, 96, 80)
+                edited_pixels = poppler_rgb(reference, 144, 96, 80)
+                self.assertNotEqual(original_pixels, edited_pixels)
+                self.assertEqual(poppler_rgb(Pdf(self.export(doc, options)).data, 144, 96, 80), original_pixels)
+                self.assertEqual(poppler_rgb(edited_pdf, 144, 96, 80), edited_pixels)
+                self.assertEqual(poppler_rgb(repeat, 144, 96, 80), edited_pixels)
 
     def test_rgb_page_blending_and_scoped_defaults_survive_placement_and_tint_edits(self):
         blend = linear_profile(gamma=1)

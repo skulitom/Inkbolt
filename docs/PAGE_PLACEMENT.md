@@ -59,8 +59,8 @@ page without a blending group paints through its clip onto the sheet. An
 isolated form with an explicit DeviceRGB or DeviceCMYK blending space
 retains that space. [Editing registration marks](PDF.md#editing-registration-marks)
 
-On a native-ink sheet, an axis-aligned DeviceCMYK frame can use the PDF
-form's bounding box for its crop. An additional clip applied by the editor
+On a native-ink sheet, an axis-aligned DeviceCMYK or calibrated RGB frame
+can use the PDF form's bounding box for its crop. An additional clip applied by the editor
 still cuts the artwork inside that box. When Inkbolt reopens the delivered
 sheet, `clip.pdf_form_box` identifies the original boundary on the isolated
 group. Oblique frames and sheets that require knockout or external backdrop

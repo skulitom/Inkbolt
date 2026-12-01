@@ -604,26 +604,20 @@ impl<'a> Drawing<'a> {
             Content::Text { frame } => (Some(&frame.style.fill), &state.space),
             _ => (None, &state.space),
         };
-        if self.blend_profile.is_some() {
-            if blend != BlendMode::Normal {
-                return Err(unsupported(
-                    "Editable calibrated PDF pages require normal blending",
-                ));
-            }
-            if let Some(crate::paint::Paint::Named(r)) = paint
-                && matches!(
-                    self.swatches[&r.swatch].definition,
-                    crate::swatches::Definition::Process {
-                        color: crate::swatches::Process::Cmyk { .. }
-                    } | crate::swatches::Definition::Spot {
-                        alternate: crate::swatches::Process::Cmyk { .. }
-                    }
-                )
-            {
-                return Err(unsupported(
-                    "CMYK colors on a calibrated RGB page require an explicit source profile",
-                ));
-            }
+        if self.blend_profile.is_some()
+            && let Some(crate::paint::Paint::Named(r)) = paint
+            && matches!(
+                self.swatches[&r.swatch].definition,
+                crate::swatches::Definition::Process {
+                    color: crate::swatches::Process::Cmyk { .. }
+                } | crate::swatches::Definition::Spot {
+                    alternate: crate::swatches::Process::Cmyk { .. }
+                }
+            )
+        {
+            return Err(unsupported(
+                "CMYK colors on a calibrated RGB page require an explicit source profile",
+            ));
         }
         let registration = matches!(paint, Some(crate::paint::Paint::Registration(_)));
         self.used_registration |= registration;
@@ -961,6 +955,16 @@ impl<'a> Drawing<'a> {
             && state.mask_source == Some(crate::artwork_masks::Mode::Alpha)
             && state.blend != BlendMode::Normal;
         next.calibrated_blend = self.blend_profile.is_some();
+        if is_group == Some(true)
+            && state.mask_source.is_none()
+            && state.blend != BlendMode::Normal
+            && enclosing.is_none()
+            && self.blend_profile.is_some()
+        {
+            return Err(unsupported(
+                "A calibrated PDF form with an invocation blend requires an enclosing RGB blending profile",
+            ));
+        }
         if is_group == Some(false) && state.blend != BlendMode::Normal {
             return Err(unsupported(
                 "A nonisolated PDF transparency group with an invocation blend cannot be represented",
@@ -1004,7 +1008,8 @@ impl<'a> Drawing<'a> {
         if let Some(group) = group.filter(|g| g.isolated) {
             let item = self.document.items.last_mut().expect("isolated PDF group");
             item.pdf_device_blending_space = group.device;
-            if group.device == Some(crate::vector_canvas::ProcessSpace::Cmyk)
+            if (group.device == Some(crate::vector_canvas::ProcessSpace::Cmyk)
+                || group.profile.is_some())
                 && let Some(clip) = &mut item.clip
             {
                 clip.pdf_form_box = true;

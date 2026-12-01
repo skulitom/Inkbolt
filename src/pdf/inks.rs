@@ -165,6 +165,8 @@ pub(super) fn paint(
     writer: &mut Writer,
     stream: &mut Stream,
     reference: &Reference,
+    opacity: f64,
+    blend: BlendMode,
 ) -> Result<(), Error> {
     if !writer.native_inks {
         return Err(Error::new(
@@ -186,7 +188,9 @@ pub(super) fn paint(
         ));
     }
     let overprint = !p.overprint.is_knockout();
-    writer.page_requires_backdrop |= p.opacity != 1.0 || overprint;
+    let opacity = p.opacity * opacity;
+    let blend = writer.blend_state(blend, opacity)?;
+    writer.page_requires_backdrop |= overprint;
     let mode = usize::from(p.overprint == Overprint::PreserveNonzero);
     let (intent, black_point) = match p.color {
         Process::Device {
@@ -199,7 +203,7 @@ pub(super) fn paint(
         }
         _ => ("", ""),
     };
-    let gs = writer.add(format!("<< /Type /ExtGState /ca {} /CA {} /BM /Normal /SMask /None /OP {overprint} /op {overprint} /OPM {mode}{intent}{black_point} >>", number(p.opacity)?, number(p.opacity)?))?;
+    let gs = writer.add(format!("<< /Type /ExtGState /ca {} /CA {} /BM /{blend} /SMask /None /OP {overprint} /op {overprint} /OPM {mode}{intent}{black_point} >>", number(opacity)?, number(opacity)?))?;
     // A reader can construct the color transform at cs. Retain that state
     // separately when the source changes rendering intent before painting.
     if let Some(policy) = reference.pdf_selection_policy {
@@ -256,14 +260,35 @@ pub(super) fn paint(
                 .content
                 .push_str(&format!("{} k\n", numbers(&values)?)),
             Process::Lab { .. } | Process::Device { .. } => {
+                // A decimal operand one level below its palette byte can reverse
+                // a color-dodge endpoint. Keep exact RGB bytes with their ICC base.
+                let indexed = writer.blend_space.is_some()
+                    && writer.page_uses_blends
+                    && matches!(&p.color, Process::Device { encoding, .. } if encoding.space == crate::profiles::device::Space::Rgb)
+                    && values
+                        .iter()
+                        .all(|&v| f64::from((v * 255.).round() as u8) / 255. == v);
+                let space = if indexed {
+                    let bytes = values
+                        .iter()
+                        .map(|v| (v * 255.).round() as u8)
+                        .collect::<Vec<_>>();
+                    format!("[/Indexed {space} 0 <{}>]", crate::render::hex(&bytes))
+                } else {
+                    space
+                };
                 let resource = writer.add(space)?;
                 stream.use_resource("ColorSpace", resource, "cs");
                 if reference.pdf_selection_policy.is_some() {
                     stream.use_resource("ExtGState", gs, "gs");
                 }
-                stream
-                    .content
-                    .push_str(&format!("{} scn\n", numbers(&values)?));
+                if indexed {
+                    stream.content.push_str("0 scn\n");
+                } else {
+                    stream
+                        .content
+                        .push_str(&format!("{} scn\n", numbers(&values)?));
+                }
             }
         }
     }

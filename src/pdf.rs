@@ -141,6 +141,15 @@ struct Writer {
     reader_black_point: bool,
 }
 impl Writer {
+    fn blend_state(&mut self, mode: BlendMode, opacity: f64) -> Result<&'static str, Error> {
+        let name = blend_name(mode)
+            .ok_or_else(|| unsupported("Blend mode has no standard PDF equivalent"))?;
+        if mode != BlendMode::Normal {
+            self.non_normal_modes.insert(name);
+        }
+        self.page_requires_backdrop |= opacity != 1.0 || mode != BlendMode::Normal;
+        Ok(name)
+    }
     fn use_rgb_blending(&mut self, profile: &crate::profiles::Profile) -> Result<bool, Error> {
         let encoding = crate::profiles::rgb_blending_endpoint(profile)?;
         let space = inks::device_space(self, &encoding)?;
@@ -493,12 +502,7 @@ fn graphics_state(
     opacity: f64,
     mode: BlendMode,
 ) -> Result<(), Error> {
-    let name =
-        blend_name(mode).ok_or_else(|| unsupported("Blend mode has no standard PDF equivalent"))?;
-    if mode != BlendMode::Normal {
-        writer.non_normal_modes.insert(name);
-    }
-    writer.page_requires_backdrop |= opacity != 1.0 || mode != BlendMode::Normal;
+    let name = writer.blend_state(mode, opacity)?;
     let id = writer.add(format!(
         "<< /Type /ExtGState /ca {} /CA {} /BM /{name} /SMask /None /OP false /op false /OPM 0 >>",
         number(opacity)?,
@@ -716,9 +720,19 @@ fn gradient_shading(
 }
 
 fn flat_paint(writer: &mut Writer, stream: &mut Stream, paint: &Paint) -> Result<(), Error> {
+    flat_paint_state(writer, stream, paint, 1., BlendMode::Normal)
+}
+
+fn flat_paint_state(
+    writer: &mut Writer,
+    stream: &mut Stream,
+    paint: &Paint,
+    opacity: f64,
+    blend: BlendMode,
+) -> Result<(), Error> {
     match paint {
         Paint::Solid(color) => {
-            graphics_state(writer, stream, color[3] as f64 / 255.0, BlendMode::Normal)?;
+            graphics_state(writer, stream, f64::from(color[3]) / 255.0 * opacity, blend)?;
             let [r, g, b, _] = *color;
             if writer.page_uses_blends && stream.mask_mode.is_none() {
                 // A reader truncating a decimal RGB operand by one byte level
@@ -732,11 +746,11 @@ fn flat_paint(writer: &mut Writer, stream: &mut Stream, paint: &Paint) -> Result
             }
         }
         Paint::Precise(color) => {
-            graphics_state(writer, stream, color.rgba[3], BlendMode::Normal)?;
+            graphics_state(writer, stream, color.rgba[3] * opacity, blend)?;
             let [r, g, b, _] = color.rgba;
             stream.solid_color([r, g, b])?;
         }
-        Paint::Named(reference) => inks::paint(writer, stream, reference)?,
+        Paint::Named(reference) => inks::paint(writer, stream, reference, opacity, blend)?,
         Paint::Registration(r) => {
             if !writer.native_inks || stream.mask_mode.is_some() {
                 return Err(unsupported(
@@ -845,7 +859,12 @@ fn image(
     Ok(())
 }
 
-fn preflight(document: &Document, display_blends: bool, native_cmyk: bool) -> Result<(), Error> {
+fn preflight(
+    document: &Document,
+    display_blends: bool,
+    native_inks: bool,
+    native_cmyk: bool,
+) -> Result<(), Error> {
     let mut stroke_commands = 0;
     // Validate each page's inputs here, including hidden items. The writer
     // charges only painted copies to the cumulative delivery budget.
@@ -874,7 +893,20 @@ fn preflight(document: &Document, display_blends: bool, native_cmyk: bool) -> Re
             && !display_blends
             && crate::artwork_masks::source_owner(document, i)?.is_none()
         {
-            return Err(unsupported("Non-normal vector PDF blending requires display color with the working RGB blending space").at_item(&item.id));
+            let calibrated = if has_declared_blending {
+                scene::ancestors(document, i)?
+                    .into_iter()
+                    .map(|p| &document.items[p])
+                    .find(|group| group.has_pdf_blending_space())
+                    .map_or(document.output_profile.is_some(), |group| {
+                        group.pdf_blending_profile.is_some()
+                    })
+            } else {
+                document.output_profile.is_some()
+            };
+            if !native_inks || !calibrated {
+                return Err(unsupported("Non-normal vector PDF blending requires working RGB display or a calibrated RGB ink blending space").at_item(&item.id));
+            }
         }
         if item.content.is_knockout() && !(display_blends || native_cmyk) {
             return Err(unsupported("Vector PDF knockout groups require working-RGB display or native CMYK page blending").at_item(&item.id));
@@ -1006,8 +1038,10 @@ fn item_clip(
     Ok(())
 }
 
-fn process_form_box(item: &Item, world: Matrix, page: &Document) -> Result<Option<String>, Error> {
-    if item.pdf_device_blending_space != Some(crate::vector_canvas::ProcessSpace::Cmyk) {
+fn ink_form_box(item: &Item, world: Matrix, page: &Document) -> Result<Option<String>, Error> {
+    if item.pdf_device_blending_space != Some(crate::vector_canvas::ProcessSpace::Cmyk)
+        && item.pdf_blending_profile.is_none()
+    {
         return Ok(None);
     }
     let (points, matrix) = match &item.content {
@@ -1379,7 +1413,17 @@ fn items(
                     ..
                 }
             );
+        let calibrated_fill = writer.native_inks
+            && writer.blend_space.is_some()
+            && output.mask_mode.is_none()
+            && item.blend != BlendMode::Normal
+            && !item.has_pdf_blending_space()
+            && item.mask.is_none()
+            && item.artwork_mask.is_none()
+            && knockout_group.is_none()
+            && union.is_none();
         if (precise_scalar_fill
+            || calibrated_fill
             || direct_masked_fill
             || artwork_state.is_some_and(|s| s.source_to_sheet.is_some()))
             && artwork::uniform_fill(
@@ -1439,8 +1483,8 @@ fn items(
         };
         stream.ink_entry = item_entry.map(ink_backdrop::Entry::new);
         let profiled_paints_before = writer.profiled_paints;
-        // A placed CMYK page is a form with its own crop. For a rectangular
-        // crop in sheet coordinates, let the form's BBox clip it exactly once.
+        // A form's original rectangular boundary clips its transparency buffer.
+        // A path clip inside a page-sized buffer can change edge coverage.
         // Knockout footprint streams and the sole-page fast path keep their clips.
         let form_box = if writer.native_inks
             && stream.mask_mode.is_none()
@@ -1448,7 +1492,7 @@ fn items(
             && writer.form_depths.is_none()
             && writer.form_visits.is_none()
         {
-            process_form_box(item, world, document)?
+            ink_form_box(item, world, document)?
         } else {
             None
         };
@@ -1505,6 +1549,7 @@ fn items(
             }
         );
         let native_ink_leaf = writer.native_inks
+            && item.blend == BlendMode::Normal
             && stream.mask_mode.is_none()
             && !item.content.is_container()
             && knockout_group.is_none();
@@ -1826,6 +1871,7 @@ pub fn export_controlled(
         preflight(
             page,
             !native_inks && working_blend_space,
+            native_inks,
             native_inks && !ungrouped_page && writer.blend_space.is_none(),
         )?;
         let external = backdrop::needed(page)?;

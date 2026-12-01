@@ -98,7 +98,7 @@ pub(super) fn paint(
         let backdrop = snapshot(writer, Some(entry.form), stream)?;
         let mut ink = Stream::default();
         ink.use_resource("XObject", backdrop, "Do");
-        inks::paint(writer, &mut ink, &solid)?;
+        inks::paint(writer, &mut ink, &solid, 1., BlendMode::Normal)?;
         writer.charge_commands(1)?;
         ink.content
             .push_str(&format!("{} re f\n", writer.page_bbox));

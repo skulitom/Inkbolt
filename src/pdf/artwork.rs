@@ -420,11 +420,11 @@ pub(super) fn uniform_fill(
     else {
         return Ok(false);
     };
-    let [r, g, b, alpha] = match paint {
-        Paint::Precise(p) => p.rgba,
-        Paint::Solid(color) => color.map(|v| f64::from(v) / 255.),
+    match paint {
+        Paint::Solid(_) | Paint::Precise(_) => {}
+        Paint::Named(_) if writer.native_inks && stream.mask_mode.is_none() => {}
         _ => return Ok(false),
-    };
+    }
     // Each scalar paint sets its own blend, opacity and mask. Saving and
     // restoring that state around an unclipped fill can change the coverage
     // of a nested Difference group in print readers. A path clip stays local.
@@ -434,11 +434,11 @@ pub(super) fn uniform_fill(
         item_clip(writer, stream, item, world, false)?;
     }
     let opacity = if mask.is_some() {
-        alpha
+        1.
     } else {
-        alpha * item.opacity * item.fill_opacity
+        item.opacity * item.fill_opacity
     };
-    graphics_state(writer, stream, opacity, item.blend)?;
+    flat_paint_state(writer, stream, paint, opacity, item.blend)?;
     let mut path_matrix = world;
     if let Some(mask) = mask {
         if let Some(matrix) = mask.source_to_sheet {
@@ -450,7 +450,6 @@ pub(super) fn uniform_fill(
         stream.use_resource("ExtGState", mask.paint, "gs");
         writer.page_requires_backdrop |= stream.mask_mode.is_none();
     }
-    stream.solid_color([r, g, b])?;
     stream.path(writer, geometry, path_matrix)?;
     stream.content.push_str(if *fill_rule == FillRule::EvenOdd {
         "f*\n"

@@ -389,7 +389,7 @@ group. The `fill` operation can change `opacity` independently of a spot's
 `tint`. For a faded form, use the `properties` operation on the recovered
 group. Its opacity applies once to the combined artwork, including where
 children overlap. Isolated and nonisolated groups retain their mode and
-clipping. Native inks require normal blending. A DeviceCMYK page group can
+clipping. DeviceCMYK page groups require normal blending. They can
 combine DeviceRGB fills with process and spot artwork. The import receipt
 reports `page.device_rgb_in_cmyk_group` and supplies the PDF export options.
 Unsupported color combinations, knockout groups, conflicting plate
@@ -600,8 +600,8 @@ differ from the calibrated PDF where translucent colors overlap.
 A resource dictionary's `DefaultRGB` sets the source profile for RGB fills,
 RGB-based palette entries and RGB spot alternates painted within its scope.
 The profile and original component values stay editable. A nonisolated form
-that changes the enclosing profile, a non-normal blend in a calibrated group,
-and images that need a different RGB sample profile produce a refusal.
+that changes the enclosing profile and images that need a different RGB sample
+profile produce a refusal.
 [PDF transparency groups](https://pdf-issues.pdfa.org/32000-2-2020/clause11.html)
 
 If the source paints in DeviceRGB without a default profile, the caller's
@@ -632,6 +632,33 @@ GPT-6.1 Sol took 22 calls and 90 seconds. Each model ran this task once.
 
 The verification manifest for `c8c4114` has SHA-256
 `8065928f5f2fb2b65bc2ed9ab717b66612e2edefeeda15a87d15d4970e1e8def`.
+
+#### Edit a blend on a calibrated RGB page
+
+On source builds after v0.87.0, `pdf.import` retains a path's blend mode and
+the blend applied to an isolated form. Pass the import result's
+`page.pdf_options` to `document.export` to preserve the page profile, source
+swatches and their rendering policies. To change the interaction with the
+background, apply a `properties` operation with the path or group ID and
+the new `blend`. On a clipped group, the group opacity and form boundary
+apply once to the assembled children. A blend on a calibrated form's
+invocation requires a calibrated parent blending space.
+
+Two paths on a linear RGB page and a clipped group over a third color were
+tested with Multiply, Difference, and an edit to Screen. MuPDF, Poppler and
+Ghostscript each matched the independently drawn reference at 72, 144 and
+288 dpi before the edit, after the edit and after reopening the edited file.
+All 108 comparisons were pixel-identical.
+
+Windows and Linux now reopen and export 207 of the 256 synthetic archive
+pages. The default profile handles 179. Another 28 require `large_vector`.
+The ten newly admitted pages include a sheet exercising all 16 standard
+blend modes and six sheets with nested masks. Each page completed three
+import/export cycles on both platforms. The first and third exports matched
+their sources in all 180 render comparisons. The six masked sheets gain
+editable groups on repeated export. Keep the editable snapshot for continuing
+revisions. Three related pages still stop on unsupported mask composition
+and two on gradient color policy.
 
 ### Editable vector soft masks on print pages
 
@@ -1601,9 +1628,10 @@ The supported modes are normal, multiply, screen, darken, lighten, color burn,
 color dodge, overlay, hard light, soft light, difference, exclusion, hue,
 saturation, color and luminosity. `capabilities.pdf.display_blend_modes` lists
 the request values. `pdf.blend_modes` identifies the non-normal PDF operators
-actually used. The page can use default DeviceRGB or the exact working sRGB
-profile. Other blending profiles and native ink delivery reject non-normal
-vector blends. For marks and blends on the same page, follow the [full-bleed paper rules](#crop-and-registration-marks).
+actually used. Display delivery supports DeviceRGB and the working sRGB
+profile. In native-ink delivery, a page or enclosing group with an explicit
+RGB blending profile can preserve these same modes. A group’s invocation
+blends in its parent’s color space. DeviceCMYK blending requires Normal. For marks and blends on the same page, follow the [full-bleed paper rules](#crop-and-registration-marks).
 
 On a page with blending, Inkbolt writes solid 8-bit path colors as exact RGB
 bytes in indexed PDF color spaces. This keeps adjacent source colors distinct
