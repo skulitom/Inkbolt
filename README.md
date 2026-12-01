@@ -34,6 +34,14 @@ inkbolt --workspace PATH_TO_EXISTING_FOLDER mcp --tools essentials
 The agent starts with ten tools and can look up editing commands as it works.
 A desktop extension is also available for Windows. [Installation and client setup](docs/INSTALLATION.md) · [First vector edit](docs/AGENT_DISCOVERY.md#vector-quickstart)
 
+In Claude Code, the plugin starts Inkbolt in the project folder and adds a graphics skill.
+Put the release binary on your PATH, then run:
+
+```text
+claude plugin marketplace add skulitom/Inkbolt
+claude plugin install inkbolt@inkbolt
+```
+
 Already have an SVG? This example moves one path inside a group, leaves its
 sibling in place and saves both an editable SVG and a PNG preview. It runs
 with the v0.86.0 download. [Move one object in an SVG](docs/SVG_EDIT_EXAMPLE.md)
