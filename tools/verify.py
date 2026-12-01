@@ -331,12 +331,16 @@ def verify(args, state, started, deadline):
     if impact:
         print('Prioritizing measured Rust coverage in ' + ', '.join(impact) + '.', flush=True)
     if args.list:
+        build_current = (before_exe is not None and before_exe == cache.get('executable')
+                         and reusable(history.get('build', {}), keys['build']))
         for name in sorted(selected):
             fingerprint = keys.get(name, keys['rust'])
             if name.startswith(('test_', 'rust')):
                 fingerprint = test_key(keys, name, before_exe)
             old = history.get(name, {})
             status = 'reusable' if not (args.thorough or args.force) and name != 'guard' and reusable(old, fingerprint) else 'run'
+            if status == 'reusable' and name.startswith('test_') and not build_current:
+                status = 'reusable if rebuilt executable matches'
             print(f'{status}: {name}')
         print(f'{len(excluded)} checks outside requested scope. No checks executed.')
         return 0

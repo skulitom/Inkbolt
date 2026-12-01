@@ -16,8 +16,8 @@ class CliTests(unittest.TestCase):
         return process.returncode, json.loads(process.stdout)
 
     def test_examples_and_validation(self):
-        for name, kind in [("create-vector.json", "vector"), ("create-raster.json", "raster")]:
-            code, response = self.invoke(b"", str(ROOT / "examples" / name))
+        for path, kind in [("examples/create-vector.json", "vector"), ("examples/create-raster.json", "raster")]:
+            code, response = self.invoke(b"", str(ROOT / path))
             self.assertEqual(code, 0)
             self.assertEqual(response["result"]["kind"], kind)
             code, validated = self.invoke(json.dumps({"command": "document.validate", "document": response["result"]}).encode())

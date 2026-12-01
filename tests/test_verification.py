@@ -157,6 +157,35 @@ class VerificationTests(unittest.TestCase):
         self.write('examples/fixture.rgba8', 'fixture')
         self.assertIn('examples/fixture.rgba8', inputs.python_closure(self.root, 'tests/test_one.py', self.files()))
 
+    def test_examples_and_workflows_bind_their_readers_and_the_rebuilt_executable(self):
+        self.write('examples/sample.py', 'from example_helper import v')
+        self.write('examples/example_helper.py', 'v=1')
+        self.write('tests/test_literal.py', "path=ROOT/'examples/sample.py'")
+        self.write('.github/workflows/ci.yml', 'name: first')
+        self.write('tests/test_script.py', "path=ROOT/'examples'/script_name")
+        self.write('tests/test_ci.py', "path=ROOT/'.github/workflows/ci.yml'")
+        self.write('tests/test_other.py', 'v=1')
+        names = ['test_script', 'test_literal', 'test_ci', 'test_other']
+        def keys():
+            return inputs.fingerprints(self.root, self.files(), 'env', names)
+        before = keys()
+        self.write('examples/example_helper.py', 'v=2')
+        example = keys()
+        self.assertNotEqual(before['build'], example['build'])
+        self.assertNotEqual(before['test_script'], example['test_script'])
+        self.assertNotEqual(before['test_literal'], example['test_literal'])
+        self.assertEqual(before['test_ci'], example['test_ci'])
+        self.assertEqual(verify.test_key(before, 'test_other', 'same'),
+                         verify.test_key(example, 'test_other', 'same'))
+        self.assertNotEqual(verify.test_key(before, 'test_other', 'old binary'),
+                            verify.test_key(example, 'test_other', 'new binary'))
+        self.write('.github/workflows/ci.yml', 'name: second')
+        workflow = keys()
+        self.assertNotEqual(example['test_ci'], workflow['test_ci'])
+        self.assertEqual(example['test_other'], workflow['test_other'])
+        (self.root/'examples/sample.py').unlink()
+        self.assertNotEqual(workflow['test_script'], keys()['test_script'])
+
     def test_generated_limits_reference_invalidates_compiled_tests(self):
         self.write('src/limits.rs', 'include_str!("../docs/LIMITS.md")')
         self.write('docs/LIMITS.md', 'original reference')

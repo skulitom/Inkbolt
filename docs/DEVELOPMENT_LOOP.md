@@ -185,6 +185,19 @@ Pass reuse binds to raw candidate bytes, local Python import closures and refere
 
 Every Rust source change conservatively invalidates the full Rust stage and all Python engine checks. There is no claim that an unmeasured function-level impact map can prove other fixtures irrelevant. For a small engine edit use the relevant `--rust` and `--only` selectors, then complete broad acceptance at the milestone. Python/helper-only edits automatically invalidate dependent modules through their transitive imports. Ordinary unrelated Markdown edits keep engine passes, except for fixtures that read those files or enumerate the repository. For example, a README edit reruns benchmark capture checks that inventory the checkout. The independent typography and layout-variant checks can reuse their previous passes. Editing the corresponding judge or engine invalidates those passes. `--force` is available when investigating external conditions the fingerprint cannot observe.
 
+Changing a runnable JSON or Python example, or a hosted CI workflow, runs
+the Cargo checks and the Python fixtures that read that file or inventory
+the checkout. A fixture that selects a filename from the examples or workflows
+directory depends on the directory's contents. If Cargo embeds the edited
+example, the rebuilt executable changes and all CLI fixtures run again.
+`--list` marks potential reuse as conditional while a rebuild is pending.
+
+A Windows and WSL trial selected the handoff example and two unrelated checks.
+Breaking the example produced its expected failure in 43 and 24 seconds,
+respectively. Both hosts reused the two unrelated passes. After repair,
+`--last-failed` passed in 25 and 18 seconds. Changing the embedded snapshot
+example rebuilt the executable and reran all three checks in 88 and 82 seconds.
+
 For focused checks, the verifier indexes repository file names once and reads
 only the Python modules reachable from the selected tests when calculating
 fingerprints. A dynamic dependency still binds the check to every repository

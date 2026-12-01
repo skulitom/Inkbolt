@@ -179,17 +179,18 @@ class EditingCliTests(unittest.TestCase):
         import sys
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            examples = root / 'examples'
-            examples.mkdir()
-            for name in ('inkbolt_binary.py', 'render_example.py', 'edit-vector.json', 'edit-raster.json'):
-                shutil.copyfile(ROOT / 'examples' / name, examples / name)
+            script = root / 'examples/render_example.py'
+            script.parent.mkdir()
+            for path in ('examples/inkbolt_binary.py', 'examples/render_example.py',
+                         'examples/edit-vector.json', 'examples/edit-raster.json'):
+                shutil.copyfile(ROOT / path, root / path)
             by_path = dict(os.environ)
             by_path.pop('INKBOLT_EXE', None)
             by_path['PATH'] = str(EXE.parent) + os.pathsep + by_path.get('PATH', '')
             for mode, env in [('selected', dict(os.environ, INKBOLT_EXE=str(EXE))), ('path', by_path)]:
                 with self.subTest(mode=mode):
                     output = root / mode
-                    command = [sys.executable, str(examples / 'render_example.py'), '--output-dir', str(output)]
+                    command = [sys.executable, str(script), '--output-dir', str(output)]
                     first = subprocess.run(command, env=env, cwd=root, capture_output=True, timeout=30)
                     self.assertEqual(first.returncode, 0, first.stderr.decode())
                     original = {p.name: p.read_bytes() for p in output.iterdir()}
