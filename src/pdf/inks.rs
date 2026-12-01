@@ -140,6 +140,27 @@ fn overprint_process(
     Ok(())
 }
 
+fn profile_state(
+    writer: &mut Writer,
+    intent: crate::profiles::Intent,
+    point: PdfBlackPoint,
+) -> (&'static str, &'static str) {
+    let intent = match intent {
+        crate::profiles::Intent::RelativeColorimetric => " /RI /RelativeColorimetric",
+        crate::profiles::Intent::AbsoluteColorimetric => " /RI /AbsoluteColorimetric",
+        crate::profiles::Intent::Perceptual => " /RI /Perceptual",
+        crate::profiles::Intent::Saturation => " /RI /Saturation",
+    };
+    writer.reader_black_point |= point != PdfBlackPoint::Off;
+    writer.explicit_black_point |= point != PdfBlackPoint::Inherited;
+    let black_point = match point {
+        PdfBlackPoint::Inherited => "",
+        PdfBlackPoint::ReaderDefault => " /UseBlackPtComp /Default",
+        PdfBlackPoint::Off => " /UseBlackPtComp /OFF",
+    };
+    (intent, black_point)
+}
+
 pub(super) fn paint(
     writer: &mut Writer,
     stream: &mut Stream,
@@ -167,32 +188,27 @@ pub(super) fn paint(
     let overprint = !p.overprint.is_knockout();
     writer.page_requires_backdrop |= p.opacity != 1.0 || overprint;
     let mode = usize::from(p.overprint == Overprint::PreserveNonzero);
-    let intent = match &p.color {
-        Process::Device { intent, .. } => match intent {
-            crate::profiles::Intent::RelativeColorimetric => " /RI /RelativeColorimetric",
-            crate::profiles::Intent::AbsoluteColorimetric => " /RI /AbsoluteColorimetric",
-            crate::profiles::Intent::Perceptual => " /RI /Perceptual",
-            crate::profiles::Intent::Saturation => " /RI /Saturation",
-        },
-        _ => "",
-    };
-    let black_point = match p.color {
+    let (intent, black_point) = match p.color {
         Process::Device {
-            pdf_black_point, ..
+            intent,
+            pdf_black_point,
+            ..
         } => {
             writer.profiled_paints += 1;
-            writer.reader_black_point |= pdf_black_point != PdfBlackPoint::Off;
-            writer.explicit_black_point |= pdf_black_point != PdfBlackPoint::Inherited;
-            match pdf_black_point {
-                PdfBlackPoint::Inherited => "",
-                PdfBlackPoint::ReaderDefault => " /UseBlackPtComp /Default",
-                PdfBlackPoint::Off => " /UseBlackPtComp /OFF",
-            }
+            profile_state(writer, intent, pdf_black_point)
         }
-        _ => "",
+        _ => ("", ""),
     };
     let gs = writer.add(format!("<< /Type /ExtGState /ca {} /CA {} /BM /Normal /SMask /None /OP {overprint} /op {overprint} /OPM {mode}{intent}{black_point} >>", number(p.opacity)?, number(p.opacity)?))?;
-    stream.use_resource("ExtGState", gs, "gs");
+    // A reader can construct the color transform at cs. Retain that state
+    // separately when the source changes rendering intent before painting.
+    if let Some(policy) = reference.pdf_selection_policy {
+        let (intent, point) = profile_state(writer, policy.intent, policy.pdf_black_point);
+        let selection = writer.add(format!("<< /Type /ExtGState{intent}{point} >>"))?;
+        stream.use_resource("ExtGState", selection, "gs");
+    } else {
+        stream.use_resource("ExtGState", gs, "gs");
+    }
     let (space, white, components) = alternate(writer, &p.color)?;
     if let Some(id) = &p.spot_id {
         writer.page_has_spot_paint = true;
@@ -242,6 +258,9 @@ pub(super) fn paint(
             Process::Lab { .. } | Process::Device { .. } => {
                 let resource = writer.add(space)?;
                 stream.use_resource("ColorSpace", resource, "cs");
+                if reference.pdf_selection_policy.is_some() {
+                    stream.use_resource("ExtGState", gs, "gs");
+                }
                 stream
                     .content
                     .push_str(&format!("{} scn\n", numbers(&values)?));

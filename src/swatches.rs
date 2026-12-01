@@ -191,6 +191,9 @@ pub struct Reference {
     /// Override the managed color declaration for this paint without creating another plate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_policy: Option<ProfilePolicy>,
+    /// PDF color-management state at the color-space selection, if it differs from painting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_selection_policy: Option<ProfilePolicy>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -297,6 +300,13 @@ pub(crate) fn native(
     {
         return Err(invalid(
             "A no-colorant paint requires a zero CMYK process swatch",
+        ));
+    }
+    if reference.pdf_selection_policy.is_some()
+        && (resolved.spot_id.is_some() || !matches!(color, Process::Device { .. }))
+    {
+        return Err(invalid(
+            "PDF color-space selection policy requires a managed process swatch",
         ));
     }
     if let Some(policy) = reference.profile_policy {
@@ -587,7 +597,9 @@ pub fn validate(d: &Document) -> Result<(), Error> {
                     format!("Swatch {} does not exist", reference.swatch),
                 ));
             }
-            if reference.overprint.has_explicit_colorants() {
+            if reference.overprint.has_explicit_colorants()
+                || reference.pdf_selection_policy.is_some()
+            {
                 native(&d.swatches, reference)?;
             }
             if let Some(policy) = reference.profile_policy {
@@ -816,6 +828,7 @@ pub fn inspect(d: &Document) -> Result<Value, Error> {
                 opacity: 1.0,
                 overprint: Overprint::Knockout,
                 profile_policy: None,
+                pdf_selection_policy: None,
             },
         )
         .ok()

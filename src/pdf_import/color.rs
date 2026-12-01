@@ -13,7 +13,7 @@ pub(super) enum FillSpace {
     Spot(String),
     ProfiledSpot(String),
     Profile(Rc<icc::ProfileSpace>),
-    Indexed(Rc<[[u8; 3]]>, Option<Rc<icc::ProfileSpace>>),
+    Indexed(Rc<[[u8; 4]]>, Option<Rc<icc::ProfileSpace>>),
 }
 
 impl FillSpace {
@@ -62,10 +62,20 @@ impl FillSpace {
                 return print::separation(drawing, parts, default_rgb);
             }
         }
-        let rgb = rgb_samples(pdf, value)?;
+        let palette = Palette::read(pdf, value)?;
+        let (components, profile) = if let Value::Array(parts) = palette.base
+            && let Some(family) = parts.first()
+            && pdf.resolve(family)?.named(b"ICCBased")
+        {
+            let profile = drawing.profiles.read(pdf, parts, remaining, control)?;
+            (profile.space.channels(), Some(profile))
+        } else {
+            let channels = palette.device_channels()?;
+            (channels, default_rgb.filter(|_| channels == 3).cloned())
+        };
         Ok(Self::Indexed(
-            palette(pdf, value, remaining, control)?,
-            default_rgb.filter(|_| rgb).cloned(),
+            palette.entries(pdf, components, remaining, control)?.into(),
+            profile,
         ))
     }
 
@@ -110,6 +120,7 @@ impl FillSpace {
                 opacity: alpha,
                 overprint: Default::default(),
                 profile_policy,
+                pdf_selection_policy: None,
             })
         };
         let [r, g, b] = match self {
@@ -168,17 +179,17 @@ impl FillSpace {
             Self::Gray => [a; 3],
             Self::Rgb => [a, b, c],
             Self::Indexed(table, profile) => {
-                let rgb = table[a.round().clamp(0., (table.len() - 1) as f64) as usize]
+                let components = table[a.round().clamp(0., (table.len() - 1) as f64) as usize]
                     .map(|v| f64::from(v) / 255.);
                 if let Some(p) = profile {
-                    let [r, g, b] = rgb;
                     return Ok(named(
-                        profiles.swatch(p, [r, g, b, 0.], policy, swatches)?,
+                        profiles.swatch(p, components, policy, swatches)?,
                         1.,
                         None,
                     ));
                 }
-                rgb
+                let [r, g, b, _] = components;
+                [r, g, b]
             }
         };
         let rgba = [r, g, b, alpha];
@@ -203,60 +214,79 @@ pub(super) fn rgb_samples(pdf: &Container, space: &Value) -> Result<bool, Error>
     Ok(space.named(b"DeviceRGB"))
 }
 
-pub(super) fn palette(
-    pdf: &Container,
-    value: &Value,
-    remaining: &mut usize,
-    control: &Control,
-) -> Result<Rc<[[u8; 3]]>, Error> {
-    let Value::Array(parts) = value else {
-        return Err(unsupported("Unsupported PDF color space"));
-    };
-    let [family, base, high, lookup] = parts.as_slice() else {
-        return Err(unsupported("Expected an Indexed PDF color space"));
-    };
-    if !pdf.resolve(family)?.named(b"Indexed") {
-        return Err(unsupported("Unsupported PDF color space"));
-    }
-    let base = pdf.resolve(base)?;
-    let components = if base.named(b"DeviceRGB") {
-        3
-    } else if base.named(b"DeviceGray") {
-        1
-    } else {
-        return Err(unsupported(
-            "Indexed PDF colors require a DeviceRGB or DeviceGray base",
-        ));
-    };
-    let high = pdf.resolve(high)?.integer()?;
-    if high > 255 {
-        return Err(invalid("PDF palette index exceeds 255"));
-    }
-    let expected = (high + 1) * components;
-    if expected > *remaining {
-        return Err(limit("PDF palette exceeds decoded byte budget"));
-    }
-    let stream;
-    let bytes = if matches!(lookup, Value::Ref(id) if pdf.stream_dict(*id).is_ok()) {
-        stream = filters::stream(pdf, reference(lookup)?, expected, remaining, control)?;
-        stream.as_slice()
-    } else if let Value::Bytes(bytes) = pdf.resolve(lookup)? {
-        bytes.as_slice()
-    } else {
-        return Err(invalid("Expected a PDF palette string or stream"));
-    };
-    if bytes.len() != expected {
-        return Err(invalid("PDF palette length differs from its declared size"));
-    }
-    *remaining -= expected;
-    Ok(bytes
-        .chunks_exact(components)
-        .map(|c| {
-            if components == 1 {
-                [c[0]; 3]
-            } else {
-                [c[0], c[1], c[2]]
-            }
+pub(super) struct Palette<'a> {
+    base: &'a Value,
+    high: usize,
+    lookup: &'a Value,
+}
+
+impl<'a> Palette<'a> {
+    pub fn read(pdf: &'a Container, value: &'a Value) -> Result<Self, Error> {
+        let Value::Array(parts) = value else {
+            return Err(unsupported("Unsupported PDF color space"));
+        };
+        let [family, base, high, lookup] = parts.as_slice() else {
+            return Err(unsupported("Expected an Indexed PDF color space"));
+        };
+        if !pdf.resolve(family)?.named(b"Indexed") {
+            return Err(unsupported("Unsupported PDF color space"));
+        }
+        let high = pdf.resolve(high)?.integer()?;
+        if high > 255 {
+            return Err(invalid("PDF palette index exceeds 255"));
+        }
+        Ok(Self {
+            base: pdf.resolve(base)?,
+            high,
+            lookup,
         })
-        .collect())
+    }
+
+    pub fn device_channels(&self) -> Result<usize, Error> {
+        if self.base.named(b"DeviceRGB") {
+            Ok(3)
+        } else if self.base.named(b"DeviceGray") {
+            Ok(1)
+        } else {
+            Err(unsupported(
+                "Indexed PDF colors require a supported base color space",
+            ))
+        }
+    }
+
+    pub fn entries(
+        &self,
+        pdf: &Container,
+        components: usize,
+        remaining: &mut usize,
+        control: &Control,
+    ) -> Result<Vec<[u8; 4]>, Error> {
+        let lookup = self.lookup;
+        let expected = (self.high + 1) * components;
+        if expected > *remaining {
+            return Err(limit("PDF palette exceeds decoded byte budget"));
+        }
+        let stream;
+        let bytes = if matches!(lookup, Value::Ref(id) if pdf.stream_dict(*id).is_ok()) {
+            stream = filters::stream(pdf, reference(lookup)?, expected, remaining, control)?;
+            stream.as_slice()
+        } else if let Value::Bytes(bytes) = pdf.resolve(lookup)? {
+            bytes.as_slice()
+        } else {
+            return Err(invalid("Expected a PDF palette string or stream"));
+        };
+        if bytes.len() != expected {
+            return Err(invalid("PDF palette length differs from its declared size"));
+        }
+        *remaining -= expected;
+        Ok(bytes
+            .chunks_exact(components)
+            .map(|c| match c {
+                [g] => [*g, *g, *g, 0],
+                [r, g, b] => [*r, *g, *b, 0],
+                [c, m, y, k] => [*c, *m, *y, *k],
+                _ => unreachable!("PDF palette bases use one, three or four channels"),
+            })
+            .collect())
+    }
 }

@@ -767,6 +767,7 @@ impl Execution {
                 let cs = name(operands)?;
                 self.state.space =
                     color::FillSpace::select(d, resources, &cs, self.state.default_rgb.as_ref())?;
+                self.state.selected_fill_policy = Some(self.state.profile_policy());
                 self.state.values = self.state.space.initial();
                 self.state.mask_fill_declared = true;
             }
@@ -774,6 +775,9 @@ impl Execution {
             b"ri" => self.state.intent = icc::intent(&name(operands)?)?,
             b"rg" | b"g" | b"k" | b"sc" | b"scn" => {
                 d.used_device_color_in_path |= !self.path.is_empty();
+                if matches!(op, b"g" | b"rg" | b"k") {
+                    self.state.selected_fill_policy = Some(self.state.profile_policy());
+                }
                 match op {
                     b"g" => self.state.space = color::FillSpace::Gray,
                     b"rg" => {

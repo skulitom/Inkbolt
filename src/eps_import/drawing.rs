@@ -60,6 +60,7 @@ impl Color {
                 opacity: 1.,
                 overprint: Default::default(),
                 profile_policy: None,
+                pdf_selection_policy: None,
             }),
         })
     }

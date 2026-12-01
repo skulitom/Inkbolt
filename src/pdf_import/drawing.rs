@@ -74,6 +74,7 @@ pub(super) struct State {
     pub matrix: Matrix,
     pub values: [f64; 4],
     pub space: color::FillSpace,
+    pub selected_fill_policy: Option<ProfilePolicy>,
     pub default_rgb: Option<Rc<icc::ProfileSpace>>,
     calibrated_blend: bool,
     pub intent: crate::profiles::Intent,
@@ -252,6 +253,15 @@ impl State {
                 }
                 _ => self.overprint_mode,
             };
+        }
+        if matches!(
+            self.space,
+            color::FillSpace::Profile(_) | color::FillSpace::Indexed(_, Some(_))
+        ) && let crate::paint::Paint::Named(reference) = &mut paint
+        {
+            reference.pdf_selection_policy = self
+                .selected_fill_policy
+                .filter(|p| *p != self.profile_policy());
         }
         Ok(paint)
     }
@@ -795,6 +805,7 @@ impl<'a> Drawing<'a> {
             native_cmyk_page: self.cmyk_page_group,
             values: [0.; 4],
             space: color::FillSpace::Gray,
+            selected_fill_policy: None,
             default_rgb,
             calibrated_blend: self.blend_profile.is_some(),
             intent: Default::default(),

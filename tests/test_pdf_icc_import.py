@@ -155,6 +155,48 @@ class ProfiledPdf(unittest.TestCase):
                                 b'/Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8')
         self.assertIn('remapped profile', self.read(pdf(table), 1)['message'])
 
+    def test_indexed_profile_selects_native_components_and_preserves_edits(self):
+        for space, raw, entry in (('gray', gray_profile(), [41]),
+                                  ('rgb', linear_profile(gamma=2), [1, 254, 128]),
+                                  ('cmyk', cmyk_profile(), [1, 127, 254, 35])):
+            with self.subTest(space=space):
+                size = len(entry)
+                source = pages.page_objects(
+                    b'/P cs 0 scn 0 0 20 30 re f /State gs 1 sc 20 0 24 30 re f',
+                    resources=(b'<< /ColorSpace << /P [/Indexed 6 0 R 1 7 0 R] /DefaultRGB [/ICCBased 8 0 R] >> '
+                               b'/ExtGState << /State << /RI /AbsoluteColorimetric /UseBlackPtComp /OFF >> >> >>'))
+                source[1] = source[1].replace(b'/Catalog', b'/Catalog /Version /2.0')
+                source[5] = pages.stream(raw, b'/N %d' % size, compress=True)
+                source[6] = b'[/ICCBased 5 0 R]'
+                source[7] = pages.stream(bytes(size) + bytes(entry), compress=True)
+                source[8] = pages.stream(linear_profile(gamma=1), b'/N 3')
+                opened = self.read(pdf(source))
+                doc = opened['document']
+                key = doc['items'][1]['content']['fill']['swatch']
+                color = doc['swatches'][key]['definition']['color']
+                self.assertEqual(color['components'], [v / 255 for v in entry])
+                self.assertEqual(color['encoding']['space'], space)
+                self.assertEqual(base64.b64decode(color['encoding']['profile']['data']), raw)
+                self.assertEqual((color['intent'], color.get('pdf_black_point', 'off')), ('absolute_colorimetric', 'off'))
+                selection = {'intent': 'relative_colorimetric', 'pdf_black_point': 'inherited'}
+                self.assertEqual(doc['items'][1]['content']['fill']['pdf_selection_policy'], selection)
+                first = doc['items'][0]['content']['fill']['swatch']
+                self.assertEqual(doc['swatches'][first]['definition']['color']['components'], [0] * size)
+                new_swatch = copy.deepcopy(doc['swatches'][key])
+                values = [0.25] * size
+                new_swatch['definition']['color']['components'] = values
+                edited = self.edit(doc, [dict(op='swatch', id=key, swatch=new_swatch)])
+                delivery = self.export(edited, opened['page']['pdf_options'])
+                reader = Pdf(delivery)
+                again = self.read(base64.b64decode(delivery['data']))['document']
+                self.assertEqual(again['items'][1]['content']['fill']['pdf_selection_policy'], selection)
+                a, b = painted(reader)
+                self.assertEqual((a['values'], b['values']), ([0] * size, values))
+                self.assertEqual(reader.streams[b['space'][1]], raw)
+                self.assertEqual(b['state']['RI'], 'AbsoluteColorimetric')
+                source[7] = pages.stream(bytes(2 * size - 1))
+                self.assertEqual(self.read(pdf(source), 1)['code'], 'INVALID_PDF')
+
     def test_spot_tints_and_profile_are_editable_on_grouped_and_ungrouped_pages(self):
         group = b'/Group << /S /Transparency /CS /DeviceCMYK >>'
         for raw, values in (

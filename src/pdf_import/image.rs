@@ -35,12 +35,16 @@ struct IndexedSamples {
 impl IndexedSamples {
     fn new(
         pdf: &Container,
-        colors: &[[u8; 3]],
+        colors: &[[u8; 4]],
         bits: usize,
         decode: Option<&Value>,
     ) -> Result<Self, Error> {
         let maximum = (1u16 << bits) - 1;
         let high = colors.len() - 1;
+        let rgb = |index: usize| {
+            let [r, g, b, _] = colors[index];
+            [r, g, b]
+        };
         let by_code = if let Some(decode) = decode {
             let Value::Array(values) = pdf.resolve(decode)? else {
                 return Err(invalid("Expected indexed image Decode array"));
@@ -64,13 +68,13 @@ impl IndexedSamples {
                 } else {
                     index.to_usize().unwrap_or(high).min(high)
                 };
-                table.push(colors[index]);
+                table.push(rgb(index));
                 value += &step;
             }
             table
         } else {
             (0..=maximum)
-                .map(|code| colors[usize::from(code).min(high)])
+                .map(|code| rgb(usize::from(code).min(high)))
                 .collect()
         };
         Ok(Self {
@@ -303,7 +307,8 @@ impl<'a> Plane<'a> {
         } else if space.named(b"DeviceGray") {
             (1, None)
         } else {
-            let colors = color::palette(pdf, space, remaining, control)?;
+            let palette = color::Palette::read(pdf, space)?;
+            let colors = palette.entries(pdf, palette.device_channels()?, remaining, control)?;
             (1, Some(IndexedSamples::new(pdf, &colors, bits, decode)?))
         };
         let mut invert = [false; 3];

@@ -89,6 +89,7 @@ hexadecimal string, or raw or Flate-compressed stream, with optional ASCII85
 encoding on either kind of stream. The import receipt
 records that the original palette and indices remain in the source file.
 Inkbolt uses these palettes when exporting exact RGB fills on blended pages.
+[Profiled vector palettes](#edit-colors-from-a-profiled-palette) preserve their source components.
 
 MuPDF 1.28.0 and Poppler 26.07.0 each checked 15 overlapping-color pages
 before and after a foreground recolor. For all 60 comparisons, every pixel
@@ -502,6 +503,26 @@ larger blue sheet and moved eight points right and six points down. All 18
 comparisons matched independent placements across the same readers and
 resolutions. These checks used MuPDF 1.29.0 and Poppler 26.11.0. Source commit
 `df99fe5` passed all 300 thorough stages on both Windows x64 and WSL Linux x64.
+
+#### Edit colors from a profiled palette
+
+An Indexed vector fill can select colors from a grayscale, RGB or CMYK
+ICC profile with unit component ranges. Each painted entry becomes an editable
+process swatch with the original profile, component values, rendering intent
+and black-point policy. The palette's explicit profile takes precedence over
+any scoped RGB default. When the file changes its rendering intent or
+black-point policy after selecting the color space, the paint retains both
+states in `pdf_selection_policy` and the swatch declaration.
+
+Three independently constructed vector pages use grayscale, RGB and CMYK
+palette profiles. Each was checked before and after a swatch edit. Windows and
+Linux produced identical PDF files and recovered every selected component.
+Across 72, 144 and 288 dpi, all 54 renders matched their source pixels in
+MuPDF, Poppler and Ghostscript. A second import and export matched all 54 again.
+All 170 previously delivered archive pages kept their PDF bytes. The 21 sheets
+that had stopped at a profiled palette then reached another unsupported feature.
+Fourteen require calibrated blends, four require gradients and three require an
+image color-management policy.
 
 #### Agent trials on a profiled PDF
 
