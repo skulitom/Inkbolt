@@ -42,14 +42,14 @@ fn publish(
         &serde_json::to_vec(&json!({"kind":kind,"history":inputs}))
             .map_err(|_| corrupt("Unable to encode history publication inputs"))?,
     );
-    if let Some(result) = existing(target, &fingerprint, control)? {
+    if let Some(result) = existing(target, Recovery::Retry(&fingerprint), control)? {
         return Ok(result);
     }
     control.check()?;
     let prepared = match prepare() {
         Ok(prepared) => prepared,
         Err(error) if error.code == "OUTPUT_EXISTS" => {
-            return existing(target, &fingerprint, control)?.ok_or(error);
+            return existing(target, Recovery::Retry(&fingerprint), control)?.ok_or(error);
         }
         Err(error) => return Err(error),
     };

@@ -132,6 +132,16 @@ impl Record {
         }
         Ok(())
     }
+    fn check_fingerprint(&self, fingerprint: &str) -> Result<(), Error> {
+        if self.fingerprint != fingerprint {
+            return Err(Error::new(
+                "REQUEST_ID_REUSED",
+                "Publication request ID was used with different inputs",
+            ));
+        }
+        Ok(())
+    }
+
     fn result(&self, root: &Path, replayed: bool, complete: bool) -> Value {
         let mut result = self.receipt.clone();
         result["publication"] = json!({"receipt_root":root,"request_id":self.request_id,"replayed":replayed,
@@ -342,25 +352,51 @@ fn resume_transaction(
     cleanup(&record);
     Ok(complete_result)
 }
+enum Recovery<'a> {
+    Retry(&'a str),
+    Explicit,
+    #[cfg(windows)]
+    PublishedOnly,
+}
+
 fn existing(
     target: &ReceiptTarget,
-    fingerprint: &str,
+    recovery: Recovery<'_>,
     control: &Control,
 ) -> Result<Option<Value>, Error> {
     let Some(mut db) = store::open(&target.receipt_root, false)? else {
         return Ok(None);
     };
+    let read = |db: &rusqlite::Connection| -> Result<Option<Record>, Error> {
+        let record = store::read(db, &target.request_id)?;
+        if let (Some(saved), Recovery::Retry(fingerprint)) = (&record, &recovery) {
+            saved.check_fingerprint(fingerprint)?;
+        }
+        Ok(record)
+    };
+
+    // Completed receipts are immutable. A reader can replay one while a
+    // different request owns the writer reservation.
+    match read(&db)? {
+        None => return Ok(None),
+        Some(record) if record.phase == Phase::Complete => {
+            return Ok(Some(record.result(&target.receipt_root, true, true)));
+        }
+        Some(_) => {}
+    }
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(store::sql)?;
-    let Some(record) = store::read(&tx, &target.request_id)? else {
-        return Ok(None);
-    };
-    if record.fingerprint != fingerprint {
-        return Err(Error::new(
-            "REQUEST_ID_REUSED",
-            "Publication request ID was used with different inputs",
-        ));
+    // Another caller may have finished after the read transaction ended.
+    let record = read(&tx)?.ok_or_else(|| corrupt("Prepared receipt disappeared"))?;
+    #[cfg(windows)]
+    if matches!(recovery, Recovery::PublishedOnly) && record.phase == Phase::Prepared {
+        control.check_path(&record.target)?;
+        match fs::symlink_metadata(&record.target) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(io("Unable to inspect job publication")),
+            Ok(_) => {}
+        }
     }
     resume_transaction(tx, &target.receipt_root, record, true, control).map(Some)
 }
@@ -371,7 +407,7 @@ fn publish_prepared(
     prepare: impl FnOnce() -> Result<publish::PreparedOutput, Error>,
 ) -> Result<Value, Error> {
     validate_target(target, control)?;
-    if let Some(result) = existing(target, fingerprint, control)? {
+    if let Some(result) = existing(target, Recovery::Retry(fingerprint), control)? {
         return Ok(result);
     }
     control.check()?;
@@ -379,7 +415,7 @@ fn publish_prepared(
     let mut prepared = match prepare() {
         Ok(prepared) => prepared,
         Err(error) if error.code == "OUTPUT_EXISTS" => {
-            return existing(target, fingerprint, control)?.ok_or(error);
+            return existing(target, Recovery::Retry(fingerprint), control)?.ok_or(error);
         }
         Err(error) => return Err(error),
     };
@@ -432,12 +468,7 @@ fn commit_prepared(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(store::sql)?;
     if let Some(old) = store::read(&tx, &target.request_id)? {
-        if old.fingerprint != fingerprint {
-            return Err(Error::new(
-                "REQUEST_ID_REUSED",
-                "Publication request ID was used with different inputs",
-            ));
-        }
+        old.check_fingerprint(fingerprint)?;
         return resume_transaction(tx, &target.receipt_root, old, true, control);
     }
     store::insert(&tx, &record)?;
@@ -519,22 +550,12 @@ pub fn receipt(target: &ReceiptTarget, control: &Control) -> Result<Value, Error
 }
 pub fn recover(target: &ReceiptTarget, control: &Control) -> Result<Value, Error> {
     validate_target(target, control)?;
-    let mut db = store::open(&target.receipt_root, false)?.ok_or_else(|| {
+    existing(target, Recovery::Explicit, control)?.ok_or_else(|| {
         Error::new(
             "PUBLICATION_NOT_FOUND",
             "Publication receipt does not exist",
         )
-    })?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(store::sql)?;
-    let record = store::read(&tx, &target.request_id)?.ok_or_else(|| {
-        Error::new(
-            "PUBLICATION_NOT_FOUND",
-            "Publication receipt does not exist",
-        )
-    })?;
-    resume_transaction(tx, &target.receipt_root, record, true, control)
+    })
 }
 /// Reconcile a stopped worker without creating an output it never published.
 #[cfg(windows)]
@@ -543,24 +564,7 @@ pub(crate) fn recover_published_only(
     control: &Control,
 ) -> Result<Option<Value>, Error> {
     validate_target(target, control)?;
-    let Some(mut db) = store::open(&target.receipt_root, false)? else {
-        return Ok(None);
-    };
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(store::sql)?;
-    let Some(record) = store::read(&tx, &target.request_id)? else {
-        return Ok(None);
-    };
-    if record.phase == Phase::Prepared {
-        control.check_path(&record.target)?;
-        match fs::symlink_metadata(&record.target) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(io("Unable to inspect job publication")),
-            Ok(_) => {}
-        }
-    }
-    resume_transaction(tx, &target.receipt_root, record, true, control).map(Some)
+    existing(target, Recovery::PublishedOnly, control)
 }
 #[cfg(test)]
 fn fault_point(stage: &str) {

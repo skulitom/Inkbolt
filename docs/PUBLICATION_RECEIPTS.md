@@ -10,6 +10,13 @@ With a workspace, `receipt_root` defaults to `.inkbolt/publications`. Without on
 {"command":"session.publish","session_id":"poster","expected_revision":12,"output":{"file_name":"poster-r12.png","format":"png"},"receipt":{"request_id":"poster-png-r12"}}
 ```
 
+A completed receipt can be replayed or recovered while another request holds
+a SQLite writer reservation. The returned path, digest and revision come
+from the original publication. A conflict on that ID still reports
+`REQUEST_ID_REUSED`. Finishing a prepared receipt or publishing a new result
+requires a writer transaction and can report `PUBLICATION_BUSY`. Retry that
+request with the same ID and inputs.
+
 Use the same request ID and normalized typed inputs to recover the original publication. New session exports still check the expected current head; committed retries do not recapture a newer head or reopen the source session/resources. `document.publish` fingerprints the supplied typed snapshot, resources and output options. `session.publish` fingerprints the session root/ID, expected revision and output options, then captures that exact head before encoding. A reused request ID with different input returns `REQUEST_ID_REUSED`. Control/deadline fields are outside the durable identity; invalid typed nonfinite values reject before fingerprinting.
 
 When the requested format and filename disagree, the error lists the valid

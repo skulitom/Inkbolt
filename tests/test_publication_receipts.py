@@ -137,6 +137,23 @@ class PublicationReceiptTests(unittest.TestCase):
         self.assertEqual(saved['format'], 'snapshot')
         self.assertEqual(json.loads((self.root / 'revised.JSON').read_bytes())['id'], document['id'])
 
+    def test_completed_retries_can_read_while_another_writer_holds_the_ledger(self):
+        document = self.document()
+        original = self.publish(document)
+        replay = dict(original, publication=dict(original['publication'], replayed=True))
+        before = self.files()
+        with closing(sqlite3.connect(self.ledger())) as writer:
+            writer.execute('BEGIN IMMEDIATE')
+            self.assertEqual(self.saved()['result'], replay)
+            self.assertEqual(self.publish(document), replay)
+            self.assertEqual(self.recover(), replay)
+            self.publish(dict(document, width=3), error='REQUEST_ID_REUSED')
+            self.publish(document, rid='next', name='next.png', error='PUBLICATION_BUSY')
+            self.assertFalse((self.root / 'next.png').exists())
+            writer.rollback()
+        self.assertEqual(self.files(), before)
+        self.assertFalse(self.publish(document, rid='next', name='next.png')['publication']['replayed'])
+
     def test_racing_same_request_and_competing_request_ids_never_overwrite(self):
         doc=self.document()
         def run(rid):
