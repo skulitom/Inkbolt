@@ -848,6 +848,7 @@ class ResourceLimitTests(unittest.TestCase):
                  'native_sample_store_library/block_edits/default_import_storage_version':2,
                  'objects/surface_scale/0':1, 'pdf/scale':1,
                  'pdf/grid_masks/prepared_sample_bits':16,
+                 'pdf/editable_import/graphics_state_mask/sampled_rgb/component_bits':8,
                  'pdf/editable_import/graphics_state_mask/sampled_gray/component_bits/0':8,
                  'pdf/editable_import/graphics_state_mask/sampled_gray/component_bits/1':16,
                  'pdf/editable_import/graphics_state_mask/sampled_gray_function/shading_type':1,
