@@ -121,8 +121,9 @@ name or an exact top-level input name. For example, `select:"stroke"`
 finds the `stroke`, `vector`, brush and outline edits. To change the width
 of an existing pen, send `{"op":"stroke","id":"outline","width":2}` using
 the actual item ID. The width follows the pen’s existing scaling setting.
-The v0.86.0 release searches edit names only and uses the `vector` edit for
-width changes.
+In v0.86.0 and v0.87.0, `operation.fields` searches edit names only. Use
+`vector` there, retaining the existing geometry, fill, fill rule and stroke
+and changing only `stroke.width`.
 
 ```json
 {"command":"schema.lookup","name":"operation.fields","select":"mask"}

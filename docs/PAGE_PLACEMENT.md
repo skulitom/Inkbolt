@@ -89,7 +89,7 @@ line that painted each recovered path.
 | --- | --- |
 | Paths | `newpath`, `moveto`, `lineto`, `curveto`, `closepath`. Source builds after v0.86.0 also read `rmoveto`, `rlineto` and `rcurveto` |
 | Fills | `fill`, `eofill`, `rectfill`, `setgray`, `setrgbcolor`. Source builds after v0.86.0 also read `setcmykcolor` on process-only drawings |
-| Strokes | Source builds after v0.86.0 read `stroke`, four-number `rectstroke`, `setlinewidth`, `setlinecap`, `setlinejoin` and `setmiterlimit` |
+| Strokes | Source builds from `6e6f541` read `stroke`, four-number `rectstroke`, `setlinewidth`, `setlinecap`, `setlinejoin` and `setmiterlimit` |
 | Placement and state | `translate`, `scale`, `gsave`, `grestore` between paths. Source builds after v0.86.0 also read `rotate` in degrees and save or restore a current path |
 | Page ending | One optional `showpage` after balanced artwork |
 
@@ -109,13 +109,13 @@ at 72, 144 and 288 dpi.
 
 ### Edit a line inside the frame
 
-An imported stroke keeps its centerline, width, cap, join and miter limit.
+Source builds from `6e6f541` import a stroke with its centerline, width, cap, join and miter limit.
 The item transform places both the path and the pen. For example, scaling
 a frame twice as wide also doubles the thickness of its vertical strokes.
 A four-number `rectstroke` remains a closed centerline. Stroke color can
 share a process swatch with a fill in the same drawing.
 
-Use `{"op":"stroke","id":"outline","width":2}` with the imported item's ID
+On builds from `83a7b6f`, use `{"op":"stroke","id":"outline","width":2}` with the imported item's ID
 to change only its pen width in source units. The supported absolute widths are
 0.001 through 1024 and miter limits are 1 through 16. Device hairlines,
 dashes and square-capped paths containing a point-only subpath receive an
@@ -142,6 +142,32 @@ export to the original EPS at 72, 144 and 288 dpi, including RGB with and
 without antialiasing and all four CMYK plates. All 54 comparisons matched
 pixel for pixel, and all 54 matched again after reopening and exporting.
 The previous outline delivery matched 23 of the same 54 comparisons.
+
+### Agent trials on editing a delivered pen
+
+The printer supplied a 24 × 20 point EPS with three pens. Each agent had to
+change the red pen to 2 source points, deliver `first.pdf`, reopen that PDF,
+change the blue pen to 4 points and deliver `final.pdf` and an editable
+`final.json`. The black pen, all centerlines and transforms, and the page size
+had to survive both edits. Each row is one fresh Windows session with the
+same brief, fixture, Codex CLI 0.160.0 and medium reasoning.
+
+| Build | Runtime model | Checks passed | Native calls (failed) | Native reply bytes | Client time |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `a34c142` · full vector edit | GPT-6 Luna | 2/6 | 15 (4) | 40,177 | 57 s |
+| `a34c142` · full vector edit | GPT-6.1 Sol | 6/6 | 21 (0) | 67,124 | 103 s |
+| `f15ab16` · search by input name | GPT-6 Luna | 2/6 | 22 (5) | 186,871 | 69 s |
+| `f15ab16` · search by input name | GPT-6.1 Sol | 6/6 | 21 (1) | 56,138 | 98 s |
+| `83a7b6f` · direct width edit | GPT-6 Luna | 6/6 | 29 (5) | 173,699 | 137 s |
+| `83a7b6f` · direct width edit | GPT-6.1 Sol | 6/6 | 22 (0) | 58,071 | 97 s |
+
+Luna imported the EPS in its first two runs and stopped before delivery.
+Both agents used `stroke` in the third pair. For each completed workflow,
+the judge checked the unchanged source, actual imports of the EPS and first
+PDF, editable pens in both deliveries and the final snapshot. Ghostscript
+matched both PDFs to independently drawn EPS revisions in all 12 RGB
+comparisons at 72, 144 and 288 dpi, with antialiasing on and off. WSL Linux
+reproduced each completed final PDF byte for byte from the Windows snapshot.
 
 ### CMYK fills
 
