@@ -1290,8 +1290,15 @@
       "area": "Page-description exchange",
       "checkpoint": "extended",
       "acceptance": "Handle fonts, transparency, spots, bleed, a bounded encapsulated-page subset and editable reimport with explicit losses.",
-      "status": "planned",
-      "evidence": []
+      "status": "in_progress",
+      "evidence": [
+        "tests/test_pdf_searchable.py::test_subset_and_whole_programs_retain_glyphs_rights_and_source_text",
+        "tests/test_pdf_icc_import.py::test_spot_tints_and_profile_are_editable_on_grouped_and_ungrouped_pages",
+        "tests/test_pdf_marked_rgb.py::test_independent_marked_and_unmarked_plates_match_inside_the_bleed",
+        "tests/test_page_placement.py::test_two_independent_clipped_placements_and_undo_in_both_formats",
+        "tests/test_pdf_import.py::test_repeated_nested_masks_keep_independent_sources_and_owner_transfer",
+        "tests/test_pdf_import.py::test_nested_alpha_mask_keeps_its_colored_gradient_after_an_edit"
+      ]
     },
     {
       "id": "vector.pixel_export.basic",

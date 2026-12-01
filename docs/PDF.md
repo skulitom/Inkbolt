@@ -948,8 +948,8 @@ For a sheet with more than 32 mask references, set `resource_profile` to
 `large_vector` on import. Of 36 archive pages that hit the standard item or
 mask-reference limit, 16 open and export with that profile. Seventeen exceed
 32 distinct mask sources and three contain unsupported mask compositions.
-The 170 standard-profile deliveries stayed byte-identical on Windows and
-Linux. [Shared mask limits](ARTWORK_MASKS.md#limits-and-verification)
+The standard profile still delivers 170 of the 256 archive pages. All 170
+outputs match byte for byte between Windows and Linux. [Shared mask limits](ARTWORK_MASKS.md#limits-and-verification)
 
 ### Linked mask edits
 
@@ -971,12 +971,25 @@ separately editable. Other compositions can export a separate form per placement
 A 64 × 60-point sheet with 48 placements reopened with one twelve-path source
 and 61 items, including after recoloring one path and exporting. All 18
 original and edited reference renders matched at 72, 144 and 288 dpi.
-Of the 16 additional archive pages, 12 survived a second import and export.
-Their second deliveries matched the original pages in all 108 comparisons
-across MuPDF, Poppler and Ghostscript. The other four first exports contained
-grayscale gradient stops outside the editable byte-color range. Across all
-16 first exports the largest channel differences were 4, 15 and 2 out of
-255 respectively.
+All 16 additional pages survived a second import and export. The first and
+second deliveries matched each other in all 144 raster comparisons. Twelve
+pages also matched their original source at every resolution in every
+reader. Across all 16 pages, the largest channel differences from the source
+were 4 in MuPDF, 15 in Poppler and 2 in Ghostscript, out of 255.
+
+### Keep colored gradient stops inside an alpha mask
+
+An alpha mask uses a gradient's coverage. On a page without a default RGB
+profile, export preserves the byte colors of axial and radial gradient stops
+inside that mask. An agent can reopen the delivered PDF and edit the colors
+and opacity again. Luminosity masks still use their grayscale field.
+
+Two independent drawings tested a red-to-blue axial or radial gradient
+inside a nested mask. The edit changed the stops to green and yellow and
+raised opacity from 50% to 75%. The original and edited deliveries preserved
+every stop and matched all 36 reference renders. Seven standard-profile
+archive deliveries gained RGB stops. Their before-and-after output matched
+in all 63 render comparisons. The other 163 files stayed byte-identical.
 
 ### RGB profiles in alpha masks
 

@@ -23,8 +23,8 @@ class ImplementationRegistryTests(unittest.TestCase):
         for feature in registry["features"]:
             self.assertIn(feature["status"],("planned","in_progress","verified"))
             self.assertTrue(feature["acceptance"])
-        for feature in verified:
-            self.assertTrue(feature["evidence"])
+            if feature["status"] == "verified":
+                self.assertTrue(feature["evidence"])
             for evidence in feature["evidence"]:
                 path,test=evidence.split("::")
                 self.assertIn(path,evidence_paths)

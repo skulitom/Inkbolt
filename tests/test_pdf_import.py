@@ -365,6 +365,37 @@ class EditablePdfPage(unittest.TestCase):
         self.assertEqual(colored[overlap+3], 191)
         self.assertTrue(all(i['content']['type'] == 'vector' for i in plain['items'] if i.get('artwork_mask')))
 
+    def test_nested_alpha_mask_keeps_its_colored_gradient_after_an_edit(self):
+        from copy import deepcopy
+        for kind, coords in [(2, b'4 14 28 14'), (3, b'16 14 0 16 14 12')]:
+            with self.subTest(kind=kind):
+                group = b'/Subtype /Form /BBox [0 0 48 40] /Group << /S /Transparency /I true /CS /DeviceGray >>'
+                objects = page_objects(b'/M gs 1 0 0 rg 0 0 48 40 re f', resources=
+                                       b'<< /ExtGState << /M << /SMask << /S /Alpha /G 5 0 R >> >> >> >>')
+                objects[5] = stream(b'/Nested Do', group + b' /Resources << /XObject << /Nested 6 0 R >> >>')
+                objects[6] = stream(b'q 4 8 24 12 re W n /Half gs /G sh Q', group +
+                                    b' /Resources << /ExtGState << /Half << /ca .5 >> >> /Shading << /G 7 0 R >> >>')
+                objects[7] = (b'<< /ShadingType %d /Coords [' % kind + coords + b'] /ColorSpace /DeviceRGB '
+                              b'/Extend [true true] /Function << /FunctionType 2 /Domain [0 1] '
+                              b'/C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>')
+                def gradient(doc):
+                    return next(i for i in doc['items'] if isinstance(i['content'].get('fill'), dict)
+                                and 'stops' in i['content']['fill'])
+                doc = self.read(pdf(objects))['document']
+                item = gradient(doc)
+                field = deepcopy(item['content']['fill'])
+                field['stops'][0]['color'] = [0,255,0,255]
+                changed = self.edit(doc, [dict(op='fill', id=item['id'], paint=field),
+                                          dict(op='properties', id=item['id'], opacity=.75)])
+                for current, alpha in [(doc, 128), (changed, 191)]:
+                    output = Pdf(self.invoke(dict(command='document.export', document=current, format='pdf')))
+                    reopened = self.read(output.data)['document']
+                    self.assertEqual(gradient(reopened)['content']['fill'], gradient(current)['content']['fill'])
+                    pixels = self.rgba(reopened)
+                    self.assertEqual(pixels, self.rgba(current))
+                    self.assertEqual(pixels[(25*48+10)*4+3], alpha)
+                    self.assertEqual(pixels[(4*48+1)*4+3], 0)
+
     def test_rgb_profiled_alpha_group_preserves_coverage_in_nested_forms(self):
         from test_profiles_cli import linear_profile
         page = b'<< /ExtGState << /M << /SMask << /S /Alpha /G 5 0 R >> >> >> >>'

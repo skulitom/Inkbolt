@@ -47,7 +47,7 @@ fn gradient_artwork(
     // Masks and shadings retain the page coordinates used in outline delivery.
     let mut drawing = Stream {
         default_rgb: parent.default_rgb,
-        scalar_artwork: parent.scalar_artwork,
+        mask_mode: parent.mask_mode,
         ..Default::default()
     };
     let mut procedure = Stream::default();
@@ -144,7 +144,7 @@ pub(super) fn font(
     }
     // Key the drawing before allocating paint resources. Repeated accents at
     // different page positions share the relative glyph motions and paint.
-    let scope = colored.then_some((parent.default_rgb, parent.scalar_artwork));
+    let scope = colored.then_some((parent.default_rgb, parent.mask_mode));
     // d1 includes its bounding box in the glyph procedure. A d0 procedure
     // draws solely from its positioned glyphs. The conservative box can vary
     // with page-space rounding even when those instructions are identical.
@@ -156,7 +156,7 @@ pub(super) fn font(
     }
     let mut stream = Stream {
         default_rgb: if colored { parent.default_rgb } else { None },
-        scalar_artwork: parent.scalar_artwork,
+        mask_mode: parent.mask_mode,
         content: if colored {
             String::new()
         } else {

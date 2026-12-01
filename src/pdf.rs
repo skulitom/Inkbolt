@@ -388,7 +388,7 @@ struct Stream {
     rgb8_solids: BTreeSet<String>,
     default_rgb: Option<usize>,
     artwork_blend_space: Option<String>,
-    scalar_artwork: bool,
+    mask_mode: Option<crate::artwork_masks::Mode>,
     // Actual native artwork visible to a paint inside a pass-through knockout.
     ink_entry: Option<ink_backdrop::Entry>,
     path_commands: usize,
@@ -401,7 +401,7 @@ impl Stream {
         Ok(())
     }
     fn solid_color(&mut self, rgb: [f64; 3]) -> Result<(), Error> {
-        if self.scalar_artwork {
+        if self.mask_mode.is_some() {
             let [r, g, b] = rgb;
             let gray = crate::artwork_masks::encoded_luminance(r, g, b);
             self.content.push_str(&format!("{} g\n", number(gray)?));
@@ -600,10 +600,20 @@ fn gradient(
     }
     let coords = numbers(&coordinates)?;
     let transform = numbers(&geometry::multiply(paint_matrix, field.transform()))?;
-    let channels = if stream.scalar_artwork {
-        ShadingChannels::Luminance
-    } else {
-        ShadingChannels::Rgb
+    // An alpha mask uses the coverage of its gradient. Preserve colored
+    // stops in display RGB so the next editor can recover every byte.
+    let channels = match stream.mask_mode {
+        None => ShadingChannels::Rgb,
+        Some(crate::artwork_masks::Mode::Alpha)
+            if stream.default_rgb.is_none()
+                && stops.iter().any(|s| {
+                    let [r, g, b, _] = s.color;
+                    r != g || g != b
+                }) =>
+        {
+            ShadingChannels::Rgb
+        }
+        Some(_) => ShadingChannels::Luminance,
     };
     let color = gradient_shading(writer, kind, &coords, stops, &positions, channels)?;
     let alpha = stops[0].color[3];
@@ -710,7 +720,7 @@ fn flat_paint(writer: &mut Writer, stream: &mut Stream, paint: &Paint) -> Result
         Paint::Solid(color) => {
             graphics_state(writer, stream, color[3] as f64 / 255.0, BlendMode::Normal)?;
             let [r, g, b, _] = *color;
-            if writer.page_uses_blends && !stream.scalar_artwork {
+            if writer.page_uses_blends && stream.mask_mode.is_none() {
                 // A reader truncating a decimal RGB operand by one byte level
                 // can turn a near-neutral hue gray or reverse a dodge result.
                 // A single-entry Indexed space carries the source bytes exactly.
@@ -728,7 +738,7 @@ fn flat_paint(writer: &mut Writer, stream: &mut Stream, paint: &Paint) -> Result
         }
         Paint::Named(reference) => inks::paint(writer, stream, reference)?,
         Paint::Registration(r) => {
-            if !writer.native_inks || stream.scalar_artwork {
+            if !writer.native_inks || stream.mask_mode.is_some() {
                 return Err(unsupported(
                     "Registration ink requires native-ink PDF artwork delivery",
                 ));
@@ -1049,7 +1059,7 @@ fn native_stroke(
         let Geometry::Path { commands } = geometry else {
             return Ok(false);
         };
-        if stream.scalar_artwork
+        if stream.mask_mode.is_some()
             || writer.page_uses_blends
             || stream.default_rgb.is_some()
             || !crate::strokes::is_default_tolerance(&stroke.curve_tolerance)
@@ -1060,7 +1070,7 @@ fn native_stroke(
     }
     let operand = match &stroke.color {
         Paint::Registration(r) => {
-            if !writer.native_inks || stream.scalar_artwork {
+            if !writer.native_inks || stream.mask_mode.is_some() {
                 return Err(unsupported(
                     "Registration strokes require native-ink PDF artwork delivery",
                 ));
@@ -1278,12 +1288,12 @@ fn items(
     });
     let calibrated_inks = writer.native_inks
         && writer.blend_space.is_some()
-        && !output.scalar_artwork
+        && output.mask_mode.is_none()
         && writer.form_depths.is_none()
         && writer.form_visits.is_none();
     let sole_ink_root = writer.native_inks
         && !writer.ungrouped_page
-        && !output.scalar_artwork
+        && output.mask_mode.is_none()
         && writer.form_depths.is_none()
         && writer.form_visits.is_none()
         && parent.is_none()
@@ -1294,7 +1304,7 @@ fn items(
         let item = &document.items[i];
         let world = scene::world_transform(document, i)?;
         if !writer.native_inks
-            && !output.scalar_artwork
+            && output.mask_mode.is_none()
             && knockout_group.is_none()
             && union.is_none()
             && let Some(mask) = resources.artwork_masks.get(&item.id)
@@ -1313,7 +1323,7 @@ fn items(
             output.content.push_str("Q\n");
             continue;
         }
-        if output.scalar_artwork
+        if output.mask_mode.is_some()
             && let Content::Samples { grid } = &item.content
             && let Some(decode) = grid.pdf_gray_decode
         {
@@ -1333,7 +1343,7 @@ fn items(
         // RGB owner form changes the printed coverage of a sampled gray function.
         let direct_luminosity = artwork_state.is_some()
             && !writer.native_inks
-            && !output.scalar_artwork
+            && output.mask_mode.is_none()
             && knockout_group.is_none()
             && union.is_none()
             && item.mask.is_none()
@@ -1371,7 +1381,8 @@ fn items(
         }
         let mut different_space = false;
         let enclosing = if item.has_pdf_blending_space() {
-            if (item.pdf_blending_profile.is_some() && !writer.native_inks) || output.scalar_artwork
+            if (item.pdf_blending_profile.is_some() && !writer.native_inks)
+                || output.mask_mode.is_some()
             {
                 return Err(unsupported(
                     "A retained PDF group blending profile requires native_inks vector delivery",
@@ -1395,7 +1406,7 @@ fn items(
         };
         let mut stream = Stream {
             default_rgb: writer.default_rgb,
-            scalar_artwork: output.scalar_artwork,
+            mask_mode: output.mask_mode,
             ..Stream::default()
         };
         let item_entry = if resources.ink_entries.contains(&i) {
@@ -1418,7 +1429,7 @@ fn items(
         // crop in sheet coordinates, let the form's BBox clip it exactly once.
         // Knockout footprint streams and the sole-page fast path keep their clips.
         let form_box = if writer.native_inks
-            && !stream.scalar_artwork
+            && stream.mask_mode.is_none()
             && !(sole_ink_root && matches!(item.content, Content::Frame { .. }))
             && writer.form_depths.is_none()
             && writer.form_visits.is_none()
@@ -1480,10 +1491,10 @@ fn items(
             }
         );
         let native_ink_leaf = writer.native_inks
-            && !stream.scalar_artwork
+            && stream.mask_mode.is_none()
             && !item.content.is_container()
             && knockout_group.is_none();
-        let group = if stream.scalar_artwork && isolated {
+        let group = if stream.mask_mode.is_some() && isolated {
             "/I true /CS /DeviceGray".into()
         } else if native_ink_leaf {
             "/I false".into()
@@ -1518,13 +1529,13 @@ fn items(
         // Preserve the host's existing colorants across a placed, ungrouped
         // page and its plain form clips. An extra buffer rounds edge coverage.
         let direct_ink = writer.native_inks
-            && !stream.scalar_artwork
+            && stream.mask_mode.is_none()
             && writer.form_depths.is_none()
             && writer.form_visits.is_none()
             && (matches!(&item.content, Content::Frame { frame } if frame.pdf_pass_through)
                 || (!isolated && item.clip.is_some()));
         let plain_container = ((writer.ungrouped_page || calibrated_inks) && !isolated
-            || stream.scalar_artwork && !isolated && item.clip.is_some()
+            || stream.mask_mode.is_some() && !isolated && item.clip.is_some()
             || direct_ink
             || opaque_profile_frame
             || matching_page_frame)

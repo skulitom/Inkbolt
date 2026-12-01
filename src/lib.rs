@@ -1460,6 +1460,8 @@ fn capability_report() -> Value {
         "field":"item.artwork_mask","modes":["alpha","luminance"],
         "source":"placed_vector_paths_gradients_and_glyph_outlines",
         "shared_form":"flat_luminosity_paths_on_top_level_solid_display_fills",
+        "large_vector_nested_forms":"reuse_identical_source_placement_and_clip_on_display_pages_without_knockout_or_external_backdrop",
+        "alpha_gradient_stops":"retain_rgb8_colors_without_a_default_rgb_profile",
         "luminance":"premultiplied_encoded_srgb","region":"optional_affine_rectangle",
         "native_inks":"owner_inks_preserved;mask_paints_use_display_coverage"
     });

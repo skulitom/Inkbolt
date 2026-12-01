@@ -82,7 +82,7 @@ fn placed_form(
     mut resources: PageResources,
 ) -> Result<usize, Error> {
     let mut stream = Stream {
-        scalar_artwork: true,
+        mask_mode: Some(mask.mode),
         default_rgb: writer.default_rgb,
         ..Stream::default()
     };
@@ -375,7 +375,7 @@ fn flat_luminosity_form(
         return Ok(None);
     }
     let mut stream = Stream {
-        scalar_artwork: true,
+        mask_mode: Some(Mode::Luminance),
         ..Default::default()
     };
     for i in children {
@@ -442,7 +442,7 @@ pub(super) fn uniform_fill(
             path_matrix = geometry::relative_transform(matrix, &[world])?;
         }
         stream.use_resource("ExtGState", mask.paint, "gs");
-        writer.page_requires_backdrop |= !stream.scalar_artwork;
+        writer.page_requires_backdrop |= stream.mask_mode.is_none();
     }
     stream.solid_color([r, g, b])?;
     stream.path(writer, geometry, path_matrix)?;
