@@ -106,6 +106,10 @@ On Windows, a waiting launcher joins an owned kill-on-close Job Object before it
 | 1 | A check/harness failed or inputs changed during execution |
 | 2 | Checks remain pending because of the quick budget/prerequisites |
 
+When a prerequisite such as the Rust build fails during a focused check,
+`--last-failed` retries it and runs the selected tests it blocked. The report
+lists those tests under `blocked_tests` on the failed prerequisite.
+
 A dotted `--only` selector runs one discovered Python test method. Its report
 records the method name, timing and any platform skip. The full module stays
 outside the scope of that run. A failed method enters `--last-failed` and

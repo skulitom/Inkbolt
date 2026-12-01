@@ -593,6 +593,33 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(report['checks'][case]['status'], 'passed')
         self.assertEqual(history['test_one']['status'], 'failed')
 
+    def test_retry_after_failed_build_runs_the_blocked_focused_checks(self):
+        for name in ('one', 'two'):
+            self.write(f'tests/test_{name}.py', 'value=1')
+        self.write('engine.exe', 'test-binary')
+        state = self.root/'state'
+        state.mkdir()
+        case = 'test_one.Drawing.test_cut'
+        fail_build = True
+        def fake(argv, *args):
+            if argv[:2] == ['cargo', 'build'] and fail_build:
+                return dict(status='failed', seconds=.01, exit_code=1, output='compile failed')
+            output = ('test result: ok. 1 passed; 0 failed\n' if argv[:2] == ['cargo', 'test']
+                      else 'Ran 1 test in 0.01s\nOK\n')
+            return dict(status='passed', seconds=.01, exit_code=0, output=output)
+        def report():
+            return json.loads(Path(verify.load_state(state/'state.json')['latest_report']).read_bytes())
+        self.assertEqual(self.mini_run(['--only', case, '--rust-lib', 'edges'], fake, state), 1)
+        self.assertEqual(set(report()['checks']['build']['blocked_tests']), {case, 'rust-lib:edges'})
+        self.assertEqual(self.mini_run(['--last-failed'], fake, state), 1)
+        fail_build = False
+        self.assertEqual(self.mini_run(['--last-failed'], fake, state), 0)
+        repaired = report()
+        self.assertEqual(repaired['checks'][case]['status'], 'passed')
+        self.assertEqual(repaired['checks']['rust-lib:edges']['tests'], 1)
+        self.assertIn('test_two', repaired['outside_scope'])
+        self.assertEqual(repaired['deferred'], [])
+
     def test_forecast_deferral_keeps_unresolved_failure_and_force_refreshes_timing(self):
         for name in ('one', 'two'): self.write(f'tests/test_{name}.py', 'value=1')
         self.write('engine.exe', 'test-binary')

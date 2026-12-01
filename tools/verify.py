@@ -141,6 +141,8 @@ def select(args, modules, history):
         names = {n for n, row in history.items() if row.get('status') == 'failed'}
         if not names:
             raise ValueError('No unresolved failures; run the default check to resume pending work')
+        # A fixed compiler or guard still has to run the focused tests it blocked.
+        names.update(test for name in tuple(names) for test in history[name].get('blocked_tests', ()))
         unknown = {n for n in names if not known(n) and not n.startswith(RUST_FILTER_PREFIXES)}
         if unknown:
             raise ValueError('Failed checks no longer exist: ' + ', '.join(sorted(unknown)))
@@ -372,6 +374,9 @@ def verify(args, state, started, deadline):
     for name, argv in prerequisites:
         rows[name] = stage(name, argv)
         if rows[name]['status'] not in ('passed', 'reused'):
+            if rows[name]['status'] == 'failed' and (args.only or args.rust or args.rust_lib or args.last_failed):
+                prior = history.get(name, {}).get('blocked_tests', ())
+                rows[name]['blocked_tests'] = sorted(set(prior) | work)
             break
     binary = file_hash(EXE)
     if all(rows.get(n, {}).get('status') in ('passed', 'reused') for n, _ in prerequisites):
