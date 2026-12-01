@@ -120,16 +120,33 @@ class PdfArtworkMaskTests(unittest.TestCase):
         self.assertEqual(rgba[3::4], bytes(round(255*shared_coverage(x+.5, y+.5))
                                           for y in range(height) for x in range(width)))
 
+    def test_gradient_shadings_preserve_rgb_luminance_and_opacity_stops(self):
+        for kind, shading_type in [('linear', 2), ('radial', 3)]:
+            with self.subTest(kind=kind):
+                pdf = Pdf(self.export(gradient_sheet(kind)))
+                shadings = [o for o in pdf.objects.values() if 'ShadingType' in o]
+                self.assertCountEqual([s['ColorSpace'] for s in shadings], ['DeviceRGB'] + ['DeviceGray'] * 3)
+                gray_stops = []
+                for shading in shadings:
+                    self.assertEqual(shading['ShadingType'], shading_type)
+                    function = pdf.get(pdf.get(shading['Function'])['Functions'][0])
+                    if shading['ColorSpace'] == 'DeviceRGB':
+                        self.assertEqual(function['C0'], [v / 255 for v in RED[:3]])
+                        self.assertEqual(function['C1'], [v / 255 for v in GREEN[:3]])
+                    else:
+                        gray_stops.append((function['C0'][0], function['C1'][0]))
+                opacity = (RED[3] / 255, GREEN[3] / 255)
+                expected = [opacity, opacity, (luminance(RED), luminance(GREEN))]
+                for actual, target in zip(sorted(gray_stops), sorted(expected)):
+                    for stop, value in zip(actual, target):
+                        self.assertAlmostEqual(stop, value)
+
     def compare_reader(self, read):
         for kind in ('shared', 'linear', 'radial'):
             with self.subTest(kind=kind):
                 doc = shared_sheet() if kind == 'shared' else gradient_sheet(kind)
                 coverage = shared_coverage if kind == 'shared' else lambda x, y: gradient_coverage(kind, x, y)
                 pdf = Pdf(self.export(doc))
-                if kind != 'shared':
-                    shadings = [o for o in pdf.objects.values() if 'ShadingType' in o]
-                    self.assertEqual(len(shadings), 4)
-                    self.assertTrue(all(o['ColorSpace'] == 'DeviceGray' for o in shadings))
                 w, h = doc['width'], doc['height']
                 self.assertLessEqual(max(reader_errors(read(pdf.data, w, h), w, h, coverage)), 4)
         # Both soft-mask modes must attenuate a partially opaque owner once.
