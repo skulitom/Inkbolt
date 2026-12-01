@@ -1348,10 +1348,9 @@ fn items(
             continue;
         }
         let artwork_state = resources.artwork_masks.get(&item.id);
-        // Apply a recoverable mask to the original opaque fill. An extra isolated
-        // RGB owner form can change the printed coverage of a sampled gray mask.
-        let direct_luminosity = artwork_state.is_some()
-            && !writer.native_inks
+        // Apply the recovered mask to its opaque fill. An isolated owner changes
+        // sampled luminosity in print and can round alpha on an ungrouped page.
+        let direct_masked_fill = artwork_state.is_some()
             && output.mask_mode.is_none()
             && knockout_group.is_none()
             && union.is_none()
@@ -1360,10 +1359,16 @@ fn items(
             && item.blend == BlendMode::Normal
             && item.artwork_mask.as_ref().is_some_and(|mask| {
                 mask.enabled
-                    && mask.mode == crate::artwork_masks::Mode::Luminance
-                    && mask.pdf_form.is_some_and(|f| {
-                        f.survival_opacity == Some(0.)
-                            || artwork_state.is_some_and(|s| s.direct_sampled_fill)
+                    && mask.pdf_form.is_some_and(|f| match mask.mode {
+                        crate::artwork_masks::Mode::Luminance => {
+                            !writer.native_inks
+                                && (f.survival_opacity == Some(0.)
+                                    || artwork_state.is_some_and(|s| s.direct_sampled_fill))
+                        }
+                        crate::artwork_masks::Mode::Alpha => {
+                            writer.ungrouped_page
+                                && artwork_state.is_some_and(|s| s.direct_sampled_fill)
+                        }
                     })
             });
         let precise_scalar_fill = resources.scalar_luminosity
@@ -1375,7 +1380,7 @@ fn items(
                 }
             );
         if (precise_scalar_fill
-            || direct_luminosity
+            || direct_masked_fill
             || artwork_state.is_some_and(|s| s.source_to_sheet.is_some()))
             && artwork::uniform_fill(
                 writer,

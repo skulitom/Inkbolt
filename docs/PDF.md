@@ -719,9 +719,20 @@ Five previously refused pages in the 256-page synthetic archive use this
 arrangement. Each completed three import/export cycles on Windows and Linux.
 All 135 comparisons to their originals matched in MuPDF, Poppler and
 Ghostscript at 72, 144 and 288 dpi. The earlier 170 standard-profile files
-stayed byte-identical. In a separate sheared-image test, both the original
-and the edited export matched all 36 Poppler and Ghostscript comparisons.
-MuPDF differed by at most one RGB level in its 18 comparisons.
+stayed byte-identical.
+
+When the source page has no blending group and uses normal, opaque fills,
+reuse the import result's `page.pdf_options` for standalone PDF delivery.
+Inkbolt keeps the page ungrouped, applies the image mask directly to a single
+opaque fill and preserves the mask form's explicit DeviceRGB blending space.
+After transferring the artwork, use the destination sheet's PDF options.
+
+Two sheared-image controls used the same RGB and alpha samples. One mask
+form selected DeviceRGB and the other selected DeviceGray. Each control was
+exported three times before and after editing one pixel. All 108 comparisons
+matched the corresponding source or edited reference exactly in MuPDF,
+Poppler and Ghostscript at 72, 144 and 288 dpi. The default display export
+of the RGB control differed by up to one level in MuPDF.
 
 #### Edit a sampled grayscale mask
 

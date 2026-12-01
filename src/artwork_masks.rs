@@ -25,6 +25,9 @@ pub(crate) fn encoded_luminance(r: f64, g: f64, b: f64) -> f64 {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PdfForm {
+    /// The alpha form explicitly selected DeviceRGB for artwork containing an RGB image.
+    #[serde(default, skip_serializing_if = "crate::model::is_false")]
+    pub rgb_image_group: bool,
     pub scale: f64,
     /// Opaque DeviceGray backdrop of a luminosity form, including its exterior.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -295,6 +298,11 @@ pub(crate) fn validate(document: &Document) -> Result<Vec<Placement>, Error> {
             }
         }
         if let Some(mask) = &item.artwork_mask {
+            if mask.pdf_form.is_some_and(|f| f.rgb_image_group) && mask.mode != Mode::Alpha {
+                return Err(
+                    invalid("An RGB image blending group requires an alpha mask").at_item(&item.id),
+                );
+            }
             if let Some(gray) = mask.pdf_form.and_then(|f| f.backdrop_gray)
                 && (mask.mode != Mode::Luminance || !(0. ..=1.).contains(&gray))
             {

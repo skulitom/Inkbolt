@@ -71,6 +71,7 @@ struct PlacedForm<'a> {
     clipped: bool,
     luminosity: bool,
     pdf_form: bool,
+    rgb_image_group: bool,
 }
 
 fn placed_form(
@@ -162,7 +163,12 @@ fn placed_form(
             &format!("{} cm\n", numbers(&geometry::inverse(transform)?)?),
         );
     }
-    opacity::artwork_form(writer, &stream, form_region)
+    opacity::artwork_form(
+        writer,
+        &stream,
+        form_region,
+        mask.pdf_form.is_some_and(|f| f.rgb_image_group),
+    )
 }
 
 pub(super) fn prepare(
@@ -265,6 +271,7 @@ pub(super) fn prepare(
             clipped: mask.clip_region,
             luminosity: mask.mode == Mode::Luminance,
             pdf_form: mask.pdf_form.is_some(),
+            rgb_image_group: mask.pdf_form.is_some_and(|f| f.rgb_image_group),
         });
         let form = if let Some(&form) = key.as_ref().and_then(|k| placed_forms.get(k)) {
             form
@@ -321,9 +328,10 @@ pub(super) fn prepare(
             && owner.opacity == 1.
             && owner.fill_opacity == 1.
             && instance.items.iter().any(|item| {
-                matches!(
-                    &item.content, Content::Samples { grid } if grid.pdf_gray_decode.is_some()
-                )
+                matches!(&item.content, Content::Samples { grid } if match mask.mode {
+                    Mode::Luminance => grid.pdf_gray_decode.is_some(),
+                    Mode::Alpha => writer.ungrouped_page && grid.pdf_rgb_image,
+                })
             });
         if let Some(parent) = placement.parent {
             children[parent].insert(owner.id.clone(), mask_states);
@@ -390,7 +398,7 @@ fn flat_luminosity_form(
             )?;
         }
     }
-    opacity::artwork_form(writer, &stream, Some((mask.region, identity()))).map(Some)
+    opacity::artwork_form(writer, &stream, Some((mask.region, identity())), false).map(Some)
 }
 
 /// A single PDF fill receives the current mask directly. Applying the mask

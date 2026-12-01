@@ -368,6 +368,32 @@ class EditablePdfPage(unittest.TestCase):
         objects[7] = stream(alpha, fields + b'/ColorSpace /DeviceGray')
         result = self.read(pdf(objects), as_placement=True)
         doc = result['document']
+        # Keep the absence of a page blending group across standalone deliveries.
+        # Placed artwork still uses its destination sheet's settings.
+        page = self.read(pdf(objects))
+        for _ in range(2):
+            options = page['page']['pdf_options']
+            self.assertEqual(options['color'], 'native_inks_ungrouped')
+            delivery = self.invoke(dict(command='document.export', document=page['document'],
+                                        format='pdf', pdf_options=options))
+            parsed = Pdf(delivery)
+            self.assertNotIn('Group', parsed.pages[0])
+            self.assertFalse(parsed.pages[0]['Resources'].get('XObject'))
+            mask, = [obj['SMask'] for obj in parsed.objects.values()
+                     if isinstance(obj, dict) and isinstance(obj.get('SMask'), dict)]
+            self.assertEqual(parsed.get(mask['G'])['Group']['CS'], 'DeviceRGB')
+            page = self.read(base64.b64decode(delivery['data']))
+        gray = self.read(pdf({**objects, 5:objects[5].replace(b'/CS /DeviceRGB', b'/CS /DeviceGray')}))
+        gray_mask, = [i['artwork_mask'] for i in gray['document']['items'] if i.get('artwork_mask')]
+        self.assertNotIn('rgb_image_group', gray_mask['pdf_form'])
+        gray_pdf = Pdf(self.invoke(dict(command='document.export', document=gray['document'],
+                                        format='pdf', pdf_options=gray['page']['pdf_options'])))
+        mask, = [obj['SMask'] for obj in gray_pdf.objects.values()
+                 if isinstance(obj, dict) and isinstance(obj.get('SMask'), dict)]
+        self.assertEqual(gray_pdf.get(mask['G'])['Group']['CS'], 'DeviceGray')
+        grouped = {**objects, 3:objects[3].replace(b'/Type /Page', b'/Type /Page /Group << /S /Transparency /CS /DeviceRGB /I true >>')}
+        self.assertNotEqual(self.read(pdf(grouped))['page'].get('pdf_options', {}).get('color'),
+                            'native_inks_ungrouped')
 
         def samples(snapshot):
             item, = [i for i in snapshot['items'] if i['content']['type'] == 'samples']
@@ -394,6 +420,7 @@ class EditablePdfPage(unittest.TestCase):
         wrong_mode = deepcopy(doc)
         owner, = [item for item in wrong_mode['items'] if item.get('artwork_mask')]
         owner['artwork_mask']['mode'] = 'luminance'
+        self.assertTrue(owner['artwork_mask']['pdf_form'].pop('rgb_image_group'))
         error = self.invoke(dict(command='document.render', document=wrong_mode), 1)
         self.assertEqual(error['code'], 'UNSUPPORTED')
         self.assertIn('mask source', error['message'])

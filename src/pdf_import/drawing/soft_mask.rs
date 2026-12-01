@@ -5,6 +5,8 @@ use crate::artwork_masks::{Mask, Mode, PdfForm};
 // transitive object identities and the maximum simultaneous depths reached
 // while interpreting this source, including ordinary forms inside it.
 struct Traversal {
+    // Direct image paints in this definition, excluding separately evaluated nested masks.
+    rgb_image: bool,
     forms: BTreeSet<Id>,
     form_depth: usize,
     mask_depth: usize,
@@ -16,6 +18,10 @@ pub(super) struct Scope {
 }
 
 impl Scope {
+    pub(super) fn record_rgb_image(&mut self) {
+        self.traversal.rgb_image = true;
+    }
+
     pub(super) fn visit_form(&mut self, id: Id, depth: usize) {
         self.traversal.forms.insert(id);
         self.traversal.form_depth = self.traversal.form_depth.max(depth - self.outer_depth);
@@ -89,13 +95,15 @@ impl<'a> Drawing<'a> {
         Ok(Group {
             isolated,
             profile: None,
-            device: None,
+            device: (root && mode == Mode::Alpha && space.is_some_and(|v| v.named(b"DeviceRGB")))
+                .then_some(ProcessSpace::Rgb),
         })
     }
 
     fn mask_transfer(&mut self, value: Option<&Value>) -> Result<PdfForm, Error> {
         let pdf = self.pdf;
         let identity = PdfForm {
+            rgb_image_group: false,
             scale: 1.,
             backdrop_gray: None,
             survival_opacity: None,
@@ -238,7 +246,7 @@ impl<'a> Drawing<'a> {
         {
             return Err(unsupported("A PDF soft mask requires a transparency form"));
         }
-        self.mask_group(field(form, b"Group")?, mode, true)?;
+        let group = self.mask_group(field(form, b"Group")?, mode, true)?;
         if self.mask_scopes.len() >= crate::limits::artwork_masks::MAX_NESTING {
             return Err(limit(
                 "PDF soft-mask nesting exceeds the source depth limit",
@@ -274,7 +282,8 @@ impl<'a> Drawing<'a> {
         inner.alpha = 1.;
         inner.stroke.alpha = 1.;
         inner.blend = BlendMode::Normal;
-        let source = self.mask_source(id, local, inner, loc)?;
+        let (source, rgb_image) = self.mask_source(id, local, inner, loc)?;
+        transfer.rgb_image_group = rgb_image && group.device == Some(ProcessSpace::Rgb);
         Ok(Mask {
             pdf_form: Some(transfer),
             source,
@@ -294,7 +303,7 @@ impl<'a> Drawing<'a> {
         resources: &'a Dict,
         state: State,
         loc: (Id, usize),
-    ) -> Result<String, Error> {
+    ) -> Result<(String, bool), Error> {
         let outer_depth = self.active.len();
         let cached = self.mask_sources.get(&id).and_then(|sources| {
             sources.iter().find(|s| {
@@ -331,6 +340,7 @@ impl<'a> Drawing<'a> {
             self.mask_scopes.push(Scope {
                 outer_depth,
                 traversal: Traversal {
+                    rgb_image: false,
                     forms: BTreeSet::from([id]),
                     form_depth: 1,
                     mask_depth: 1,
@@ -354,7 +364,7 @@ impl<'a> Drawing<'a> {
         if let Some(parent) = self.mask_scopes.last_mut() {
             parent.visit_mask(&traversal, outer_depth);
         }
-        Ok(item)
+        Ok((item, traversal.rgb_image))
     }
 }
 
@@ -410,6 +420,7 @@ fn survival_curve(bytes: &[u8]) -> Result<PdfForm, Error> {
         _ => return Err(fail()),
     };
     Ok(PdfForm {
+        rgb_image_group: false,
         scale,
         backdrop_gray: None,
         survival_opacity: Some(unit(p)?),

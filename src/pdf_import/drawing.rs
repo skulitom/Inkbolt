@@ -375,7 +375,7 @@ impl Drawing<'_> {
             device,
         })
     }
-    pub fn ungrouped_pen_page(&self) -> bool {
+    pub fn ungrouped_paint_page(&self) -> bool {
         !self.page_has_group
             && self.first_ungrouped_incompatible.is_none()
             && self.document.items.iter().any(|item| {
@@ -385,7 +385,7 @@ impl Drawing<'_> {
                         stroke: Some(_),
                         ..
                     }
-                )
+                ) || matches!(&item.content, Content::Samples { grid } if grid.pdf_rgb_image)
             })
     }
     pub fn native_page(&self) -> Result<bool, Error> {
@@ -858,6 +858,9 @@ impl<'a> Drawing<'a> {
                 == Some(crate::artwork_masks::Mode::Alpha)
                 && pdf.resolve(field(d, b"ColorSpace")?)?.named(b"DeviceRGB")
             {
+                if let Some(scope) = self.mask_scopes.last_mut() {
+                    scope.record_rgb_image();
+                }
                 self.images.rgb_mask_placement(
                     pdf,
                     id,

@@ -23,12 +23,7 @@ pub(super) struct Field {
 }
 
 pub(super) fn gray_form(writer: &mut Writer, stream: &Stream) -> Result<usize, Error> {
-    let dictionary = format!(
-        "/Type /XObject /Subtype /Form /BBox [{}] /Group << /S /Transparency /CS /DeviceGray /I true >> /Resources {}",
-        writer.page_bbox,
-        stream.dictionary(None)
-    );
-    writer.form(&dictionary, stream)
+    artwork_form(writer, stream, None, false)
 }
 
 pub(super) fn field(
@@ -48,7 +43,7 @@ pub(super) fn artwork_field(
     region: Option<([f64; 4], Matrix)>,
     transfer: Option<crate::artwork_masks::PdfForm>,
 ) -> Result<Field, Error> {
-    let form = artwork_form(writer, &stream, region)?;
+    let form = artwork_form(writer, &stream, region, false)?;
     field_for_form(form, mode, outside, transfer)
 }
 
@@ -56,19 +51,27 @@ pub(super) fn artwork_form(
     writer: &mut Writer,
     stream: &Stream,
     region: Option<([f64; 4], Matrix)>,
+    rgb_image_group: bool,
 ) -> Result<usize, Error> {
-    if let Some(([x, y, w, h], transform)) = region {
-        // The caller supplies the contents in this form's coordinate system.
-        let dictionary = format!(
-            "/Type /XObject /Subtype /Form /BBox [{}] /Matrix [{}] /Group << /S /Transparency /CS /DeviceGray /I true >> /Resources {}",
-            numbers(&[x, y, x + w, y + h])?,
-            numbers(&transform)?,
-            stream.dictionary(None)
-        );
-        writer.form(&dictionary, stream)
+    let space = if rgb_image_group {
+        "DeviceRGB"
     } else {
-        gray_form(writer, stream)
-    }
+        "DeviceGray"
+    };
+    // The stream uses the retained form's coordinate system when a region is present.
+    let (bbox, matrix) = if let Some(([x, y, w, h], transform)) = region {
+        (
+            numbers(&[x, y, x + w, y + h])?,
+            format!(" /Matrix [{}]", numbers(&transform)?),
+        )
+    } else {
+        (writer.page_bbox.clone(), String::new())
+    };
+    let dictionary = format!(
+        "/Type /XObject /Subtype /Form /BBox [{bbox}]{matrix} /Group << /S /Transparency /CS /{space} /I true >> /Resources {}",
+        stream.dictionary(None)
+    );
+    writer.form(&dictionary, stream)
 }
 
 pub(super) fn field_for_form(
