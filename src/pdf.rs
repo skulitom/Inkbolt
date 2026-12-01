@@ -1340,7 +1340,7 @@ fn items(
         }
         let artwork_state = resources.artwork_masks.get(&item.id);
         // Apply a recoverable mask to the original opaque fill. An extra isolated
-        // RGB owner form changes the printed coverage of a sampled gray function.
+        // RGB owner form can change the printed coverage of a sampled gray mask.
         let direct_luminosity = artwork_state.is_some()
             && !writer.native_inks
             && output.mask_mode.is_none()

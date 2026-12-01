@@ -843,9 +843,10 @@ impl<'a> Drawing<'a> {
                     "An RGB image with a remapped profile requires calibrated image samples",
                 ));
             }
-            if state.intent != crate::profiles::Intent::RelativeColorimetric
-                || state.black_point != PdfBlackPoint::Inherited
-            {
+            let image_policy = (state.intent != crate::profiles::Intent::RelativeColorimetric
+                || state.black_point != PdfBlackPoint::Inherited)
+                .then(|| state.profile_policy());
+            if image_policy.is_some() && state.mask_source.is_none() {
                 return Err(unsupported(
                     "Explicit PDF image black-point policy or nondefault rendering intent is unsupported",
                 ));
@@ -857,6 +858,7 @@ impl<'a> Drawing<'a> {
                 self.images.mask_placement(
                     pdf,
                     id,
+                    image_policy,
                     &mut self.remaining_bytes,
                     self.profile,
                     self.control,

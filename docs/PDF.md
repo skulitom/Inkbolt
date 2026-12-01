@@ -707,6 +707,24 @@ write probe before the model ran. These are two completed trials of one edit.
 
 #### Edit a sampled grayscale mask
 
+A grayscale mask image can retain the rendering intent and black-point setting
+in effect where the form paints it. The sample grid exposes both values in
+`pdf_image_policy` when the source selects a nondefault policy. Reusing the
+image under another graphics state keeps each placement's policy. Editing a
+16-bit sample and exporting the PDF preserves the policy alongside the
+original sample precision. For an opaque solid fill revealed through a sampled
+luminosity mask, Inkbolt applies the mask directly to the fill. An extra
+isolated form changed printed coverage by up to 67 levels out of 255 in
+Ghostscript on the test sheet.
+
+Two test sheets placed the same image three times under different rendering
+intents and black-point settings. The original and edited exports now match
+the reference in all 36 comparisons across MuPDF, Poppler and Ghostscript at
+72, 144 and 288 dpi. Windows and Linux also reproduced the same 170 standard
+and 16 large-vector archive deliveries byte for byte. Three other archive
+pages pass the sampled-image policy check and still stop at a later gradient
+or blend.
+
 A DeviceGray function in a mask can store a rectangular grid of 16-bit
 knots. Inkbolt reads a type 1 shading with a type 0 sampled function, linear
 interpolation, default sample encoding and gray range, and a bounding box

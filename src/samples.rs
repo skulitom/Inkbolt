@@ -66,6 +66,9 @@ impl Channels {
 pub struct Grid {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_gray_decode: Option<PdfGrayDecode>,
+    /// Effective graphics-state color policy at a sampled PDF mask image placement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_image_policy: Option<crate::swatches::ProfilePolicy>,
     /// Bounds [x0, x1, y0, y1] of the first and last sample knots in a PDF mask shading.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_function_domain: Option<[f64; 4]>,
@@ -138,6 +141,13 @@ impl Grid {
         {
             return Err(invalid(
                 "PDF mask functions require 16-bit gray knots, bilinear sampling and an increasing domain on both axes",
+            ));
+        }
+        if self.pdf_image_policy.is_some()
+            && (self.pdf_gray_decode.is_none() || self.pdf_function_domain.is_some())
+        {
+            return Err(invalid(
+                "PDF image color policy requires a sampled gray mask image",
             ));
         }
         if self.pdf_gray_decode.is_some() {
@@ -484,6 +494,9 @@ pub(crate) fn inspect(content: &Content) -> Option<Value> {
     let mut summary = json!({"width":grid.width,"height":grid.height,"depth":grid.depth,"channels":grid.channels,"sampling":grid.sampling,"sample_encoding":grid.encoding,"source_profile":grid.profile.as_ref().map(crate::sample_profiles::identity).transpose().ok().flatten(),"data_bytes":grid.data_hex.len()/2,"data_sha256":crate::assets::sha256(&crate::render::unhex(&grid.data_hex)),"encoding":"little_endian_straight_channel_bytes"});
     if let Some(decode) = grid.pdf_gray_decode {
         summary["pdf_gray_decode"] = json!(decode);
+    }
+    if let Some(policy) = grid.pdf_image_policy {
+        summary["pdf_image_policy"] = json!(policy);
     }
     if let Some(domain) = grid.pdf_function_domain {
         summary["pdf_function_domain"] = json!(domain);

@@ -140,7 +140,7 @@ fn overprint_process(
     Ok(())
 }
 
-fn profile_state(
+pub(super) fn profile_state(
     writer: &mut Writer,
     intent: crate::profiles::Intent,
     point: PdfBlackPoint,

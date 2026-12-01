@@ -512,6 +512,7 @@ fn gray_mask_grid(
     bytes: &[u8],
     decode: crate::samples::PdfGrayDecode,
     domain: Option<[f64; 4]>,
+    image_policy: Option<crate::swatches::ProfilePolicy>,
     control: &Control,
 ) -> Result<Content, Error> {
     use crate::samples::{Channels, Depth, Grid, PdfGrayDecode};
@@ -531,6 +532,7 @@ fn gray_mask_grid(
     Ok(Content::Samples {
         grid: Box::new(Grid {
             pdf_gray_decode: Some(decode),
+            pdf_image_policy: image_policy,
             pdf_function_domain: domain,
             profile: None,
             encoding: Default::default(),
@@ -553,6 +555,7 @@ impl Images {
         &mut self,
         pdf: &Container,
         id: Id,
+        image_policy: Option<crate::swatches::ProfilePolicy>,
         remaining: &mut usize,
         profile: ResourceProfile,
         control: &Control,
@@ -588,7 +591,15 @@ impl Images {
             "bits_per_component":plane.bits,"decode":decode,"sample_sha256":assets::sha256(&bytes)
         }));
         Ok((
-            gray_mask_grid(plane.size, unit, &bytes, decode, None, control)?,
+            gray_mask_grid(
+                plane.size,
+                unit,
+                &bytes,
+                decode,
+                None,
+                image_policy,
+                control,
+            )?,
             plane.size,
         ))
     }
@@ -703,6 +714,7 @@ impl Images {
             &bytes,
             crate::samples::PdfGrayDecode::Identity,
             Some(domain),
+            None,
             control,
         )
     }

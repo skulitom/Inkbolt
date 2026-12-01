@@ -241,6 +241,54 @@ class EditablePdfPage(unittest.TestCase):
                 self.assertIn(error['code'], ('UNSUPPORTED','INVALID_PDF'))
                 self.assertEqual(error['details']['page_index'], 0)
 
+    def test_gray_mask_image_keeps_the_color_policy_of_each_placement(self):
+        policies = [
+            dict(intent='perceptual', pdf_black_point='off'),
+            dict(intent='saturation', pdf_black_point='reader_default'),
+            None,
+        ]
+        objects = page_objects(b'/Mask gs 1 0 0 rg 0 0 48 40 re f',
+                               resources=b'<< /ExtGState << /Mask << /SMask << /S /Luminosity /G 5 0 R >> >> >> >>')
+        objects[5] = stream(
+            b'q /A gs 12 0 0 12 2 8 cm /I Do Q q /B gs 12 0 0 12 17 8 cm /I Do Q '
+            b'q 12 0 0 12 32 8 cm /I Do Q',
+            b'/Subtype /Form /BBox [0 0 48 40] /Group << /S /Transparency /CS /DeviceGray /I true >> '
+            b'/Resources << /ExtGState << /A << /RI /Perceptual /UseBlackPtComp /OFF >> '
+            b'/B << /RI /Saturation /UseBlackPtComp /Default >> >> /XObject << /I 6 0 R >> >>')
+        objects[1] = objects[1].replace(b'/Catalog', b'/Catalog /Version /2.0')
+        original = bytes.fromhex('1234abcd')
+        objects[6] = stream(original, b'/Subtype /Image /Width 2 /Height 1 /BitsPerComponent 16 /ColorSpace /DeviceGray')
+        doc = self.read(pdf(objects))['document']
+
+        def samples(document):
+            return [i for i in document['items'] if i['content']['type'] == 'samples']
+
+        source = samples(doc)
+        self.assertEqual([i['content']['grid'].get('pdf_image_policy') for i in source], policies)
+        changed = self.edit(doc, [dict(op='sample_replace', id=source[1]['id'],
+                                       region=dict(x=0, y=0, width=1, height=1), data_hex='3512ffff')])
+        result = self.invoke(dict(command='document.export', format='pdf', document=changed))
+        encoded = base64.b64decode(result['data'])
+        parsed = Pdf(result)
+        states = [obj for obj in parsed.objects.values() if isinstance(obj, dict) and obj.get('Type') == 'ExtGState']
+        self.assertIn(('Perceptual', 'OFF'), [(s.get('RI'), s.get('UseBlackPtComp')) for s in states])
+        self.assertIn(('Saturation', 'Default'), [(s.get('RI'), s.get('UseBlackPtComp')) for s in states])
+        # The solid owner paints with the mask directly. Inserting an isolated
+        # RGB form here changes the printed coverage of a grayscale image.
+        self.assertFalse(parsed.pages[0]['Resources'].get('XObject'))
+        reopened = self.read(encoded)['document']
+        reopened_grids = [i['content']['grid'] for i in samples(reopened)]
+        self.assertEqual([g.get('pdf_image_policy') for g in reopened_grids], policies)
+        self.assertEqual([g['data_hex'] for g in reopened_grids],
+                         ['3412ffffcdabffff', '3512ffffcdabffff', '3412ffffcdabffff'])
+        self.assertEqual(self.rgba(reopened), self.rgba(changed))
+        invalid_doc = self.invoke(dict(command='document.create', id='ordinary', kind='raster', width=2, height=1))
+        grid = dict(source[0]['content']['grid'])
+        del grid['pdf_gray_decode']
+        invalid_doc['items'] = [dict(id='ordinary', content=dict(type='samples', grid=grid))]
+        error = self.invoke(dict(command='document.render', document=invalid_doc), 1)
+        self.assertIn('requires a sampled gray mask image', error['message'])
+
     def test_sampled_gray_mask_retains_native_codes_and_one_code_edits(self):
         for bits, inverted, mode in [(8, False, 'Luminosity'), (16, False, 'Luminosity'),
                                      (16, True, 'Luminosity'), (16, True, 'Alpha')]:

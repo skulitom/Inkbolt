@@ -324,7 +324,7 @@ pub(super) fn prepare(
             && owner.fill_opacity == 1.
             && instance.items.iter().any(|item| {
                 matches!(
-                    &item.content, Content::Samples { grid } if grid.pdf_function_domain.is_some()
+                    &item.content, Content::Samples { grid } if grid.pdf_gray_decode.is_some()
                 )
             });
         if let Some(parent) = placement.parent {
@@ -518,6 +518,11 @@ pub(super) fn sampled_image(
     stream
         .content
         .push_str(&format!("{} cm\n", numbers(&placement)?));
+    if let Some(policy) = grid.pdf_image_policy {
+        let (intent, point) = inks::profile_state(writer, policy.intent, policy.pdf_black_point);
+        let state = writer.add(format!("<< /Type /ExtGState{intent}{point} >>"))?;
+        stream.use_resource("ExtGState", state, "gs");
+    }
     stream.use_resource(resource, id, operator);
     stream.content.push_str("Q\n");
     Ok(())
