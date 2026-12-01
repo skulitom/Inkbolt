@@ -966,10 +966,19 @@ across the three readers and three resolutions.
 
 For a sheet with more than 32 mask references, set `resource_profile` to
 `large_vector` on import. Of 36 archive pages that hit the standard item or
-mask-reference limit, 16 open and export with that profile. Seventeen exceed
-32 distinct mask sources and three contain unsupported mask compositions.
+mask-reference limit, 22 open and export with that profile. The remaining 14
+contain unsupported mask compositions.
 The standard profile still delivers 170 of the 256 archive pages. All 170
 outputs match byte for byte between Windows and Linux. [Shared mask limits](ARTWORK_MASKS.md#limits-and-verification)
+
+Six more sheets retain 33 to 60 distinct mask sources across 64 to 124
+placements. Rendering each original, first export and second export at 72,
+144 and 288 dpi gave 108 exact delivery-to-source comparisons across MuPDF,
+Poppler and Ghostscript. These files still accumulate PDF groups during
+repeated export and reimport. Starting with the original, one sheet allowed
+three consecutive imports and the other five allowed five before reaching
+the 16-ancestor limit. An editable snapshot preserves the document hierarchy
+across revisions.
 
 ### Linked mask edits
 
@@ -1012,7 +1021,7 @@ The [publication error](PUBLICATION_RECEIPTS.md) now names the formats
 accepted for the filename. The timings above precede that change.
 [Evaluated revision](https://github.com/skulitom/Inkbolt/commit/3649686)
 
-All 16 additional pages survived a second import and export. The first and
+The first 16 additional pages survived a second import and export. The first and
 second deliveries matched each other in all 144 raster comparisons. Twelve
 pages also matched their original source at every resolution in every
 reader. Across all 16 pages, the largest channel differences from the source

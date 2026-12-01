@@ -316,7 +316,7 @@ class ArtworkMaskTests(unittest.TestCase):
             key = f'other{i}'
             doc['items'].append(dict(id=key, content=dict(type='mask_source')))
             owners[i]['artwork_mask']['source'] = key
-        self.assertIn('distinct sources', validate(1)['message'])
+        validate()  # Each placement can reference its own definition.
         for item in owners:
             item['artwork_mask'] = mask(enabled=False)
         # A small number of active placements fits with the same stored artwork.
@@ -325,7 +325,16 @@ class ArtworkMaskTests(unittest.TestCase):
         validate()
         for item in owners:
             item['artwork_mask']['enabled'] = True
+        # Only the source subtree and shared document resources are copied.
+        labels = [rect(f'caption{i}', name='x' * 900) for i in range(40)]
+        doc['items'].extend(labels)
+        validate()
+        for label in labels:
+            label['parent'] = 'source'
         self.assertIn('snapshot byte budget', validate(1)['message'])
+        for item in owners[4:]:
+            item['artwork_mask']['enabled'] = False
+        validate()
 
     def test_adjustments_skip_resource_roots_and_nested_masks_attenuate_once(self):
         color=[30,90,180,160]

@@ -1182,7 +1182,7 @@ fn validate_document(
     drop(worlds);
     crate::backgrounds::validate(document)?;
     crate::masks::validate_budget(document)?;
-    let mask_copies = crate::artwork_masks::validate(document)?;
+    let shared_masks = crate::artwork_masks::validate(document)?;
     crate::adjustments::validate_document(document)?;
     crate::layer_clipping::validate(document)?;
     crate::effects::validate(document)?;
@@ -1202,10 +1202,13 @@ fn validate_document(
     if snapshot_bytes > budget.bytes() {
         return Err(limit("Snapshot exceeds its resource-profile byte budget"));
     }
-    if snapshot_bytes > budget.bytes() / mask_copies {
-        return Err(limit(
-            "Expanded shared artwork masks exceed the large-vector snapshot byte budget",
-        ));
+    if snapshot_bytes > budget.bytes() / shared_masks.len().max(1) {
+        crate::artwork_masks::check_instance_bytes(
+            document,
+            &shared_masks,
+            budget.bytes(),
+            control,
+        )?;
     }
     control.check()?;
     Ok(())

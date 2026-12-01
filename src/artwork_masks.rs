@@ -190,8 +190,8 @@ fn gray_fill(item: &Item) -> bool {
         _ => false,
     }
 }
-/// Return the number of document-sized copies to budget for expanded mask work.
-pub(crate) fn validate(document: &Document) -> Result<usize, Error> {
+/// Return expanded placements when a document exceeds the standard reference count.
+pub(crate) fn validate(document: &Document) -> Result<Vec<Placement>, Error> {
     let references = document
         .items
         .iter()
@@ -223,11 +223,6 @@ pub(crate) fn validate(document: &Document) -> Result<usize, Error> {
     {
         let exclusively_alpha = alpha_only.entry(mask.source.as_str()).or_insert(true);
         *exclusively_alpha &= mask.mode == Mode::Alpha;
-    }
-    if shared && alpha_only.len() > MAX_MASKS {
-        return Err(limit(&format!(
-            "Large-vector artwork masks may share up to {MAX_MASKS} distinct sources"
-        )));
     }
     for (i, item) in document.items.iter().enumerate() {
         if let Some(source) = source_owner(document, i)? {
@@ -415,9 +410,47 @@ pub(crate) fn validate(document: &Document) -> Result<usize, Error> {
     if shared {
         // A nested source may occur repeatedly. Count its actual occurrences
         // after checking the graph, including the transforms of each one.
-        return Ok(placements(document)?.len().max(1));
+        return placements(document);
     }
-    Ok(1)
+    Ok(Vec::new())
+}
+
+/// Each materialized copy retains shared document resources and only its source
+/// subtree. Charge every occurrence, including nested masks and repeated uses.
+pub(crate) fn check_instance_bytes(
+    document: &Document,
+    placements: &[Placement],
+    mut remaining: usize,
+    control: &crate::control::Control,
+) -> Result<(), Error> {
+    let mut sizes = HashMap::new();
+    let mut serialized = Vec::new();
+    for placement in placements {
+        control.check()?;
+        let mask = document.items[placement.owner]
+            .artwork_mask
+            .as_ref()
+            .unwrap();
+        // Equal source and transform produce the same materialized document.
+        let key = (
+            mask.source.as_str(),
+            placement.source_to_sheet.map(f64::to_bits),
+        );
+        let size = if let Some(&size) = sizes.get(&key) {
+            size
+        } else {
+            let copy = instance(document, mask, placement.source_to_sheet)?;
+            serialized.clear();
+            serde_json::to_writer(&mut serialized, &copy)
+                .map_err(|_| invalid("Artwork mask source cannot be serialized"))?;
+            sizes.insert(key, serialized.len());
+            serialized.len()
+        };
+        remaining = remaining.checked_sub(size).ok_or_else(|| {
+            limit("Expanded shared artwork masks exceed the large-vector snapshot byte budget")
+        })?;
+    }
+    Ok(())
 }
 pub(crate) fn check_dependents_unlocked(document: &Document, index: usize) -> Result<(), Error> {
     if let Some(source) = source_owner(document, index)? {

@@ -563,6 +563,35 @@ class EditablePdfPage(unittest.TestCase):
                     output = Pdf(self.invoke(dict(command='document.export', document=document, format='pdf')))
                     document = self.read(output.data, resource_profile='large_vector')['document']
 
+    def test_distinct_pdf_masks_keep_independent_edits_after_export(self):
+        total = 40
+        stamps = [b'q 1 0 0 1 %d %d cm /M%d gs 1 0 0 rg 0 0 2 2 re f Q'
+                  % (6 * (i % 8), 6 * (i // 8), i) for i in range(total)]
+        states = [b'/M%d << /SMask << /S /Luminosity /G %d 0 R >> >>' % (i, i + 5)
+                  for i in range(total)]
+        table = page_objects(b' '.join(stamps), fields=b'/MediaBox [0 0 48 30]',
+                             resources=b'<< /ExtGState << ' + b' '.join(states) + b' >> >>')
+        for i in range(total):
+            table[i + 5] = stream(b'.5 g 0 0 2 2 re f', b'/Subtype /Form /BBox [0 0 2 2] '
+                                  b'/Group << /S /Transparency /CS /DeviceGray /I true >>')
+        original = pdf(table)
+        self.assertEqual(self.read(original, 1)['code'], 'RESOURCE_LIMIT')
+        document = self.read(original, resource_profile='large_vector')['document']
+        def ids(doc):
+            return [i['artwork_mask']['source'] for i in doc['items'] if 'artwork_mask' in i]
+        self.assertEqual(len(set(ids(document))), total)
+        first = ids(document)[0]
+        path = next(i for i in document['items'] if i.get('parent') == first)
+        edited = self.edit(document, [dict(op='fill', id=path['id'], paint=[255,255,255,255])])
+        for doc, first_alpha in [(document, 128), (edited, 255)]:
+            output = Pdf(self.invoke(dict(command='document.export', document=doc, format='pdf')))
+            reopened = self.read(output.data, resource_profile='large_vector')['document']
+            self.assertEqual((len(ids(reopened)), len(set(ids(reopened)))), (total, total))
+            pixels = self.rgba(reopened)
+            for i in range(total):
+                x, y = 6 * (i % 8), 29 - 6 * (i // 8)
+                self.assertEqual(pixels[4 * (48 * y + x) + 3], first_alpha if i == 0 else 128)
+
     def test_shared_mask_respects_inherited_resources_and_fill(self):
         # Both invoking forms call the same mask. Its /Opacity resolves in the caller.
         objects = page_objects(b'/A Do /B Do', resources=b'<< /XObject << /A 5 0 R /B 6 0 R >> >>')
