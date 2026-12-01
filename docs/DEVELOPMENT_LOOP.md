@@ -15,6 +15,12 @@ normal filename patterns. In three fresh processes per implementation, the
 median time to count the same 3,150 tests fell from 5.34 to 1.19 seconds on
 Windows and from 3.75 to 3.30 seconds on Linux under WSL2.
 
+The verifier streams the executable when checking its SHA-256 before and after a run.
+On a 68 MB Windows build and a 384 MB Linux build, peak Python allocation for
+one hash stayed below 272 KB on each host. Three alternated reads per method
+produced the same digests. Median hashing time fell from 92 to 74 ms on Windows
+and from 662 to 315 ms on Linux.
+
 | Need | Command |
 | --- | --- |
 | Default change-aware check | `python tools/verify.py` |

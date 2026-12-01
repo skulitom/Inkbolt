@@ -34,7 +34,10 @@ RUST_FILTER_PREFIXES = ('rust:', 'rust-lib:')
 
 
 def file_hash(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+    if not path.is_file():
+        return None
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
 def state_directory(root):
