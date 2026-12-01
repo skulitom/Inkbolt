@@ -1299,6 +1299,9 @@ fn items(
         && parent.is_none()
         && children.len() == 1
         && crate::backgrounds::visible_matte(document).is_none();
+    let sole_isolated_child = document.resource_profile == ResourceProfile::LargeVector
+        && children.len() == 1
+        && parent.is_some_and(|p| matches!(p.content, Content::Group { isolated: true, .. }));
     for i in children {
         writer.control.check()?;
         let item = &document.items[i];
@@ -1549,12 +1552,32 @@ fn items(
             && !different_space
             && knockout_group.is_none()
             && item.blend == BlendMode::Normal;
-        let group =
-            if (native_ink_leaf || plain_container) && opacity == 1.0 && mask_state.is_none() {
-                String::new()
-            } else {
-                format!("/Group << /S /Transparency {group} /K false >>")
-            };
+        // The parent already isolates this single fill. Give the path its own
+        // resources and clip without adding another transparency group on every edit.
+        let enclosed_fill = sole_isolated_child
+            && !writer.native_inks
+            && !item.has_pdf_blending_space()
+            && item.blend == BlendMode::Normal
+            && item.mask.is_none()
+            && knockout_group.is_none()
+            && union.is_none()
+            && entry.is_none()
+            && matches!(
+                &item.content,
+                Content::Vector {
+                    fill: Some(Paint::Solid(_) | Paint::Precise(_)),
+                    stroke: None,
+                    ..
+                }
+            );
+        let group = if (native_ink_leaf || plain_container || enclosed_fill)
+            && opacity == 1.0
+            && mask_state.is_none()
+        {
+            String::new()
+        } else {
+            format!("/Group << /S /Transparency {group} /K false >>")
+        };
         let id = writer
             .form(
                 &format!(

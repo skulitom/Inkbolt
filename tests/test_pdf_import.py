@@ -584,13 +584,21 @@ class EditablePdfPage(unittest.TestCase):
         path = next(i for i in document['items'] if i.get('parent') == first)
         edited = self.edit(document, [dict(op='fill', id=path['id'], paint=[255,255,255,255])])
         for doc, first_alpha in [(document, 128), (edited, 255)]:
-            output = Pdf(self.invoke(dict(command='document.export', document=doc, format='pdf')))
-            reopened = self.read(output.data, resource_profile='large_vector')['document']
-            self.assertEqual((len(ids(reopened)), len(set(ids(reopened)))), (total, total))
-            pixels = self.rgba(reopened)
-            for i in range(total):
-                x, y = 6 * (i % 8), 29 - 6 * (i // 8)
-                self.assertEqual(pixels[4 * (48 * y + x) + 3], first_alpha if i == 0 else 128)
+            deliveries = []
+            sizes = []
+            for generation in range(3):
+                with self.subTest(first_alpha=first_alpha, generation=generation + 1):
+                    output = Pdf(self.invoke(dict(command='document.export', document=doc, format='pdf')))
+                    doc = self.read(output.data, resource_profile='large_vector')['document']
+                    deliveries.append(hashlib.sha256(output.data).hexdigest())
+                    sizes.append(len(doc['items']))
+                    self.assertEqual((len(ids(doc)), len(set(ids(doc)))), (total, total))
+                    pixels = self.rgba(doc)
+                    for i in range(total):
+                        x, y = 6 * (i % 8), 29 - 6 * (i // 8)
+                        self.assertEqual(pixels[4 * (48 * y + x) + 3], first_alpha if i == 0 else 128)
+            self.assertEqual(len(set(sizes)), 1, sizes)
+            self.assertEqual(deliveries[1], deliveries[2])
 
     def test_shared_mask_respects_inherited_resources_and_fill(self):
         # Both invoking forms call the same mask. Its /Opacity resolves in the caller.

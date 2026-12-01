@@ -974,11 +974,24 @@ outputs match byte for byte between Windows and Linux. [Shared mask limits](ARTW
 Six more sheets retain 33 to 60 distinct mask sources across 64 to 124
 placements. Rendering each original, first export and second export at 72,
 144 and 288 dpi gave 108 exact delivery-to-source comparisons across MuPDF,
-Poppler and Ghostscript. These files still accumulate PDF groups during
-repeated export and reimport. Starting with the original, one sheet allowed
-three consecutive imports and the other five allowed five before reaching
-the 16-ancestor limit. An editable snapshot preserves the document hierarchy
-across revisions.
+Poppler and Ghostscript. All six sheets also completed six consecutive imports
+and exports. Five settled at 834 editable items after their first export and
+one at 405. Deliveries two through six were byte-identical for each sheet.
+All 54 sixth-delivery renders matched the original pages.
+
+Earlier deliveries added a transparency group around each neutral mask root
+and around single flat fills already inside isolated groups. One sheet reached
+the 16-ancestor limit after three imports and five did so after five. Large-vector
+export now uses the mask form's isolation for a neutral root and the enclosing
+group's isolation for an eligible single fill. The fill keeps its paint, clip
+and resources. In a 40-mask edit, one mask became fully opaque and the other
+39 kept half coverage through three exports.
+
+Requesting the large-vector profile for all 256 archive pages produced 192
+PDFs before and after the grouping change. Of these, 27 stayed byte-identical.
+The other 165 matched their previous output in all 1,485 render comparisons
+across the three readers at 72, 144 and 288 dpi. Windows and Linux produced
+identical first and second deliveries for all 22 pages that need the larger profile.
 
 ### Linked mask edits
 

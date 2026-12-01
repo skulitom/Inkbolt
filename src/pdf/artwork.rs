@@ -139,7 +139,9 @@ fn placed_form(
             && source.blend == BlendMode::Normal
             && source.clip.is_none()
             && !resources.artwork_masks.contains_key(&source.id)
-            && (gray_difference
+            && (mask.pdf_form.is_some()
+                && document.resource_profile == ResourceProfile::LargeVector
+                || gray_difference
                 || instance.items.iter().any(|item| {
                     matches!(
                         &item.content, Content::Samples { grid } if grid.pdf_gray_decode.is_some()
