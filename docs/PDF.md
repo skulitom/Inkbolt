@@ -722,8 +722,10 @@ intents and black-point settings. The original and edited exports now match
 the reference in all 36 comparisons across MuPDF, Poppler and Ghostscript at
 72, 144 and 288 dpi. Windows and Linux also reproduced the same 170 standard
 and 16 large-vector archive deliveries byte for byte. Three other archive
-pages pass the sampled-image policy check and still stop at a later gradient
-or blend.
+pages pass the sampled-image policy check. Two stop at a grayscale gradient
+with an explicit black-point setting. Removing only that setting in a test
+copy exposes a remapped RGB gradient. The original gray endpoints are exact
+byte fractions. The third page stops at a blend inside mask artwork.
 
 A DeviceGray function in a mask can store a rectangular grid of 16-bit
 knots. Inkbolt reads a type 1 shading with a type 0 sampled function, linear
