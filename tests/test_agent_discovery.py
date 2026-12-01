@@ -161,11 +161,16 @@ class AgentDiscoveryTests(unittest.TestCase):
         self.assertIn('operation.fields', subprocess.check_output([str(EXE), '--help'], text=True))
         with closing(Client(('--tools', 'essentials'))) as client:
             client.initialize()
-            for select in ('mask', 'selection', 'no_such_edit', index['operation_fields']['select']):
+            for select in ('mask', 'selection', 'stroke', 'geometry', 'op', 'Stroke', 'no_such_edit', index['operation_fields']['select']):
                 query = dict(name='operation.fields', select=select)
                 result = lookup(**query)['result']
                 self.assertEqual(client.success('schema.lookup', **query), result)
-                self.assertEqual(result['operations'], {n:v for n,v in expected.items() if select in n})
+                matches = {op: fields for op, fields in expected.items()
+                           if select in op or select in fields['required'] or select in fields['optional']}
+                self.assertEqual(result['operations'], matches)
+                if select == 'stroke':
+                    self.assertIn('vector', result['operations'])
+                    self.assertIn('stroke_expand', result['operations'])
         self.assertIn('mask_from_selection', actual)
         for options in (dict(select=''), dict(select='  '), dict(full=True)):
             self.assertEqual(lookup(name='operation.fields', **options)['error']['code'], 'INVALID_REQUEST')

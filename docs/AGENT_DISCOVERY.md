@@ -116,8 +116,12 @@ revision using the returned snapshot and PNG requests.
 
 ## Focused schemas
 
-In v0.86.0, use `operation.fields` to find edits by a
-case-sensitive substring of their name.
+Use `operation.fields` to find edits by a case-sensitive substring of their
+name or an exact top-level input name. For example, `select:"stroke"`
+returns the `vector` edit alongside the brush and outline operations. To
+change a pen width with `vector`, copy the current geometry, fill, fill rule
+and stroke, then change `stroke.width`. In v0.86.0 the selector searches edit
+names only.
 
 ```json
 {"command":"schema.lookup","name":"operation.fields","select":"mask"}

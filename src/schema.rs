@@ -390,17 +390,21 @@ pub(crate) fn lookup_in_workspace(
         if force_full || select.is_some_and(|s| s.trim().is_empty()) {
             return Err(Error::new(
                 "INVALID_REQUEST",
-                "Omit select or supply part of an operation name. For a full operation schema, use name operation and select its exact name.",
+                "Omit select or supply part of an operation name or an exact input name. For a full operation schema, use name operation and select its exact name.",
             ));
         }
         let operations: Map<_, _> = variants(&full()["$defs"]["Operation"])
             .into_iter()
-            .filter(|(_, op, _)| select.is_none_or(|query| op.contains(query)))
+            .filter(|(tag, op, schema)| {
+                select.is_none_or(|query| {
+                    op.contains(query) || query != *tag && schema["properties"].get(query).is_some()
+                })
+            })
             .map(|(tag, op, schema)| (op.to_owned(), input_names(schema, Some(tag))))
             .collect();
         return Ok(
             json!({"name":name,"select":select,"detail":"operation_fields","operations":operations,
-            "usage":"Each key is an op value. Look up name operation with that key as select for its validation schema. Omit select here to list all edits."}),
+            "usage":"Results match part of the edit name or an exact input name. Each key is an op value. Look up name operation with that key as select for its validation schema. Omit select to list all edits."}),
         );
     }
     if name == "command.fields" {
@@ -453,7 +457,7 @@ pub(crate) fn lookup_in_workspace(
             "handoff_quickstart":lookup_request("handoff.quickstart", None),
             "command_fields":lookup_request("command.fields", Some("session")),
             "operation_fields":lookup_request("operation.fields", Some("fill")),
-            "usage":"Use command.fields for command inputs, or operation.fields to find edits whose names contain select. Look up a command or type by name for details. Use full:true for a validation schema."}),
+            "usage":"Use command.fields for command inputs, or operation.fields to find edits by part of their name or by an exact input name. Look up a command or type by name for details. Use full:true for a validation schema."}),
         );
     }
     let root_type = TYPES
