@@ -1299,8 +1299,7 @@ fn items(
         && parent.is_none()
         && children.len() == 1
         && crate::backgrounds::visible_matte(document).is_none();
-    let sole_isolated_child = document.resource_profile == ResourceProfile::LargeVector
-        && children.len() == 1
+    let sole_isolated_child = children.len() == 1
         && parent.is_some_and(|p| matches!(p.content, Content::Group { isolated: true, .. }));
     for i in children {
         writer.control.check()?;

@@ -563,6 +563,28 @@ class EditablePdfPage(unittest.TestCase):
                     output = Pdf(self.invoke(dict(command='document.export', document=document, format='pdf')))
                     document = self.read(output.data, resource_profile='large_vector')['document']
 
+    def test_standard_flat_fill_stays_editable_across_pdf_deliveries(self):
+        drawing = b'1 .5 0 rg 2 2 14 9 re f'
+        grouped = page_objects(b'/A Do', resources=b'<< /XObject << /A 5 0 R >> >>')
+        grouped[5] = stream(drawing, b'/Subtype /Form /BBox [0 0 48 40] '
+                            b'/Group << /S /Transparency /I true /CS /DeviceRGB >>')
+        for label, original in [('plain', pdf(page_objects(drawing))), ('isolated', pdf(grouped))]:
+            doc = self.read(original)['document']
+            painted = next(i for i in doc['items'] if i['content']['type'] == 'vector')
+            doc = self.edit(doc, [dict(op='fill', id=painted['id'], paint=[17,153,85,180])])
+            expected = self.rgba(doc)
+            deliveries = []
+            for generation in range(4):
+                with self.subTest(source=label, generation=generation):
+                    output = Pdf(self.invoke(dict(command='document.export', format='pdf', document=doc)))
+                    deliveries.append(hashlib.sha256(output.data).hexdigest())
+                    doc = self.read(output.data)['document']
+                    self.assertEqual(len(doc['items']), 2)
+                    vectors = [i for i in doc['items'] if i['content']['type'] == 'vector']
+                    self.assertEqual(len(vectors), 1)
+                    self.assertEqual(self.rgba(doc), expected)
+            self.assertEqual(len(set(deliveries[1:])), 1)
+
     def test_distinct_pdf_masks_keep_independent_edits_after_export(self):
         total = 40
         stamps = [b'q 1 0 0 1 %d %d cm /M%d gs 1 0 0 rg 0 0 2 2 re f Q'

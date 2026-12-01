@@ -106,11 +106,12 @@ fn placed_form(
         gradient(writer, &mut stream, field, identity(), None)?;
     } else if !mask.clip_region || region.is_some() {
         let scalar_luminosity = mask.mode == Mode::Luminance && mask.pdf_form.is_some();
-        let mut gray_difference = false;
         let mut nested_gray_difference = false;
         if scalar_luminosity {
             for (i, item) in instance.items.iter().enumerate() {
-                if item.blend != BlendMode::Difference {
+                if item.blend != BlendMode::Difference
+                    || !matches!(item.content, Content::Group { isolated: true, .. })
+                {
                     continue;
                 }
                 if std::iter::once(i)
@@ -120,11 +121,8 @@ fn placed_form(
                         node.visible && node.opacity > 0. && node.fill_opacity > 0.
                     })
                 {
-                    gray_difference = true;
-                    if matches!(item.content, Content::Group { isolated: true, .. }) {
-                        nested_gray_difference = true;
-                        break;
-                    }
+                    nested_gray_difference = true;
+                    break;
                 }
             }
         }
@@ -140,8 +138,6 @@ fn placed_form(
             && source.clip.is_none()
             && !resources.artwork_masks.contains_key(&source.id)
             && (mask.pdf_form.is_some()
-                && document.resource_profile == ResourceProfile::LargeVector
-                || gray_difference
                 || instance.items.iter().any(|item| {
                     matches!(
                         &item.content, Content::Samples { grid } if grid.pdf_gray_decode.is_some()

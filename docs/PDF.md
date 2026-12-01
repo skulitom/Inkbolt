@@ -981,17 +981,29 @@ All 54 sixth-delivery renders matched the original pages.
 
 Earlier deliveries added a transparency group around each neutral mask root
 and around single flat fills already inside isolated groups. One sheet reached
-the 16-ancestor limit after three imports and five did so after five. Large-vector
-export now uses the mask form's isolation for a neutral root and the enclosing
-group's isolation for an eligible single fill. The fill keeps its paint, clip
+the 16-ancestor limit after three imports and five did so after five. In both
+resource profiles, export uses the mask form's isolation for a neutral root
+and the enclosing group's isolation for an eligible single fill. The fill keeps its paint, clip
 and resources. In a 40-mask edit, one mask became fully opaque and the other
 39 kept half coverage through three exports.
+
+In the standard profile, a single rectangle and an isolated translucent
+rectangle each completed 20 imports and exports on Windows and Linux. Both
+settled at two editable items. Before the change they reached the ancestor
+limit after 17 and 16 imports respectively. MuPDF, Poppler and Ghostscript
+rendered the first and twentieth deliveries identically at 72, 144 and 288 dpi.
+Against the original ungrouped rectangle, Poppler retained its earlier edge
+difference of up to 32 channel levels. The other two readers matched that
+original, and all three matched the isolated rectangle.
 
 Requesting the large-vector profile for all 256 archive pages produced 192
 PDFs before and after the grouping change. Of these, 27 stayed byte-identical.
 The other 165 matched their previous output in all 1,485 render comparisons
 across the three readers at 72, 144 and 288 dpi. Windows and Linux produced
 identical first and second deliveries for all 22 pages that need the larger profile.
+In the standard profile, all 170 deliveries also matched across hosts. The
+143 standard files whose bytes changed matched their previous appearance in
+all 1,287 render comparisons.
 
 ### Linked mask edits
 

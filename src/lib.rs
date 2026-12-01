@@ -1461,6 +1461,7 @@ fn capability_report() -> Value {
         "source":"placed_vector_paths_gradients_and_glyph_outlines",
         "shared_form":"flat_luminosity_paths_on_top_level_solid_display_fills",
         "large_vector_nested_forms":"reuse_identical_source_placement_and_clip_on_display_pages_without_knockout_or_external_backdrop",
+        "stable_pdf_groups":{"profiles":["standard","large_vector"],"scope":"neutral_mask_roots_and_single_normal_display_fills_inside_isolated_groups"},
         "large_vector_pdf_groups":"reuse_neutral_mask_root_isolation_and_enclosing_isolation_for_single_normal_display_fills",
         "alpha_gradient_stops":"retain_rgb8_colors_without_a_default_rgb_profile",
         "luminance":"premultiplied_encoded_srgb","region":"optional_affine_rectangle",
