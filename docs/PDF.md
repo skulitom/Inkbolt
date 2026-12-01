@@ -655,10 +655,19 @@ pages. The default profile handles 179. Another 28 require `large_vector`.
 The ten newly admitted pages include a sheet exercising all 16 standard
 blend modes and six sheets with nested masks. Each page completed three
 import/export cycles on both platforms. The first and third exports matched
-their sources in all 180 render comparisons. The six masked sheets gain
-editable groups on repeated export. Keep the editable snapshot for continuing
-revisions. Three related pages still stop on unsupported mask composition
-and two on gradient color policy.
+their sources in all 180 render comparisons. Three related pages still stop
+on unsupported mask composition and two on gradient color policy.
+
+The six masked sheets subsequently completed 20 consecutive import/export
+cycles on Windows and Linux. Earlier builds added another group inside the
+mask on each export and reached the hierarchy limit on import 14 or 15.
+A single flat fill or image inside an isolated mask group now uses the
+parent’s isolation. On each sheet, exports two through twenty were
+byte-identical. The first, second and twentieth exports matched the source
+pixels in all 162 comparisons across the same three readers and resolutions.
+On a separate linear RGB sheet, editing the mask’s opacity from 0.65 to 0.35
+after the twentieth export matched an independently drawn reference in all
+nine comparisons.
 
 ### Editable vector soft masks on print pages
 

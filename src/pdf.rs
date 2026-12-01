@@ -1610,8 +1610,9 @@ fn items(
             && item.blend == BlendMode::Normal;
         // A sole image or flat fill already has its parent's isolation. Retain the
         // child's resources and clip without nesting a new group on every export.
+        // A scalar mask has the same isolation regardless of the page's ink mode.
         let enclosed_paint = sole_isolated_child
-            && !writer.native_inks
+            && (!writer.native_inks || stream.mask_mode.is_some())
             && !item.has_pdf_blending_space()
             && item.blend == BlendMode::Normal
             && item.mask.is_none()

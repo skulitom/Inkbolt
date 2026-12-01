@@ -122,6 +122,36 @@ class ProfiledPdf(unittest.TestCase):
         self.assertEqual((front['state']['BM'], front['values']), ('ColorDodge', [0]))
         self.assertEqual(self.read(reader.data)['document']['swatches'], opened['document']['swatches'])
 
+    def test_repeated_calibrated_export_keeps_an_isolated_alpha_mask_editable(self):
+        gray_group = b'/Group << /S /Transparency /CS /DeviceGray /I true >>'
+        bounds = b'/Subtype /Form /BBox [0 0 48 40] '
+        table = pages.page_objects(
+            b'/Ink cs .5 .75 .25 scn 0 0 48 40 re f /Masked gs .4 .2 .8 scn 0 0 48 40 re f',
+            fields=b'/Group << /S /Transparency /CS [/ICCBased 5 0 R] /I true >>',
+            resources=(b'<< /ColorSpace << /Ink [/ICCBased 5 0 R] >> /ExtGState << /Masked '
+                       b'<< /BM /Multiply /SMask << /S /Alpha /G 6 0 R >> >> >> >>'))
+        table[5] = pages.stream(linear_profile(gamma=1), b'/N 3')
+        table[6] = pages.stream(b'/Art Do', bounds + gray_group + b' /Resources << /XObject << /Art 7 0 R >> >>')
+        table[7] = pages.stream(b'/Fade gs 1 g 4 6 28 14 re f', bounds + gray_group
+                                + b' /Resources << /ExtGState << /Fade << /ca .65 >> >> >>')
+        source = pdf(table)
+        deliveries = []
+        for _ in range(4):
+            opened = self.read(source)
+            document = opened['document']
+            self.assertTrue(any(i.get('artwork_mask', {}).get('mode') == 'alpha' for i in document['items']))
+            self.assertTrue(any(i.get('blend') == 'multiply' for i in document['items']))
+            self.assertTrue(any(i['content'].get('fill') == {'rgba': [1, 1, 1, .65]} for i in document['items']))
+            source = Pdf(self.export(document, opened['page']['pdf_options'])).data
+            deliveries.append(source)
+        self.assertEqual(deliveries[2:], [deliveries[1]] * 2)
+        mask_fill, = [i for i in document['items'] if i['content'].get('fill') == {'rgba': [1, 1, 1, .65]}]
+        paint = {'rgba': [1, 1, 1, .35]}
+        revised = self.edit(document, [dict(op='fill', id=mask_fill['id'], paint=paint)])
+        exported = self.export(revised, opened['page']['pdf_options'])
+        reopened = self.read(Pdf(exported).data)['document']
+        self.assertIn(paint, [i['content'].get('fill') for i in reopened['items']])
+
     @unittest.skipUnless(shutil.which('pdftoppm'), 'calibrated PDF pixel comparison requires pdftoppm')
     def test_calibrated_blends_match_independently_drawn_paths_and_clipped_groups(self):
         for grouped in (False, True):
