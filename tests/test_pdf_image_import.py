@@ -106,6 +106,22 @@ class PdfImageImport(unittest.TestCase):
         self.assertEqual(self.rgba(reopened),self.rgba(moved))
         self.assertEqual({a['sha256'] for a in reopened['assets'].values()},{identity(3,2,rgba)})
 
+    def test_single_isolated_image_stays_editable_across_deliveries(self):
+        bitmap = image(2, 1, bytes.fromhex('1e759fe48a23'), extra=b'/SMask 6 0 R')
+        mask = image(2, 1, bytes([95, 235]), space='DeviceGray')
+        doc = self.read(document(bitmap, mask=mask))['document']
+        item, = doc['items']
+        doc = self.edit(doc, [dict(op='transform', id=item['id'], matrix=[6,0,0,4,7,12])])
+        expected_pixels = self.rgba(doc)
+        expected_asset, = [asset['sha256'] for asset in doc['assets'].values()]
+        for _ in range(4):
+            output = self.invoke(dict(command='document.export', format='pdf', document=doc))
+            doc = self.read(base64.b64decode(output['data']))['document']
+            self.assertEqual(len(doc['items']), 2)
+            placed, = [i for i in doc['items'] if i['content']['type'] == 'image']
+            self.assertEqual(doc['assets'][placed['content']['asset_id']]['sha256'], expected_asset)
+            self.assertEqual(self.rgba(doc), expected_pixels)
+
     def test_image_blend_and_ordinary_form_inheritance(self):
         objects = pages.page_objects(b'1 0 0 rg 0 0 48 40 re f /Diff gs /F Do',
             resources=b'<< /XObject << /F 5 0 R /P 6 0 R >> /ExtGState << /Diff << /BM /Difference >> /Reset << /BM /Compatible >> >> >>')

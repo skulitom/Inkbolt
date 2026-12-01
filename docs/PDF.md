@@ -715,11 +715,19 @@ sampling. Its editable grid has `pdf_rgb_image: true`. A one-pixel
 128, 112 and 32 and the opacity to 85/255. Reopening the exported PDF
 preserves all four values and the rendering policy selected at the placement.
 
-Five previously refused pages in the 256-page synthetic archive use this
-arrangement. Each completed three import/export cycles on Windows and Linux.
-All 135 comparisons to their originals matched in MuPDF, Poppler and
-Ghostscript at 72, 144 and 288 dpi. The earlier 170 standard-profile files
-stayed byte-identical.
+Five pages in the 256-page synthetic archive use this arrangement. Earlier
+exports added an isolated group around an ordinary placed image on every
+round trip. The five pages reached the 16-ancestor limit on imports 8–14.
+An image that is the only child of an isolated group now uses that group's
+isolation. Its intrinsic opacity, transform and editable asset remain intact.
+
+Each page completed 20 import/export cycles on Windows and Linux. For each
+page, deliveries two through twenty were byte-identical. The first, third
+and twentieth deliveries matched their originals in all 135 comparisons across
+MuPDF, Poppler and Ghostscript at 72, 144 and 288 dpi. Nine of the 175
+standard-profile PDFs changed bytes and matched the previous delivery in all
+81 render comparisons. The other 166 PDFs and the 22 additional large-vector
+deliveries stayed byte-identical.
 
 When the source page has no blending group and uses normal, opaque fills,
 reuse the import result's `page.pdf_options` for standalone PDF delivery.

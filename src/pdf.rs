@@ -1563,9 +1563,9 @@ fn items(
             && !different_space
             && knockout_group.is_none()
             && item.blend == BlendMode::Normal;
-        // The parent already isolates this single fill. Give the path its own
-        // resources and clip without adding another transparency group on every edit.
-        let enclosed_fill = sole_isolated_child
+        // A sole image or flat fill already has its parent's isolation. Retain the
+        // child's resources and clip without nesting a new group on every export.
+        let enclosed_paint = sole_isolated_child
             && !writer.native_inks
             && !item.has_pdf_blending_space()
             && item.blend == BlendMode::Normal
@@ -1579,9 +1579,9 @@ fn items(
                     fill: Some(Paint::Solid(_) | Paint::Precise(_)),
                     stroke: None,
                     ..
-                }
+                } | Content::Image { .. }
             );
-        let group = if (native_ink_leaf || plain_container || enclosed_fill)
+        let group = if (native_ink_leaf || plain_container || enclosed_paint)
             && opacity == 1.0
             && mask_state.is_none()
         {
