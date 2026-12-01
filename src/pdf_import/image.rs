@@ -355,6 +355,53 @@ impl<'a> Plane<'a> {
         })
     }
 
+    /// Decode straight color and the intrinsic opacity plane. Both ordinary
+    /// placements and editable alpha-mask artwork use the same image rules.
+    fn rgba(
+        &self,
+        pdf: &Container,
+        id: Id,
+        remaining: &mut usize,
+        control: &Control,
+        page: usize,
+    ) -> Result<(Vec<u8>, serde_json::Value), Error> {
+        let d = pdf.stream_dict(id)?;
+        let [width, height] = self.size;
+        let mut rgba = vec![255; width as usize * height as usize * 4];
+        let mut source = self.unpack(pdf, id, remaining, control, &mut rgba, false)?;
+        source["components"] = json!(self.components);
+        source["bits_per_component"] = json!(self.bits);
+        if let Some(palette) = &self.palette {
+            source["palette_entries"] = json!(palette.entries);
+        }
+        if let Some(key) = &self.color_key {
+            source["color_key"] = json!(key);
+        }
+        if let Some(v) = d.get(b"SMask".as_slice()) {
+            let mask_id = reference(v)?;
+            let mut decode_mask = || {
+                let d = pdf.stream_dict(mask_id)?;
+                let mask = Plane::describe(pdf, d, remaining, control, false)?;
+                if mask.components != 1
+                    || mask.palette.is_some()
+                    || d.contains_key(b"Mask".as_slice())
+                    || mask.size != self.size
+                    || d.contains_key(b"SMask".as_slice())
+                {
+                    return Err(unsupported(
+                        "PDF image soft mask requires a matching grayscale plane without another mask",
+                    ));
+                }
+                mask.unpack(pdf, mask_id, remaining, control, &mut rgba, true)
+            };
+            source["soft_mask"] = decode_mask().map_err(|e| located(e, page, mask_id, None))?;
+            if d.contains_key(b"Mask".as_slice()) {
+                source["mask_overridden_by_soft_mask"] = json!(true);
+            }
+        }
+        Ok((rgba, source))
+    }
+
     fn unpack(
         &self,
         pdf: &Container,
@@ -512,7 +559,6 @@ fn gray_mask_grid(
     bytes: &[u8],
     decode: crate::samples::PdfGrayDecode,
     domain: Option<[f64; 4]>,
-    image_policy: Option<crate::swatches::ProfilePolicy>,
     control: &Control,
 ) -> Result<Content, Error> {
     use crate::samples::{Channels, Depth, Grid, PdfGrayDecode};
@@ -531,8 +577,9 @@ fn gray_mask_grid(
     }
     Ok(Content::Samples {
         grid: Box::new(Grid {
+            pdf_rgb_image: false,
             pdf_gray_decode: Some(decode),
-            pdf_image_policy: image_policy,
+            pdf_image_policy: None,
             pdf_function_domain: domain,
             profile: None,
             encoding: Default::default(),
@@ -551,11 +598,54 @@ fn gray_mask_grid(
 }
 
 impl Images {
+    pub fn rgb_mask_placement(
+        &mut self,
+        pdf: &Container,
+        id: Id,
+        remaining: &mut usize,
+        profile: ResourceProfile,
+        control: &Control,
+        page: usize,
+    ) -> Result<(Content, [u32; 2]), Error> {
+        let plane = Plane::describe(pdf, pdf.stream_dict(id)?, remaining, control, false)?;
+        if plane.bits != 8 || plane.components != 3 {
+            return Err(unsupported(
+                "PDF alpha-mask RGB images require 8-bit DeviceRGB",
+            ));
+        }
+        self.charge_mask_storage(plane.size, 4, profile)?;
+        let (rgba, mut source) = plane.rgba(pdf, id, remaining, control, page)?;
+        let [width, height] = plane.size;
+        source["width"] = json!(width);
+        source["height"] = json!(height);
+        source["rgba_sha256"] = json!(assets::sha256(&rgba));
+        self.mask_sources
+            .insert(format!("image-{}-{}", id.0, id.1), source);
+        Ok((
+            Content::Samples {
+                grid: Box::new(crate::samples::Grid {
+                    pdf_rgb_image: true,
+                    pdf_gray_decode: None,
+                    pdf_function_domain: None,
+                    pdf_image_policy: None,
+                    profile: None,
+                    encoding: Default::default(),
+                    width,
+                    height,
+                    depth: crate::samples::Depth::U8,
+                    channels: crate::samples::Channels::Rgba,
+                    sampling: assets::Sampling::Nearest,
+                    data_hex: crate::render::hex(&rgba),
+                }),
+            },
+            plane.size,
+        ))
+    }
+
     pub fn mask_placement(
         &mut self,
         pdf: &Container,
         id: Id,
-        image_policy: Option<crate::swatches::ProfilePolicy>,
         remaining: &mut usize,
         profile: ResourceProfile,
         control: &Control,
@@ -591,15 +681,7 @@ impl Images {
             "bits_per_component":plane.bits,"decode":decode,"sample_sha256":assets::sha256(&bytes)
         }));
         Ok((
-            gray_mask_grid(
-                plane.size,
-                unit,
-                &bytes,
-                decode,
-                None,
-                image_policy,
-                control,
-            )?,
+            gray_mask_grid(plane.size, unit, &bytes, decode, None, control)?,
             plane.size,
         ))
     }
@@ -611,20 +693,30 @@ impl Images {
         profile: ResourceProfile,
         remaining: usize,
     ) -> Result<usize, Error> {
+        self.charge_mask_storage([width, height], 2 * unit, profile)?;
+        let expected = width as usize * height as usize * unit;
+        if expected > remaining {
+            return Err(limit("PDF decoded stream budget exceeded"));
+        }
+        Ok(expected)
+    }
+
+    fn charge_mask_storage(
+        &mut self,
+        [width, height]: [u32; 2],
+        bytes_per_pixel: usize,
+        profile: ResourceProfile,
+    ) -> Result<(), Error> {
         let count = width as usize * height as usize;
-        let expected = count * unit;
         self.mask_pixels += count;
-        self.encoded_size += expected * 4; // gray-alpha, two hex digits per byte
+        self.encoded_size += count * bytes_per_pixel * 2; // hex digits in the snapshot
         if self.mask_pixels > crate::model::MAX_STORED_PIXELS || self.encoded_size > profile.bytes()
         {
             return Err(limit(
                 "PDF mask images exceed inline sample or snapshot capacity",
             ));
         }
-        if expected > remaining {
-            return Err(limit("PDF decoded stream budget exceeded"));
-        }
-        Ok(expected)
+        Ok(())
     }
 
     pub fn mask_function(
@@ -714,7 +806,6 @@ impl Images {
             &bytes,
             crate::samples::PdfGrayDecode::Identity,
             Some(domain),
-            None,
             control,
         )
     }
@@ -739,38 +830,7 @@ impl Images {
             if self.pixels + count > assets::MAX_ASSET_PIXELS {
                 return Err(limit("PDF document image pixel budget exceeded"));
             }
-            let mut rgba = vec![255; count as usize * 4];
-            let mut source = plane.unpack(pdf, id, remaining, control, &mut rgba, false)?;
-            source["components"] = json!(plane.components);
-            source["bits_per_component"] = json!(plane.bits);
-            if let Some(palette) = &plane.palette {
-                source["palette_entries"] = json!(palette.entries);
-            }
-            if let Some(key) = &plane.color_key {
-                source["color_key"] = json!(key);
-            }
-            if let Some(v) = d.get(b"SMask".as_slice()) {
-                let mask_id = reference(v)?;
-                let mut decode_mask = || {
-                    let d = pdf.stream_dict(mask_id)?;
-                    let mask = Plane::describe(pdf, d, remaining, control, false)?;
-                    if mask.components != 1
-                        || mask.palette.is_some()
-                        || d.contains_key(b"Mask".as_slice())
-                        || mask.size != plane.size
-                        || d.contains_key(b"SMask".as_slice())
-                    {
-                        return Err(unsupported(
-                            "PDF image soft mask requires a matching grayscale plane without another mask",
-                        ));
-                    }
-                    mask.unpack(pdf, mask_id, remaining, control, &mut rgba, true)
-                };
-                source["soft_mask"] = decode_mask().map_err(|e| located(e, page, mask_id, None))?;
-                if d.contains_key(b"Mask".as_slice()) {
-                    source["mask_overridden_by_soft_mask"] = json!(true);
-                }
-            }
+            let (rgba, source) = plane.rgba(pdf, id, remaining, control, page)?;
             let png = crate::render::encode_png(width, height, &rgba, 72.)?;
             self.encoded_size += png.len().div_ceil(3) * 4;
             if self.encoded_size > profile.bytes() {

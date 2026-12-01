@@ -66,6 +66,9 @@ impl Channels {
 pub struct Grid {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_gray_decode: Option<PdfGrayDecode>,
+    /// DeviceRGB image with editable straight RGBA8 samples inside an alpha mask.
+    #[serde(default, skip_serializing_if = "crate::model::is_false")]
+    pub pdf_rgb_image: bool,
     /// Effective graphics-state color policy at a sampled PDF mask image placement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_image_policy: Option<crate::swatches::ProfilePolicy>,
@@ -85,6 +88,9 @@ pub struct Grid {
     pub sampling: Sampling,
 }
 impl Grid {
+    pub(crate) fn is_pdf_mask_sample(&self) -> bool {
+        self.pdf_gray_decode.is_some() || self.pdf_rgb_image
+    }
     pub fn geometry(&self) -> Geometry {
         if let Some([x0, x1, y0, y1]) = self.pdf_function_domain {
             return Geometry::Rect {
@@ -143,11 +149,22 @@ impl Grid {
                 "PDF mask functions require 16-bit gray knots, bilinear sampling and an increasing domain on both axes",
             ));
         }
-        if self.pdf_image_policy.is_some()
-            && (self.pdf_gray_decode.is_none() || self.pdf_function_domain.is_some())
+        if self.pdf_rgb_image
+            && (self.channels != Channels::Rgba
+                || self.depth != Depth::U8
+                || self.sampling != Sampling::Nearest
+                || self.encoding != crate::hdr::Encoding::EncodedSrgb
+                || self.pdf_gray_decode.is_some())
         {
             return Err(invalid(
-                "PDF image color policy requires a sampled gray mask image",
+                "PDF RGB mask images require nearest straight RGBA8 samples",
+            ));
+        }
+        if self.pdf_image_policy.is_some()
+            && (!self.is_pdf_mask_sample() || self.pdf_function_domain.is_some())
+        {
+            return Err(invalid(
+                "PDF image color policy requires a sampled mask image",
             ));
         }
         if self.pdf_gray_decode.is_some() {
@@ -494,6 +511,9 @@ pub(crate) fn inspect(content: &Content) -> Option<Value> {
     let mut summary = json!({"width":grid.width,"height":grid.height,"depth":grid.depth,"channels":grid.channels,"sampling":grid.sampling,"sample_encoding":grid.encoding,"source_profile":grid.profile.as_ref().map(crate::sample_profiles::identity).transpose().ok().flatten(),"data_bytes":grid.data_hex.len()/2,"data_sha256":crate::assets::sha256(&crate::render::unhex(&grid.data_hex)),"encoding":"little_endian_straight_channel_bytes"});
     if let Some(decode) = grid.pdf_gray_decode {
         summary["pdf_gray_decode"] = json!(decode);
+    }
+    if grid.pdf_rgb_image {
+        summary["pdf_rgb_image"] = json!(true);
     }
     if let Some(policy) = grid.pdf_image_policy {
         summary["pdf_image_policy"] = json!(policy);

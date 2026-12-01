@@ -803,14 +803,11 @@ fn charge_image(writer: &mut Writer, width: u32, height: u32) -> Result<(), Erro
     Ok(())
 }
 
-fn image(
+fn rgb_image_object(
     writer: &mut Writer,
-    stream: &mut Stream,
     dimensions: [u32; 2],
     rgba: &[u8],
-    size: [f64; 2],
-    world: Matrix,
-) -> Result<(), Error> {
+) -> Result<usize, Error> {
     let [width, height] = dimensions;
     charge_image(writer, width, height)?;
     let mut rgb = Vec::with_capacity(rgba.len() / 4 * 3);
@@ -826,7 +823,18 @@ fn image(
     } else {
         String::new()
     };
-    let id = writer.stream(&format!("/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Interpolate false {mask}"), &rgb)?;
+    writer.stream(&format!("/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Interpolate false {mask}"), &rgb)
+}
+
+fn image(
+    writer: &mut Writer,
+    stream: &mut Stream,
+    dimensions: [u32; 2],
+    rgba: &[u8],
+    size: [f64; 2],
+    world: Matrix,
+) -> Result<(), Error> {
+    let id = rgb_image_object(writer, dimensions, rgba)?;
     stream.content.push_str("q\n");
     let matrix = image_matrix(world, size);
     stream
@@ -891,7 +899,7 @@ fn preflight(document: &Document, display_blends: bool, native_cmyk: bool) -> Re
             pixels += u64::from(w) * u64::from(h);
         }
         match &item.content {
-            Content::Samples { grid } if grid.pdf_gray_decode.is_some()
+            Content::Samples { grid } if grid.is_pdf_mask_sample()
                 && crate::artwork_masks::source_owner(document, i)?.is_some() => {
                 pixels += u64::from(grid.width) * u64::from(grid.height);
             }
@@ -1327,7 +1335,7 @@ fn items(
         }
         if output.mask_mode.is_some()
             && let Content::Samples { grid } = &item.content
-            && let Some(decode) = grid.pdf_gray_decode
+            && grid.is_pdf_mask_sample()
         {
             artwork::sampled_image(
                 writer,
@@ -1335,7 +1343,6 @@ fn items(
                 item,
                 world,
                 grid,
-                decode,
                 resources.artwork_masks.get(&item.id),
             )?;
             continue;

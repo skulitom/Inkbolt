@@ -424,7 +424,7 @@ pub enum Content {
     },
 }
 
-fn is_false(value: &bool) -> bool {
+pub(crate) fn is_false(value: &bool) -> bool {
     !value
 }
 
@@ -1063,7 +1063,7 @@ fn validate_document(
                 validate_world_geometry(&grid.geometry(), world)?;
             }
             Content::Samples { grid } => {
-                if grid.pdf_gray_decode.is_some() {
+                if grid.is_pdf_mask_sample() {
                     if !mask_instance && crate::artwork_masks::source_owner(document, i)?.is_none()
                     {
                         return Err(invalid("PDF mask image samples require a mask source"));

@@ -287,7 +287,7 @@ class EditablePdfPage(unittest.TestCase):
         del grid['pdf_gray_decode']
         invalid_doc['items'] = [dict(id='ordinary', content=dict(type='samples', grid=grid))]
         error = self.invoke(dict(command='document.render', document=invalid_doc), 1)
-        self.assertIn('requires a sampled gray mask image', error['message'])
+        self.assertIn('requires a sampled mask image', error['message'])
 
     def test_sampled_gray_mask_retains_native_codes_and_one_code_edits(self):
         for bits, inverted, mode in [(8, False, 'Luminosity'), (16, False, 'Luminosity'),
@@ -354,6 +354,71 @@ class EditablePdfPage(unittest.TestCase):
                         cyan, magenta, yellow, black = sample['ink_fractions']
                         self.assertEqual((cyan, yellow, black), (0, 0, 0))
                         self.assertAlmostEqual(magenta, value / maximum, delta=2e-15)
+
+    def test_rgb_image_in_an_alpha_mask_keeps_editable_color_and_coverage(self):
+        objects = page_objects(b'/M gs 1 0 0 rg 0 0 48 40 re f',
+                               resources=b'<< /ExtGState << /M << /SMask << /S /Alpha /G 5 0 R >> >> >> >>')
+        objects[5] = stream(b'q /P gs 30 0 0 20 6 10 cm /I Do Q',
+                            b'/Subtype /Form /BBox [0 0 48 40] /Group << /S /Transparency /CS /DeviceRGB /I true >> '
+                            b'/Resources << /ExtGState << /P << /RI /Perceptual >> >> /XObject << /I 6 0 R >> >>')
+        fields = b'/Subtype /Image /Width 3 /Height 1 /BitsPerComponent 8 '
+        colors = bytes.fromhex('159de2ef310a032554')
+        alpha = bytes([0, 128, 255])
+        objects[6] = stream(colors, fields + b'/ColorSpace /DeviceRGB /SMask 7 0 R', compress=True)
+        objects[7] = stream(alpha, fields + b'/ColorSpace /DeviceGray')
+        result = self.read(pdf(objects), as_placement=True)
+        doc = result['document']
+
+        def samples(snapshot):
+            item, = [i for i in snapshot['items'] if i['content']['type'] == 'samples']
+            return item['id'], item['content']['grid']
+
+        def verify(snapshot, rgb, coverage):
+            _, grid = samples(snapshot)
+            self.assertTrue(grid['pdf_rgb_image'])
+            self.assertEqual(grid['pdf_image_policy']['intent'], 'perceptual')
+            self.assertEqual(bytes.fromhex(grid['data_hex']), b''.join(
+                rgb[i*3:i*3+3] + bytes([a]) for i, a in enumerate(coverage)))
+            pixels = self.rgba(snapshot)
+            self.assertEqual([pixels[4*(48*20+x)+3] for x in (4, 11, 21, 31, 38)], [0, *coverage, 0])
+            output = self.invoke(dict(command='document.export', format='pdf', document=snapshot))
+            parsed = Pdf(output)
+            image, = [n for n, obj in parsed.objects.items()
+                      if isinstance(obj, dict) and obj.get('Subtype') == 'Image' and obj['ColorSpace'] == 'DeviceRGB']
+            self.assertEqual(parsed.streams[image], rgb)
+            self.assertEqual(parsed.streams[parsed.objects[image]['SMask']], coverage)
+            return self.read(base64.b64decode(output['data']))['document']
+
+        _, grid = samples(doc)
+        from copy import deepcopy
+        wrong_mode = deepcopy(doc)
+        owner, = [item for item in wrong_mode['items'] if item.get('artwork_mask')]
+        owner['artwork_mask']['mode'] = 'luminance'
+        error = self.invoke(dict(command='document.render', document=wrong_mode), 1)
+        self.assertEqual(error['code'], 'UNSUPPORTED')
+        self.assertIn('mask source', error['message'])
+        wrong_samples = deepcopy(doc)
+        samples(wrong_samples)[1]['sampling'] = 'bilinear'
+        error = self.invoke(dict(command='document.render', document=wrong_samples), 1)
+        self.assertIn('nearest straight RGBA8', error['message'])
+        self.assertEqual(result['mask_image_sources']['image-6-0']['rgba_sha256'],
+                         hashlib.sha256(bytes.fromhex(grid['data_hex'])).hexdigest())
+        reopened = verify(doc, colors, alpha)
+        edit = dict(op='sample_replace', id=samples(reopened)[0], region=dict(x=1, y=0, width=1, height=1),
+                    data_hex='80702055')
+        edited = self.edit(reopened, [edit])
+        colors = colors[:3] + bytes.fromhex('807020') + colors[6:]
+        alpha = bytes([0, 85, 255])
+        verify(verify(edited, colors, alpha), colors, alpha)
+
+        objects[7] = stream(b'\xff', fields.replace(b'Width 3', b'Width 1') + b'/ColorSpace /DeviceGray')
+        self.assertIn('matching grayscale', self.read(pdf(objects), 1)['message'])
+        objects[6] = stream(b'', fields.replace(b'Width 3 /Height 1', b'Width 257 /Height 256') + b'/ColorSpace /DeviceRGB')
+        self.assertIn('capacity', self.read(pdf(objects), 1)['message'])
+        objects[6] = stream(colors, fields + b'/ColorSpace /DeviceRGB')
+        objects[2] = objects[2].replace(b'/Alpha', b'/Luminosity')
+        objects[5] = objects[5].replace(b'/CS /DeviceRGB', b'/CS /DeviceGray')
+        self.assertIn('DeviceGray', self.read(pdf(objects), 1)['message'])
 
     def test_sampled_mask_refuses_unsupported_planes_before_publication(self):
         form = b'/Subtype /Form /BBox [0 0 48 40] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /XObject << /I 6 0 R >> >>'

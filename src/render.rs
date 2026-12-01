@@ -1673,28 +1673,31 @@ pub(crate) fn plan_artwork_masks(
         ));
     }
     // A shared image's hex grid is cloned per placed source. Decoding also
-    // needs raw bytes, gray-alpha doubles and the working RGBA doubles.
-    let mut source_samples = BTreeMap::<&str, u64>::new();
+    // needs the native bytes, channel doubles and the working RGBA doubles.
+    let mut source_costs = BTreeMap::<&str, (u64, u64)>::new();
     for (index, item) in document.items.iter().enumerate() {
         if let Content::Samples { grid } = &item.content
-            && grid.pdf_gray_decode.is_some()
+            && grid.is_pdf_mask_sample()
             && let Some(root) = crate::artwork_masks::source_owner(document, index)?
         {
-            *source_samples.entry(&document.items[root].id).or_default() +=
-                u64::from(grid.width) * u64::from(grid.height);
+            let pixels = u64::from(grid.width) * u64::from(grid.height);
+            let (samples, values) = source_costs.entry(&document.items[root].id).or_default();
+            *samples += pixels;
+            *values += pixels * if grid.pdf_rgb_image { 10 } else { 8 };
         }
     }
-    let image_samples: u64 = placements
-        .iter()
-        .map(|p| {
-            let mask = document.items[p.owner].artwork_mask.as_ref().unwrap();
-            source_samples
-                .get(mask.source.as_str())
-                .copied()
-                .unwrap_or(0)
-        })
-        .sum();
-    let image_values = image_samples * 8;
+    let mut image_samples = 0;
+    let mut image_values = 0;
+    for placement in &placements {
+        let mask = document.items[placement.owner]
+            .artwork_mask
+            .as_ref()
+            .unwrap();
+        if let Some((samples, values)) = source_costs.get(mask.source.as_str()) {
+            image_samples += samples;
+            image_values += values;
+        }
+    }
     if retained_values + image_values > MAX_BUFFER_PIXELS * 4 {
         return Err(limit(
             "Artwork mask image placements exceed the render memory bound",

@@ -854,11 +854,22 @@ impl<'a> Drawing<'a> {
             if state.fill_overprint {
                 return Err(unsupported("PDF image overprint is unsupported"));
             }
-            let (content, dimensions) = if state.mask_source.is_some() {
+            let (mut content, dimensions) = if state.mask_source
+                == Some(crate::artwork_masks::Mode::Alpha)
+                && pdf.resolve(field(d, b"ColorSpace")?)?.named(b"DeviceRGB")
+            {
+                self.images.rgb_mask_placement(
+                    pdf,
+                    id,
+                    &mut self.remaining_bytes,
+                    self.profile,
+                    self.control,
+                    self.page_index,
+                )
+            } else if state.mask_source.is_some() {
                 self.images.mask_placement(
                     pdf,
                     id,
-                    image_policy,
                     &mut self.remaining_bytes,
                     self.profile,
                     self.control,
@@ -874,6 +885,9 @@ impl<'a> Drawing<'a> {
                 )
             }
             .map_err(|e| located(e, self.page_index, id, None))?;
+            if let Content::Samples { grid } = &mut content {
+                grid.pdf_image_policy = image_policy;
+            }
             let [w, h] = dimensions.map(f64::from);
             let transform = multiply(state.matrix, [1. / w, 0., 0., -1. / h, 0., 1.]);
             self.add(

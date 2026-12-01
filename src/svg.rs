@@ -482,10 +482,12 @@ pub fn export_controlled(
     }
     let mut image_pixels = 0u64;
     for item in &document.items {
-        if matches!(&item.content, Content::Samples { grid } if grid.pdf_gray_decode.is_some()) {
-            return Err(Error::new("UNSUPPORTED",
-                "SVG delivery cannot preserve a sampled grayscale mask image; use PDF or a snapshot")
-                .at_item(&item.id));
+        if matches!(&item.content, Content::Samples { grid } if grid.is_pdf_mask_sample()) {
+            return Err(Error::new(
+                "UNSUPPORTED",
+                "SVG delivery cannot preserve a sampled mask image; use PDF or a snapshot",
+            )
+            .at_item(&item.id));
         }
         if item.pixel_warp.is_some() {
             return Err(Error::new(

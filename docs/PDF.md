@@ -705,6 +705,24 @@ Both clients recovered. One earlier Sol launch failed the sandbox recorder's
 write probe before the model ran. These are two completed trials of one edit.
 
 
+#### Edit a color image inside an alpha mask
+
+A PDF alpha-mask form can paint an 8-bit DeviceRGB image with a matching
+grayscale soft mask. Inkbolt retains the straight red, green, blue and alpha
+bytes, including color under transparent pixels. The image uses nearest
+sampling. Its editable grid has `pdf_rgb_image: true`. A one-pixel
+`sample_replace` with `data_hex: "80702055"` sets the RGB values to
+128, 112 and 32 and the opacity to 85/255. Reopening the exported PDF
+preserves all four values and the rendering policy selected at the placement.
+
+Five previously refused pages in the 256-page synthetic archive use this
+arrangement. Each completed three import/export cycles on Windows and Linux.
+All 135 comparisons to their originals matched in MuPDF, Poppler and
+Ghostscript at 72, 144 and 288 dpi. The earlier 170 standard-profile files
+stayed byte-identical. In a separate sheared-image test, both the original
+and the edited export matched all 36 Poppler and Ghostscript comparisons.
+MuPDF differed by at most one RGB level in its 18 comparisons.
+
 #### Edit a sampled grayscale mask
 
 A grayscale mask image can retain the rendering intent and black-point setting

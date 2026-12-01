@@ -140,7 +140,7 @@ fn placed_form(
             && (mask.pdf_form.is_some()
                 || instance.items.iter().any(|item| {
                     matches!(
-                        &item.content, Content::Samples { grid } if grid.pdf_gray_decode.is_some()
+                        &item.content, Content::Samples { grid } if grid.is_pdf_mask_sample()
                     )
                 }));
         items(
@@ -455,15 +455,12 @@ pub(super) fn uniform_fill(
     Ok(true)
 }
 
-pub(super) fn sampled_image(
+fn sampled_gray_resource(
     writer: &mut Writer,
-    stream: &mut Stream,
-    item: &Item,
-    world: Matrix,
     grid: &crate::samples::Grid,
+    world: Matrix,
     decode: crate::samples::PdfGrayDecode,
-    mask: Option<&opacity::States>,
-) -> Result<(), Error> {
+) -> Result<(usize, &'static str, &'static str, Matrix), Error> {
     let (width, height) = (grid.width, grid.height);
     charge_image(writer, width, height)?;
     let unit = grid.depth.bytes();
@@ -480,7 +477,7 @@ pub(super) fn sampled_image(
             );
         }
     }
-    let (id, resource, operator, placement) = if let Some(domain) = grid.pdf_function_domain {
+    Ok(if let Some(domain) = grid.pdf_function_domain {
         (
             opacity::sampled_shading(writer, [width, height], domain, &gray)?,
             "Shading",
@@ -496,6 +493,28 @@ pub(super) fn sampled_image(
             "XObject",
             "Do",
             image_matrix(world, [f64::from(width), f64::from(height)]),
+        )
+    })
+}
+
+pub(super) fn sampled_image(
+    writer: &mut Writer,
+    stream: &mut Stream,
+    item: &Item,
+    world: Matrix,
+    grid: &crate::samples::Grid,
+    mask: Option<&opacity::States>,
+) -> Result<(), Error> {
+    let (id, resource, operator, placement) = if let Some(decode) = grid.pdf_gray_decode {
+        sampled_gray_resource(writer, grid, world, decode)?
+    } else {
+        let size = [grid.width, grid.height];
+        let id = rgb_image_object(writer, size, &crate::render::unhex(&grid.data_hex))?;
+        (
+            id,
+            "XObject",
+            "Do",
+            image_matrix(world, size.map(f64::from)),
         )
     };
     stream.content.push_str("q\n");

@@ -56,6 +56,7 @@ pub(crate) fn apply(
             sampling,
         } => (
             Grid {
+                pdf_rgb_image: false,
                 pdf_gray_decode: None,
                 pdf_image_policy: None,
                 pdf_function_domain: None,

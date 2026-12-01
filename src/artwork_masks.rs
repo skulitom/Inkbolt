@@ -239,7 +239,9 @@ pub(crate) fn validate(document: &Document) -> Result<Vec<Placement>, Error> {
                 && item.opacity == 1.
                 && item.fill_opacity == 1.;
             let supported_content = clip_group
-                || matches!(&item.content, Content::Samples { grid } if grid.pdf_gray_decode.is_some())
+                || matches!(&item.content, Content::Samples { grid }
+                    if grid.pdf_gray_decode.is_some() || grid.pdf_rgb_image
+                        && alpha_only.get(document.items[source].id.as_str()) != Some(&false))
                 || matches!(
                     item.content,
                     Content::MaskSource {}
