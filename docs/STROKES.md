@@ -18,7 +18,7 @@ Vector content has an optional `stroke` with a shared `color` paint, `width`, `c
 }
 ```
 
-Use the existing `vector` edit to replace geometry and appearance in an atomic batch. Inspection returns saved stroke controls. Snapshots and durable sessions retain them through undo, redo and retries. Paint sampling, masks, content fill, item opacity and effects apply through the ordinary pipeline. Overlapping ribbons, dashes and arrowheads receive stroke paint once in the combined nonzero coverage field.
+Use `{"op":"stroke","id":"path","width":4}` to change an existing pen’s width. Supply the item ID and a width in the pen’s current scaling space. Use `vector` for edits that replace geometry and appearance together. Inspection returns saved stroke controls. Snapshots and durable sessions retain them through undo, redo and retries. Paint sampling, masks, content fill, item opacity and effects apply through the ordinary pipeline. Overlapping ribbons, dashes and arrowheads receive stroke paint once in the combined nonzero coverage field.
 
 ## Dash lengths and phase
 

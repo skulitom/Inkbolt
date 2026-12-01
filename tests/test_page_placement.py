@@ -156,7 +156,7 @@ class PagePlacement(unittest.TestCase):
         self.assertEqual(settings(art['stroke']), [4,'square','bevel',7])
         self.assertEqual(settings(black['content']['stroke']), [1,'butt','miter',10])
         updated = self.invoke(dict(command='document.edit', document=doc, expected_revision=0, operations=[
-            dict(op='vector', id=red['id'], geometry=art['geometry'], stroke=dict(art['stroke'], width=2))
+            dict(op='stroke', id=red['id'], width=2)
         ]))['document']
         for document, (left, right, top, bottom) in ((doc,(2,22,12,16)), (updated,(4,20,13,15))):
             delivery = self.invoke(dict(command='document.export', document=document, format='pdf',

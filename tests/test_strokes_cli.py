@@ -45,6 +45,29 @@ class StrokeCliTests(unittest.TestCase):
         r=self.invoke(dict(command='document.export',document=d,format='png',scale=scale))
         w,h,p,_=editing.png_pixels(base64.b64decode(r['data']));return w,h,p
 
+    def test_width_edit_changes_only_the_existing_pen_in_its_scaling_space(self):
+        self.assertEqual(capabilities()['vector_strokes']['width_operation'], 'stroke')
+        for scaling in ('object', 'document'):
+            document = self.document(array=[6, 4], offset=-2, cap='round', scaling=scaling)
+            document['items'][0]['transform'] = [2, 0, 0, 1, 4, 2]
+            edit = dict(command='document.edit', document=document,
+                        expected_revision=document['revision'],
+                        operations=[dict(op='stroke', id='path', width=3.5)])
+            updated = self.invoke(edit)['document']
+            expected = copy.deepcopy(document)
+            expected['revision'] += 1
+            expected['items'][0]['content']['stroke']['width'] = 3.5
+            self.assertEqual(updated, expected)
+            self.assertNotEqual(self.pixels(updated), self.pixels(document))
+            self.assertIn('Stroke width', self.invoke(
+                dict(edit, operations=[dict(op='stroke', id='path', width=0)]), 1)['message'])
+            document['items'][0]['locked'] = True
+            self.assertIn('lock', self.invoke(edit, 1)['message'].lower())
+            document['items'][0]['locked'] = False
+            document['items'][0]['content']['stroke'] = None
+            document['items'][0]['content']['fill'] = [0, 0, 0, 255]
+            self.assertEqual(self.invoke(edit, 1)['code'], 'INVALID_OPERATION')
+
     def test_periodic_dash_pixels_positive_negative_odd_and_wrapped_phase(self):
         for array in ([6,4],[3],[2,3,4],[0,3,4,2],[3,0,2,4]):
             for offset in (-32,-11,0,1,7,32):

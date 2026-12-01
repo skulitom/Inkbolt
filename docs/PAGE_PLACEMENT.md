@@ -115,8 +115,8 @@ a frame twice as wide also doubles the thickness of its vertical strokes.
 A four-number `rectstroke` remains a closed centerline. Stroke color can
 share a process swatch with a fill in the same drawing.
 
-Use the `vector` edit with the item's existing `geometry` and `stroke`.
-Change `stroke.width` in source units. The supported absolute widths are
+Use `{"op":"stroke","id":"outline","width":2}` with the imported item's ID
+to change only its pen width in source units. The supported absolute widths are
 0.001 through 1024 and miter limits are 1 through 16. Device hairlines,
 dashes and square-capped paths containing a point-only subpath receive an
 explicit refusal. The sequence `gsave fill grestore stroke` preserves both

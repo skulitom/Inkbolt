@@ -562,6 +562,11 @@ pub enum Operation {
         #[serde(default)]
         fill_rule: FillRule,
     },
+    /// Set the width of an existing vector stroke in its current scaling space.
+    Stroke {
+        id: String,
+        width: f64,
+    },
     PixelFill {
         id: String,
         rect: PixelRect,
@@ -2267,6 +2272,21 @@ fn apply_one(
                 fill_rule: *fill_rule,
             };
             Ok((id.clone(), "geometry"))
+        }
+        Operation::Stroke { id, width } => {
+            let i = index(document, id)?;
+            unlocked(document, i)?;
+            let Content::Vector {
+                stroke: Some(pen), ..
+            } = &mut document.items[i].content
+            else {
+                return Err(Error::new(
+                    "INVALID_OPERATION",
+                    "A stroke width edit requires a vector item with an existing stroke",
+                ));
+            };
+            pen.width = *width;
+            Ok((id.clone(), "stroke"))
         }
         Operation::Fill { id, paint, dither } => {
             let i = index(document, id)?;
