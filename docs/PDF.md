@@ -971,6 +971,27 @@ separately editable. Other compositions can export a separate form per placement
 A 64 × 60-point sheet with 48 placements reopened with one twelve-path source
 and 61 items, including after recoloring one path and exporting. All 18
 original and edited reference renders matched at 72, 144 and 288 dpi.
+
+Two agents each received the original 48-stamp PDF and a request to make
+one square solid red throughout the sheet. Each changed one source path,
+left the other eleven alone and delivered an editable snapshot and PDF.
+Each PDF reopened with 48 references to one mask on Windows and Linux.
+Across both edited PDFs, all 18 independent comparisons at 72, 144 and
+288 dpi matched an independently drawn target in MuPDF, Poppler and
+Ghostscript. Both original inputs retained their hashes.
+
+| One Windows attempt per model | Native CLI calls | Native stdout | Agent time | Input plus output tokens, including cached input |
+| --- | ---: | ---: | ---: | ---: |
+| Luna | 28 | 260,037 B | 173 s | 515,828 |
+| Sol | 15 | 207,575 B | 81 s | 296,692 |
+
+Both agents used medium reasoning with the same client and engine build.
+Both recovered from the standard profile's initial size refusal. Luna also
+tried to save the editable JSON document with `format: "native_vector"`.
+The [publication error](PUBLICATION_RECEIPTS.md) now names the formats
+accepted for the filename. The timings above precede that change.
+[Evaluated revision](https://github.com/skulitom/Inkbolt/commit/3649686)
+
 All 16 additional pages survived a second import and export. The first and
 second deliveries matched each other in all 144 raster comparisons. Twelve
 pages also matched their original source at every resolution in every

@@ -12,6 +12,13 @@ With a workspace, `receipt_root` defaults to `.inkbolt/publications`. Without on
 
 Use the same request ID and normalized typed inputs to recover the original publication. New session exports still check the expected current head; committed retries do not recapture a newer head or reopen the source session/resources. `document.publish` fingerprints the supplied typed snapshot, resources and output options. `session.publish` fingerprints the session root/ID, expected revision and output options, then captures that exact head before encoding. A reused request ID with different input returns `REQUEST_ID_REUSED`. Control/deadline fields are outside the durable identity; invalid typed nonfinite values reject before fingerprinting.
 
+When the requested format and filename disagree, the error lists the valid
+suffixes for that format in `details.expected_extensions` and the formats
+accepted for the filename in `details.formats_for_extension`. For example,
+a caller requesting `native_vector` with `revised.json` can keep the name and
+select `snapshot` to save the editable Inkbolt document. A rejected filename
+leaves the request ID available for the corrected publication.
+
 The ordinary output receipt includes its byte length, SHA-256, format, source revision, selected artboard and actual encoder loss/colour/metadata details. The added `publication` object identifies the receipt root/request, whether this is a replay, and completion state. Preparing durable output shares the exact existing publication encoder and does not change export semantics or force a format conversion.
 
 When identical requests overlap, the caller that created the durable record

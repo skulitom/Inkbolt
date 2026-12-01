@@ -120,6 +120,23 @@ class PublicationReceiptTests(unittest.TestCase):
         self.publish(rid='../../bad',error='INVALID_REQUEST');self.assertEqual(self.files(),before)
         self.publish(name='.inkbolt-publication-sneak.png',error='INVALID_REQUEST');self.assertEqual(self.files(),before)
 
+    def test_mismatched_filename_recovers_with_the_same_unused_request_id(self):
+        document = self.document()
+        for name, requested, extensions, alternatives in (
+            ('revised.JSON', 'native_vector', ['.vector', '.ai'], ['snapshot']),
+            ('shared.PnG', 'tiff', ['.tif', '.tiff'], ['png', 'apng']),
+            ('unknown.extension', 'jpeg', ['.jpg', '.jpeg'], []),
+            ('no-extension', 'pdf', ['.pdf'], []),
+        ):
+            with self.subTest(name=name):
+                error = self.publish(document, name=name, format=requested, error='INVALID_REQUEST')
+                self.assertEqual(error['details'], dict(format=requested, expected_extensions=extensions,
+                                                        formats_for_extension=alternatives))
+                self.assertEqual(self.files(), {})
+        saved = self.publish(document, name='revised.JSON', format='snapshot')
+        self.assertEqual(saved['format'], 'snapshot')
+        self.assertEqual(json.loads((self.root / 'revised.JSON').read_bytes())['id'], document['id'])
+
     def test_racing_same_request_and_competing_request_ids_never_overwrite(self):
         doc=self.document()
         def run(rid):

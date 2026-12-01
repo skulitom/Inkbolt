@@ -34,6 +34,40 @@ pub struct Options {
     #[serde(default)]
     pub include_bleed: bool,
 }
+pub(crate) const FORMATS: [ExportFormat; 13] = [
+    ExportFormat::Pdf,
+    ExportFormat::Png,
+    ExportFormat::Apng,
+    ExportFormat::Jpeg,
+    ExportFormat::Tiff,
+    ExportFormat::Bmp,
+    ExportFormat::Tga,
+    ExportFormat::Gif,
+    ExportFormat::Svg,
+    ExportFormat::Snapshot,
+    ExportFormat::Layered,
+    ExportFormat::LayeredLarge,
+    ExportFormat::NativeVector,
+];
+
+fn file_extensions(format: ExportFormat) -> &'static [&'static str] {
+    match format {
+        ExportFormat::NativeVector => &[".vector", ".ai"],
+        ExportFormat::Layered => &[".psd"],
+        ExportFormat::LayeredLarge => &[".psb"],
+        ExportFormat::Gif => &[".gif"],
+        ExportFormat::Bmp => &[".bmp"],
+        ExportFormat::Tga => &[".tga"],
+        ExportFormat::Pdf => &[".pdf"],
+        ExportFormat::Apng => &[".png", ".apng"],
+        ExportFormat::Png => &[".png"],
+        ExportFormat::Jpeg => &[".jpg", ".jpeg"],
+        ExportFormat::Tiff => &[".tif", ".tiff"],
+        ExportFormat::Svg => &[".svg"],
+        ExportFormat::Snapshot => &[".json"],
+    }
+}
+
 pub(crate) fn destination(options: &Options) -> Result<PathBuf, Error> {
     output_path(&options.output_root, &options.file_name, options.format)
 }
@@ -55,29 +89,23 @@ pub(crate) fn output_path(root: &Path, name: &str, format: ExportFormat) -> Resu
             "Output file_name must be a portable single filename, without reserved names or a trailing dot",
         ));
     }
-    let extensions: &[&str] = match format {
-        ExportFormat::NativeVector => &[".vector", ".ai"],
-        ExportFormat::Layered => &[".psd"],
-        ExportFormat::LayeredLarge => &[".psb"],
-        ExportFormat::Gif => &[".gif"],
-        ExportFormat::Bmp => &[".bmp"],
-        ExportFormat::Tga => &[".tga"],
-        ExportFormat::Pdf => &[".pdf"],
-        ExportFormat::Apng => &[".png", ".apng"],
-        ExportFormat::Png => &[".png"],
-        ExportFormat::Jpeg => &[".jpg", ".jpeg"],
-        ExportFormat::Tiff => &[".tif", ".tiff"],
-        ExportFormat::Svg => &[".svg"],
-        ExportFormat::Snapshot => &[".json"],
+    let lowercase = name.to_ascii_lowercase();
+    let matches_name = |format| {
+        file_extensions(format)
+            .iter()
+            .any(|ext| lowercase.ends_with(ext))
     };
-    if !extensions
-        .iter()
-        .any(|ext| name.to_ascii_lowercase().ends_with(ext))
-    {
-        return Err(Error::new(
+    if !matches_name(format) {
+        let mut error = Error::new(
             "INVALID_REQUEST",
-            "Output filename extension must match the export format",
-        ));
+            "Output filename extension must match the export format. Choose an expected extension or a format listed for the supplied filename.",
+        );
+        error.details = Some(Box::new(json!({
+            "format": format,
+            "expected_extensions": file_extensions(format),
+            "formats_for_extension": FORMATS.into_iter().filter(|f| matches_name(*f)).collect::<Vec<_>>(),
+        })));
+        return Err(error);
     }
     let target = root.join(name);
     if target.as_os_str().len() > crate::limits::paths::MAX_PATH_UNITS {
