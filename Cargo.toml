@@ -38,6 +38,10 @@ moxcms = { version = "=0.9.1", default-features = false, features = ["lut", "ext
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 libc = "=0.2.190"
 
+# Keep file and line information for routine builds and test failures.
+[profile.dev]
+debug = "line-tables-only"
+
 # Development jobs repeatedly verify the entire pinned worker executable.
 # Keep those content checks while avoiding unoptimized hash compression in tests.
 [profile.dev.package.sha2]

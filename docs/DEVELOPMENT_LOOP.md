@@ -51,11 +51,30 @@ use `cargo +1.89.0 check --locked --all-targets` for its separate compatibility
 check. Toolchain installation is setup work; keep it outside the routine check
 budget when provisioning a new machine.
 
-The development profile optimizes the pinned SHA-256 dependency used to verify
-worker and resource contents. The test profile inherits this setting. Engine
-code keeps ordinary development settings; content verification still reads and
-hashes the full bytes. Release settings, dependency versions and test deadlines
-are unchanged.
+Development and test builds keep file and line information for backtraces.
+For local-variable and type inspection in a debugger, set
+`CARGO_PROFILE_DEV_DEBUG=2` for that build. The verifier includes the
+environment in its cache key. Switching profiles requires Cargo to build
+the affected artifacts once. The development profile also optimizes the
+SHA-256 dependency used to verify worker and resource contents.
+
+Three historical source changes were replayed in two warmed checkouts on
+each host. Each pair used the same locked compiler, four Cargo build workers
+and the same focused test module. Times include the verifier and any retry
+needed to finish a pending check.
+
+| Source change and focused module | Windows with full symbols | Windows with line tables | WSL Linux with full symbols | WSL Linux with line tables |
+| --- | ---: | ---: | ---: | ---: |
+| `83a7b6f` stroke editing | 117.4 s | 96.6 s | 154.6 s | 154.1 s |
+| `01d6b9f` PDF import | 254.7 s | 178.6 s | 250.5 s | 137.1 s |
+| `4c88cbd` profiled PDF colors | 169.3 s | 138.4 s | 150.1 s | 140.4 s |
+
+Every selected check passed in both configurations. The vector and raster
+creation examples returned identical JSON in each pair. On the final change,
+the Windows debug-symbol file went from 364.6 MB to 155.3 MB and the Linux
+debug executable from 383.6 MB to 176.3 MB. The six timings per host are
+single observations under normal development load. A cold build or a
+different selection can still exceed the routine budget.
 
 The native import capacity test decodes a 3072 × 3072 RGBA16 PNG and checks all
 72 MiB of native samples. PNG rows that already carry alpha now copy 8-bit
