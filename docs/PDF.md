@@ -54,10 +54,11 @@ keeps its own placement, backdrop and transfer function. An edit to a shared
 path updates every matching placement. Different form objects keep separate
 identities even when their streams contain the same artwork.
 
-Alpha masks retain the path geometry and opacity. An isolated group inside
-an alpha mask can retain Multiply, Screen or Exclusion. Its opacity can
-be edited after import. These three group blends require every reference
-to that mask source to use alpha coverage. Luminosity masks support
+Alpha masks retain path geometry and opacity. An isolated group inside an
+alpha mask keeps any of the 15 standard non-normal PDF blend modes. Edit
+the group's opacity to change coverage wherever its children overlap other
+mask artwork. All references to that source must use alpha coverage, except
+for the grayscale Difference and Color Dodge cases below. Luminosity masks support
 DeviceGray fills on any unit gray backdrop. Both support clipping and nested vector
 forms. PDF delivery retains the mask form's bounds and its coverage transfer.
 Admitted transfers include identity, a proportional ramp, a reversed ramp
@@ -657,7 +658,7 @@ Ghostscript each matched the independently drawn reference at 72, 144 and
 288 dpi before the edit, after the edit and after reopening the edited file.
 All 108 comparisons were pixel-identical.
 
-Windows and Linux now reopen and export 207 of the 256 synthetic archive
+The calibrated-blend build reopened and exported 207 of the 256 synthetic archive
 pages. The default profile handles 179. Another 28 require `large_vector`.
 The ten newly admitted pages include a sheet exercising all 16 standard
 blend modes and six sheets with nested masks. Each page completed three
@@ -675,6 +676,24 @@ pixels in all 162 comparisons across the same three readers and resolutions.
 On a separate linear RGB sheet, editing the mask’s opacity from 0.65 to 0.35
 after the twentieth export matched an independently drawn reference in all
 nine comparisons.
+
+#### Edit a blended group inside an alpha mask
+
+Follow the painted item's `artwork_mask.source` to its mask artwork. Set
+the isolated group's `opacity` with a `properties` operation. The group
+keeps its blend mode when you export and reopen the PDF. Color Burn and
+Color Dodge require a PDF 2.0 source header or catalog version.
+
+This opens 18 more of the 256 synthetic archive pages. In total, 180 open
+and export in the standard profile and another 45 in `large_vector`.
+Each of the 18 completed three import/export cycles. Their first and third
+exports matched the source pixels in all 324 comparisons across MuPDF,
+Poppler and Ghostscript at 72, 144 and 288 dpi.
+
+On separate two-shape controls for every non-normal blend, raising group
+opacity from 0.5 to 0.75 changed the overlap's expected alpha from 159 to
+207 out of 255. Poppler and Ghostscript matched both independent references
+at all three resolutions. MuPDF differed by at most one level per RGB channel.
 
 ### Editable vector soft masks on print pages
 

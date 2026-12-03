@@ -946,7 +946,9 @@ class EditablePdfPage(unittest.TestCase):
 
     def test_isolated_blend_groups_in_alpha_masks_retain_editable_coverage(self):
         from copy import deepcopy
-        for mode in ('Multiply', 'Screen', 'Exclusion'):
+        modes = ('Multiply', 'Screen', 'Darken', 'Lighten', 'ColorBurn', 'ColorDodge', 'Overlay',
+                 'HardLight', 'SoftLight', 'Difference', 'Exclusion', 'Hue', 'Saturation', 'Color', 'Luminosity')
+        for mode in modes:
             with self.subTest(mode=mode):
                 objects = page_objects(b'/Mask gs 1 0 0 rg 0 0 48 40 re f', resources=
                                        b'<< /ExtGState << /Mask << /SMask << /S /Alpha /G 5 0 R >> >> >> >>')
@@ -955,10 +957,12 @@ class EditablePdfPage(unittest.TestCase):
                                     b' /Resources << /XObject << /F 6 0 R >> /ExtGState << /Back << /ca .25 >> '
                                     b'/Front << /ca .5 /BM /' + mode.encode() + b' >> >> >>')
                 objects[6] = stream(b'0 0 1 rg 12 4 14 26 re f', box)
+                if mode in ('ColorDodge', 'ColorBurn'):
+                    objects[1] = b'<< /Type /Catalog /Version /2.0 /Pages 2 0 R >>'
                 opened = self.read(pdf(objects))
                 self.assertTrue(any('nested masks' in loss for loss in opened['losses']))
                 doc = opened['document']
-                group, = [i for i in doc['items'] if i['blend']==mode.lower()]
+                group, = [i for i in doc['items'] if i['blend'].replace('_', '') == mode.lower()]
                 self.assertTrue(group['content']['isolated'])
                 self.assertEqual(group['opacity'], .5)
                 for revised, expected in [(False,159),(True,207)]:
@@ -967,7 +971,7 @@ class EditablePdfPage(unittest.TestCase):
                     pixels = self.rgba(doc)
                     for x, alpha in [(3,0),(9,64),(18,expected),(40,0)]:
                         self.assertLessEqual(abs(pixels[(20*48+x)*4+3]-alpha),1)
-                    out = Pdf(self.invoke(dict(command='document.export',document=doc,format='pdf')))
+                    out = Pdf(self.invoke(dict(command='document.export', document=doc, format='pdf')))
                     self.assertTrue(any(isinstance(o,dict) and o.get('BM')==mode for o in out.objects.values()))
                     reopened = self.read(out.data)['document']
                     self.assertEqual(self.rgba(reopened),pixels)
@@ -975,8 +979,18 @@ class EditablePdfPage(unittest.TestCase):
                 other = deepcopy(owner)
                 other['id'] = 'luminance-copy'
                 other['artwork_mask']['mode'] = 'luminance'
+                if mode in ('Difference', 'ColorDodge'):
+                    # A shared grayscale source also supports these two luminosity blends.
+                    self.edit(doc, [dict(op='add', item=other)])
+                    path, = [i for i in doc['items'] if i.get('parent') == group['id']
+                             and i['content']['type'] == 'vector']
+                    doc = self.edit(doc, [dict(op='fill', id=path['id'], paint=[0, 255, 0, 255])])
                 err = self.edit(doc,[dict(op='add',item=other)],1)
-                self.assertEqual((err['code'],err['item_id']),('UNSUPPORTED',group['id']))
+                refusal_id = owner['artwork_mask']['source'] if mode in ('Difference', 'ColorDodge') else group['id']
+                self.assertEqual((err['code'], err['item_id']), ('UNSUPPORTED', refusal_id))
+                if mode == 'Overlay':
+                    err = self.edit(doc, [dict(op='properties', id=group['id'], blend='linear_light')], 1)
+                    self.assertEqual((err['code'], err['item_id']), ('UNSUPPORTED', group['id']))
 
     def test_backdrop_survival_transfer_including_exterior_and_opaque_endpoint(self):
         expression = b'{dup 1 ge {pop 0} {dup 1 exch sub exch .5 mul 1 exch sub div} ifelse .75 mul}'

@@ -263,16 +263,13 @@ pub(crate) fn validate(document: &Document) -> Result<Vec<Placement>, Error> {
                             ..
                         }
                 );
-            // These blend functions change color while source-over coverage is
-            // independent of the colors. Retain the mode on the isolated group.
-            let supported_blend = match item.blend {
-                BlendMode::Normal | BlendMode::ColorDodge | BlendMode::Difference => true,
-                BlendMode::Multiply | BlendMode::Screen | BlendMode::Exclusion => {
-                    matches!(item.content, Content::Group { isolated: true, .. })
-                        && alpha_only.get(document.items[source].id.as_str()) == Some(&true)
-                }
-                _ => false,
-            };
+            // Source-over alpha is independent of the group's color blend function.
+            let alpha_group_blend = matches!(item.content, Content::Group { isolated: true, .. })
+                && alpha_only.get(document.items[source].id.as_str()) == Some(&true)
+                && crate::pdf::blend_name(item.blend).is_some();
+            let gray_blend = matches!(item.blend, BlendMode::ColorDodge | BlendMode::Difference);
+            let supported_blend =
+                item.blend == BlendMode::Normal || alpha_group_blend || gray_blend;
             if !supported_content
                 || item.content.is_knockout()
                 || i == source && item.artwork_mask.is_some()
@@ -287,7 +284,7 @@ pub(crate) fn validate(document: &Document) -> Result<Vec<Placement>, Error> {
                 )
                 .at_item(&item.id));
             }
-            if matches!(item.blend, BlendMode::ColorDodge | BlendMode::Difference) {
+            if gray_blend && !alpha_group_blend {
                 gray_blend_sources.insert(source);
             }
             if let Some(mask) = &item.artwork_mask {
