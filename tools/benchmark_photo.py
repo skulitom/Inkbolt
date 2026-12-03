@@ -34,26 +34,39 @@ def photographic_source():
     objects=[(1500,675,165,190,(.32,.046,.018)),
              (600,550,245,320,(.018,.16,.21)),
              (1200,615,265,265,(.70,.13,.024))]
+    # The elliptical shadow is separable. Build its horizontal factors once
+    # per object and its vertical factor once per row.
+    shadows = []
+    surfaces = []
+    for cx, cy, rx, ry, color in objects:
+        shadow_x = [math.exp(-1.7 * ((x-cx-65)/(rx*1.12))**2) for x in range(WIDTH)]
+        shadow_y = [math.exp(-1.7 * ((y-cy-ry*.91)/(ry*.19))**2) for y in range(HEIGHT)]
+        shadows.append((shadow_x, shadow_y))
+        surfaces.append(([(x-cx)/rx for x in range(WIDTH)], cy, ry, min(rx, ry), color))
+    gradient_x = [.018*x/WIDTH for x in range(WIDTH)]
     result=bytearray(WIDTH*HEIGHT*8)
     for y in range(HEIGHT):
+        row_light = .14+.10*(1-y/HEIGHT)
+        row_shadows = [(sx, sy[y]) for sx, sy in shadows]
+        row_surfaces = [(xs, (y-cy)/ry, radius, color) for xs, cy, ry, radius, color in surfaces
+                        if abs(y-cy) < ry]
         for x in range(WIDTH):
             noise=((x*73856093)^(y*19349663))&0xffffffff
             noise=((noise^(noise>>13))*1274126177)&0xffffffff
             grain=(noise/4294967295-.5)*.0015
-            field=.14+.10*(1-y/HEIGHT)+.018*x/WIDTH
-            for cx,cy,rx,ry,_ in objects:
-                distance=((x-cx-65)/(rx*1.12))**2+((y-cy-ry*.91)/(ry*.19))**2
-                field*=1-.48*math.exp(-distance*1.7)
+            field = row_light + gradient_x[x]
+            for sx, sy in row_shadows:
+                field *= 1-.48*(sx[x]*sy)
             rgb=[field*1.06,field*1.02,field*.98]
-            for cx,cy,rx,ry,color in objects:
-                nx,ny=(x-cx)/rx,(y-cy)/ry
+            for xs, ny, radius, color in row_surfaces:
+                nx = xs[x]
                 q=nx*nx+ny*ny
                 if q>=1:continue
                 nz=math.sqrt(1-q)
                 diffuse=.18+.8*max(0,-.45*nx-.60*ny+.66*nz)
                 highlight=.55*max(0,-.25*nx-.32*ny+.913*nz)**80
                 rim=.025*(1-nz)**2
-                coverage=min(1,(1-q)*min(rx,ry)/2)
+                coverage=min(1,(1-q)*radius/2)
                 rgb=[back*(1-coverage)+(base*diffuse+highlight+rim)*coverage
                      for back,base in zip(rgb,color,strict=True)]
             encoded=[]

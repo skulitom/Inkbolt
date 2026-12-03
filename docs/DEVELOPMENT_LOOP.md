@@ -32,6 +32,12 @@ one hash stayed below 272 KB on each host. Three alternated reads per method
 produced the same digests. Median hashing time fell from 92 to 74 ms on Windows
 and from 662 to 315 ms on Linux.
 
+The 1920 × 1080 photo benchmark builds its 16-bit light and shadow fixture
+once per Python process. Reusing horizontal and vertical shadow factors
+reduced median generation time from 7.89 to 5.08 seconds on Windows and
+from 5.05 to 3.27 seconds on WSL Linux in three paired runs per host. All
+16,588,800 source bytes matched the original in every run.
+
 | Need | Command |
 | --- | --- |
 | Default change-aware check | `python tools/verify.py` |
