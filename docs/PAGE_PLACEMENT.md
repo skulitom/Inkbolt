@@ -39,6 +39,10 @@ operations = [
 ]
 ```
 
+If the imported page is already saved, supply its `document_ref` as
+`transfer.source` in the same operation. The frame ID still comes from
+the import receipt. [Place artwork from a saved source](TRANSFER.md#place-artwork-from-a-saved-source)
+
 For another copy, transfer the same root with a new prefix. On source builds
 after v0.86.0, a page with a named printing plate can share that plate across
 copies. Set `reuse_spot_plates` to `true` inside the transfer and edit each

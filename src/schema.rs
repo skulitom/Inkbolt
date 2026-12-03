@@ -87,7 +87,21 @@ fn abbreviate(value: &mut Value) {
     }
 }
 
-fn complete(mut value: Value, compact: bool) -> Value {
+// Several independent Rust types are named Transfer. Follow the edit variant
+// to its generated definition so other transfer formats keep their own schema.
+fn artwork_transfer_definition() -> &'static str {
+    static NAME: OnceLock<&str> = OnceLock::new();
+    NAME.get_or_init(|| {
+        variants(&full()["$defs"]["Operation"])
+            .into_iter()
+            .find(|(_, name, _)| *name == "transfer")
+            .and_then(|(_, _, op)| op.pointer("/properties/transfer/$ref")?.as_str())
+            .and_then(|reference| reference.strip_prefix("#/$defs/"))
+            .expect("artwork transfer has a typed source definition")
+    })
+}
+
+fn complete(mut value: Value, compact: bool, wire_inputs: bool) -> Value {
     if value.is_boolean() {
         return value;
     }
@@ -104,6 +118,11 @@ fn complete(mut value: Value, compact: bool) -> Value {
         }
         let mut definition = full()["$defs"][&name].clone();
         assert!(!definition.is_null(), "missing generated schema definition");
+        if wire_inputs && name == artwork_transfer_definition() {
+            let source = &mut definition["properties"]["source"];
+            *source = json!({"anyOf":[source.take(), crate::request::reference_schema(), crate::request::file_schema()],
+                "description":"Inline source, pinned session revision or hashed snapshot file. Transfer uses the destination resource bindings."});
+        }
         if compact {
             abbreviate(&mut definition);
         }
@@ -127,7 +146,7 @@ fn argument_root(command: &str) -> Option<Value> {
 }
 
 pub(crate) fn typed_arguments(command: &str, compact: bool) -> Option<Value> {
-    Some(complete(argument_root(command)?, compact))
+    Some(complete(argument_root(command)?, compact, false))
 }
 
 pub(crate) fn request_variant(command: &str) -> Option<&'static Value> {
@@ -145,7 +164,7 @@ fn described_root(command: &str) -> Option<Value> {
 }
 
 pub fn arguments(command: &str, compact: bool) -> Option<Value> {
-    Some(complete(described_root(command)?, compact))
+    Some(complete(described_root(command)?, compact, true))
 }
 
 fn input_names(root: &Value, tag: Option<&str>) -> Value {
@@ -209,7 +228,7 @@ pub(crate) fn essential_arguments(command: &str) -> Option<Value> {
         }
         *property = deferred;
     }
-    Some(complete(value, true))
+    Some(complete(value, true, true))
 }
 
 /// MCP already identifies the schema dialect; generated titles and repeated
@@ -492,7 +511,7 @@ pub(crate) fn lookup_in_workspace(
         .iter()
         .find_map(|&(alias, definition)| (alias == name).then_some(definition));
     let mut value = if let Some(definition) = root_type {
-        complete(full()["$defs"][definition].clone(), false)
+        complete(full()["$defs"][definition].clone(), false, true)
     } else {
         arguments(name, false).ok_or_else(|| {
             let mut error = Error::new(
@@ -538,7 +557,7 @@ pub(crate) fn lookup_in_workspace(
                     error
                 })?;
             prefix = Some(route);
-            value = complete(selected.clone(), false);
+            value = complete(selected.clone(), false, true);
             if workspace {
                 crate::workspace::describe(&mut value);
             }

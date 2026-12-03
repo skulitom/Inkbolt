@@ -241,6 +241,81 @@ class AgentWorkspaceTests(unittest.TestCase):
         self.cli('document.publish', document=self.ref(), output=dict(file_name='corrupt.png', format='png'), error='SESSION_CORRUPT')
         self.assertFalse((self.root / 'corrupt.png').exists())
 
+    def test_pinned_transfer_keeps_the_reviewed_frame_after_library_edits(self):
+        from synthetic_eps import eps
+        source = self.root / 'mark.eps'
+        original = eps(b'1 0 0 setrgbcolor 0 0 2 2 rectfill', b'0 0 2 2')
+        source.write_bytes(original)
+        opened = self.cli('eps.import', id='mark', source_path=source.name, color_policy='encoded_srgb')
+        artwork = opened['document']
+        root = opened['placement']['item_id']
+        self.cli('session.create', session_id='library', request_id='import', document=artwork)
+        pin = dict(session_id='library', revision=0)
+        stored = self.cli('document.publish', document=pin, output=dict(format='snapshot', file_name='mark.json'))
+        file_pin = dict(file_path='mark.json', sha256=stored['sha256'])
+        dest = self.document()
+        dest['resolution_ppi'] = 72
+        self.save(dest)
+
+        def transfer(ref):
+            return dict(op='transfer', transfer=dict(source=ref, ids=[root], prefix='art'))
+        def action(ref):
+            return dict(type='edit', operations=[transfer(ref)])
+
+        expected = self.cli('document.edit', document=dest, expected_revision=0, operations=[transfer(artwork)])
+        absolute = dict(pin, session_root=str(self.root / '.inkbolt/sessions'))
+        self.assertEqual(self.cli('document.edit', scoped=False, document=dest, expected_revision=0,
+                                  operations=[transfer(absolute)]), expected)
+        args = dict(session_id='work', expected_revision=0, request_id='place')
+        review = self.cli('session.dry_run', **args, action=action(pin))
+        self.assertEqual(review['proposal'], self.cli('session.dry_run', **args, action=action(file_pin))['proposal'])
+        self.cli('session.apply', session_id='library', expected_revision=0, request_id='hide',
+                 action=dict(type='edit', operations=[dict(op='properties', id=root, visible=False)]))
+        with closing(Client(('--tools', 'essentials'), workspace=self.root)) as client:
+            client.initialize()
+            def run(command, **arguments):
+                return client.tool('run', command=command, arguments=arguments)['structuredContent']['result']
+            self.assertEqual(run('document.edit', document=self.ref(), expected_revision=0,
+                                 operations=[transfer(file_pin)]), expected)
+            delivered = run('session.apply_proposal', proposal=review['proposal'], action=action(pin))
+        self.assertEqual(delivered['document'], expected['document'])
+        replay = self.cli('session.apply', **args, action=action(artwork), control=dict(timeout_ms=0))
+        self.assertEqual(replay['receipt'], delivered['receipt'])
+        self.assertEqual(self.cli('session.read', session_id='work')['current_revision'], 1)
+        self.assertEqual(self.cli('document.render', document=self.ref(1))['data'], bytes([255,0,0,255]*4).hex())
+        self.assertEqual(source.read_bytes(), original)
+        self.assertEqual(hashlib.sha256((self.root/'mark.json').read_bytes()).hexdigest(), file_pin['sha256'])
+
+    def test_invalid_transfer_pin_leaves_the_batch_uncommitted(self):
+        doc = self.document()
+        self.save(doc)
+        def attempt(ref, expected):
+            ops = [dict(op='metadata', value={'tag':'no partial edit'}),
+                   dict(op='transfer', transfer=dict(source=ref, ids=['figure'], prefix='copy'))]
+            e = self.cli('session.apply', session_id='work', expected_revision=0, request_id='bad',
+                         action=dict(type='edit', operations=ops), error=expected)
+            self.assertEqual(e['operation_index'], 1)
+        file = self.root / 'library.json'
+        file.write_bytes(json.dumps(doc).encode())
+        attempt(dict(file_path=file.name, sha256='0'*64), 'SOURCE_MISMATCH')
+        attempt(dict(session_id='work', revision=1), 'REVISION_NOT_FOUND')
+        attempt(dict(session_id='work', revision=0, session_root=None), 'INVALID_REQUEST')
+        attempt(dict(file_path='../library.json', sha256='0'*64), 'INVALID_PATH')
+        file.write_text(json.dumps(self.ref()), encoding='utf8')
+        attempt(dict(file_path=file.name, sha256=hashlib.sha256(file.read_bytes()).hexdigest()), 'INVALID_DOCUMENT_FILE')
+        state = self.cli('session.read', session_id='work')
+        self.assertEqual((state['current_revision'], state['document']), (0, doc))
+
+    def test_transfer_discovery_lists_file_and_session_source_schemas(self):
+        for scoped in (True, False):
+            schema = self.cli('schema.lookup', scoped=scoped, name='operation', select='transfer', full=True)['schema']
+            transfer = schema['properties']['transfer']['$ref'].split('/')[-1]
+            variants = schema['$defs'][transfer]['properties']['source']['anyOf']
+            self.assertEqual(variants[0]['$ref'], '#/$defs/Document')
+            self.assertEqual(set(variants[1]['required']), {'session_id','revision'} | (set() if scoped else {'session_root'}))
+            self.assertEqual(set(variants[2]['required']), {'sha256','file_path'})
+        self.assertTrue(self.cli('capabilities')['agent_inputs']['saved_document']['nested_transfer_source'])
+
     def test_nested_frame_paths_use_the_workspace_and_preserve_sources(self):
         pixels = bytes([110, 12, 33, 255] * 4)
         data = png(2, 2, pixels)

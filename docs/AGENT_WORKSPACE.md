@@ -99,7 +99,13 @@ The engine captures and checks the revision's immutable state and receipt in one
 
 Saved asset/font bindings, including `null`, are inherited by commands with resource arguments. Explicit request fields take precedence, then saved bindings, then workspace defaults for still-omitted fields. Comparisons inherit each side separately. Resource-consuming session operations also check stored bindings; a workspace cannot publish through an old outside root or restore outside bindings with undo. A resource-rebinding action can explicitly repair them. Read-only history and receipt recovery remain available, and committed retries are recovered before cancellation checks as before.
 
-References are supported in top-level snapshot arguments only. Nested `transfer.source` remains an inline document. Sessions still depend on their external resource stores; a reference is not a backup. A retried request containing a reference must still resolve its source revision; durable receipt lookup is available if that source is no longer present.
+Top-level snapshot arguments accept both reference forms. In JSON CLI and MCP
+edits after v0.88.1, `transfer.source` also accepts a saved revision or a hashed
+snapshot file. The transfer copies the selected items and resource descriptors.
+The destination supplies the asset and font roots used to verify or render them.
+See [placing from a saved source](TRANSFER.md#place-artwork-from-a-saved-source).
+
+Sessions still depend on their external resource stores; a reference is not a backup. A retried request containing a reference must still resolve its source revision; durable receipt lookup is available if that source is no longer present.
 
 ## Snapshot file input
 

@@ -90,6 +90,22 @@ class DocumentFileTests(unittest.TestCase):
                  resources=dict(asset_root='chosen-assets'), control=dict(timeout_ms=0), error='TIMEOUT')
         self.cli('session.read', session_id='late', error='SESSION_NOT_FOUND')
 
+    def test_transfer_verifies_external_assets_in_the_destination_store(self):
+        pixels = bytes([11,52,182,255]*4)
+        (self.root/'tile.png').write_bytes(png(2,2,pixels))
+        asset = self.cli('asset.import', source_path='tile.png', store_root='library-assets')['asset']
+        art = self.document()
+        art['assets'] = {'tile': asset}
+        art['items'] = [dict(id='image', content=dict(type='image', asset_id='tile', width=2, height=2))]
+        self.save(art, resources=dict(asset_root='library-assets'))
+        destination = self.document()
+        transfer = dict(op='transfer', transfer=dict(source=self.ref(), ids=['image'], prefix='copy', verify_resources=True))
+        args = dict(document=destination, expected_revision=0, operations=[transfer])
+        self.cli('document.edit', **args, error='ASSET_MISSING')
+        copied = self.cli('document.edit', **args, asset_root='library-assets')['document']
+        self.assertEqual(self.cli('document.render', document=copied, asset_root='library-assets')['data'], pixels.hex())
+        self.assertEqual(self.cli('session.read', session_id='work')['current_revision'], 0)
+
     def test_file_and_combined_expansion_limits_fail_before_execution(self):
         oversized = self.root / 'oversized.json'
         with oversized.open('wb') as output:
@@ -99,6 +115,11 @@ class DocumentFileTests(unittest.TestCase):
         doc['metadata'] = dict(private={'large-original-fixture': 'x' * (9 * 1024 * 1024)})
         file = self.file('large.json', json.dumps(doc).encode())
         self.cli('document.diff', before=file, after=file, compare_pixels=False, error='REQUEST_TOO_LARGE')
+        batch = [dict(op='transfer', transfer=dict(source=file, ids=['source'], prefix=prefix))
+                 for prefix in ('first','second')]
+        e = self.cli('document.edit', document=self.document(), expected_revision=0, operations=batch,
+                     error='REQUEST_TOO_LARGE')
+        self.assertEqual(e['operation_index'], 1)
         self.assertFalse((self.root / '.inkbolt').exists())
 
 

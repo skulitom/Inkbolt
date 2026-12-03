@@ -22,6 +22,37 @@ The atomic `transfer` edit copies selected source subtrees into the destination 
 
 Use the generated request schema for a complete typed snapshot. `ids` contains 1..256 distinct existing source IDs. Selecting both an ancestor and a descendant copies that subtree only once. The source is validated before traversal, including inactive variant rows and reusable definitions. Unsupported cross-kind content fails normal document validation; it is never rasterized or converted implicitly.
 
+## Place artwork from a saved source
+
+In the JSON CLI or MCP, use the source session ID and revision in
+`transfer.source`. This example copies a placed page from revision 0 of
+the `library` session in the selected workspace. The receiving document
+gets a new item with ID `figure-placed-page`.
+
+```json
+{"op":"transfer","transfer":{"source":{"session_id":"library","revision":0},"ids":["placed-page"],"prefix":"figure"}}
+```
+
+The same edit can read a published snapshot. Set `source` to an object
+with `file_path` and the SHA-256 from its publication receipt. The source
+file and session use the [workspace path rules](AGENT_WORKSPACE.md).
+Opening a reference copies the same artwork as sending that snapshot inline.
+A dry run, proposal application and same-ID retry can use different forms
+for the same snapshot. A later source revision requires an explicit pin.
+If a source is unavailable after a committed edit, retrieve its original
+receipt with `session.receipt`.
+
+A transfer retains the source's item and resource descriptors. Its
+`verify_resources` option checks the destination's asset and font stores.
+Each resolved source counts toward the normal expanded-request byte limit.
+
+On Windows and Linux, one dry run placed a selected PDF page and an EPS frame.
+Its compact JSON request used 9,507 bytes with inline sources, 507 bytes with
+two saved revisions, or 641 bytes with two hashed files. These counts cover
+the edit request after saving the sources. All three forms yielded the same
+proposal. Both hosts reproduced the original sheet byte for byte after the
+source sessions advanced.
+
 ## Identity and hierarchy
 
 Every copied item retains its name, content and settings. Duplicate names are allowed; IDs identify objects. Copied IDs are `prefix-source_id`. The prefix uses 1..32 valid ID characters. If that combination would exceed 128 characters, the suffix becomes the lowercase SHA-256 of the source ID. Any collision with an existing or generated destination ID fails the whole batch with `ID_CONFLICT`; existing objects are never replaced. Image and font dictionaries use separate namespaces and the same mapping rule.
