@@ -1,8 +1,8 @@
-Inkbolt 0.87.0 lets agents reopen more print PDFs, edit their artwork and export them with the original printing plates. Windows and Linux reopened all 35 files in the project's print-proof collection and produced identical editable documents and PDFs. Across three independent readers and three resolutions, all 1,299 RGB and plate comparisons matched the original pages. [PDF editing and tested scope](https://github.com/skulitom/Inkbolt/blob/v0.87.0/docs/PDF.md#edit-a-sampled-grayscale-mask)
+Inkbolt 0.88.0 lets an agent select a physical PDF page even when the page numbering restarts, place it beside a clipped EPS drawing, edit either and reopen the result on another platform. In a Windows–Linux handoff, both systems exported identical PDFs after a blend edit and an EPS move. [Place a PDF page or EPS drawing](https://github.com/skulitom/Inkbolt/blob/v0.88.0/docs/PAGE_PLACEMENT.md)
 
-An agent can adjust a single 16-bit gray value inside a soft mask, move a clipped CMYK frame, or edit a registration mark that prints on every plate. Nested vector masks, supported process overprint and named spot inks stay editable. [Working with registration marks](https://github.com/skulitom/Inkbolt/blob/v0.87.0/docs/PDF.md#editing-registration-marks) · [Moving print artwork between layouts](https://github.com/skulitom/Inkbolt/blob/v0.87.0/docs/PAGE_PLACEMENT.md#moving-a-cmyk-frame-on-a-spot-ink-sheet)
+Isolated groups inside alpha masks retain all 15 standard non-normal PDF blend modes. An agent can also edit individual image samples inside a mask or change the blend on a calibrated RGB page. Windows and Linux reopened and exported 225 of 256 synthetic archive pages. The first and third exports of the 18 pages added by the mask-blend change matched the original pixels in all 324 comparisons across three readers. [Editable mask groups and measured limits](https://github.com/skulitom/Inkbolt/blob/v0.88.0/docs/PDF.md#edit-a-blended-group-inside-an-alpha-mask)
 
-CLI errors for missing or unknown JSON commands now include a runnable discovery request. Importing a PNG with an existing alpha channel also takes less time. On the measured 72 MiB sample, Windows import fell from 10.1 to 5.9 seconds and Linux import from 8.3 to 5.1 seconds.
+To continue in another CLI process, use the import-to-session recipe. It passes the imported artwork directly into a saved session and returns a compact revision reference. [Open a session with imported artwork](https://github.com/skulitom/Inkbolt/blob/v0.88.0/docs/AGENT_WORKSPACE.md#start-a-session-with-imported-artwork)
 
 ## Downloads
 
@@ -12,4 +12,4 @@ Choose the native archive for Windows x64, Linux x64, Apple silicon or Intel Mac
 ./inkbolt --workspace "$PWD" examples/first-png.json
 ```
 
-The downloads include checksums and dependency inventories. [Installation and client setup](https://github.com/skulitom/Inkbolt/blob/v0.87.0/docs/INSTALLATION.md)
+The downloads include checksums and dependency inventories. [Installation and client setup](https://github.com/skulitom/Inkbolt/blob/v0.88.0/docs/INSTALLATION.md)
