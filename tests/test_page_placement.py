@@ -2,7 +2,11 @@
 from contextlib import closing
 import base64
 import hashlib
+import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -11,6 +15,7 @@ from native_vector_fixture import pdf
 from pdf_reader import Pdf
 from synthetic_eps import eps
 import test_boards_cli
+from test_cli import EXE, ROOT
 from test_mcp import Client
 from test_pdf_import import page_objects, stream
 
@@ -47,6 +52,50 @@ class PagePlacement(unittest.TestCase):
                     image[at:at+4] = (bytes([0, 255, 0, 255]) if 1 <= x < 6 and 2 <= y < 5
                                       else bytes([255, 0, 0, 255]))
         return image
+
+    def test_importers_discover_and_execute_the_page_quickstart(self):
+        query = dict(command='schema.lookup', name='index')
+        lookup = self.invoke(query)['page_quickstart']
+        guide = self.invoke(lookup)
+        self.assertEqual(guide['guide'], (ROOT/'docs/PAGE_PLACEMENT_EXAMPLE.md').read_text(encoding='utf-8'))
+        self.assertLess(len(json.dumps(guide).encode()), 4096)
+        for fields in ({'select': 'page'}, {'full': True}):
+            self.assertEqual(self.invoke(dict(lookup, **fields), 1)['code'], 'INVALID_REQUEST')
+        with closing(Client(('--tools', 'essentials'), workspace=self.folder)) as client:
+            client.initialize()
+            self.assertEqual(client.success('schema.lookup', name=lookup['name']), guide)
+            for name in ('pdf.import', 'eps.import'):
+                self.assertEqual(client.success('schema.lookup', name=name)['page_quickstart'], lookup)
+                self.assertEqual(self.invoke(dict(query, name=name, full=True))['page_quickstart'], lookup)
+        self.assertEqual(list(self.folder.iterdir()), [])
+        script, pdf_import = [part.split('```', 1)[0] for part in guide['guide'].split('```python\n')[1:]]
+        env = dict(os.environ, PATH=os.pathsep.join([str(EXE.resolve().parent), os.environ['PATH']]))
+        for fmt, (data, _) in self.sources().items():
+            with self.subTest(fmt=fmt):
+                folder = self.folder / fmt
+                folder.mkdir()
+                source = folder / ('illustration.eps' if fmt == 'eps' else 'report.pdf')
+                source.write_bytes(data)
+                code = script
+                if fmt == 'pdf':
+                    code = script[:script.index('opened = call(')] + pdf_import + script[script.index('document = opened'):]
+                subprocess.run([sys.executable, '-c', code], cwd=folder, env=env,
+                               check=True, capture_output=True, timeout=30)
+                sheet = json.loads((folder/'sheet.json').read_bytes())
+                self.assertEqual((sheet['width'], sheet['height']), (120, 90))
+                frame, = [i for i in sheet['items'] if i['content']['type'] == 'frame']
+                self.assertEqual(frame['transform'], [1, 0, 0, 1, 12, 9])
+                expected = bytearray(120 * 90 * 4)
+                for y in range(6):
+                    for x in range(10):
+                        at = 4 * ((9 + y) * 120 + 12 + x)
+                        expected[at:at+4] = (bytes([0, 255, 0, 255]) if 1 <= x < 6 and 2 <= y < 5
+                                             else bytes([255, 0, 0, 255]))
+                self.assertEqual(self.pixels(sheet), expected)
+                delivery = self.invoke(dict(command='pdf.import', id='proof', source_path=str(folder/'sheet.pdf'),
+                                            color_policy='encoded_srgb'))
+                self.assertEqual(self.pixels(delivery['document']), expected)
+                self.assertEqual(source.read_bytes(), data)
 
     def test_two_independent_clipped_placements_and_undo_in_both_formats(self):
         dest = self.invoke(dict(command='document.create', id='sheet', kind='vector', width=36, height=18))

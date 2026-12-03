@@ -151,8 +151,8 @@ def fingerprints(root, files, environment, modules):
     infrastructure = {p for p in files if p.startswith('tools/verify')}
     # Recheck Cargo inputs even when an example might only be used at runtime.
     engine = {p for p in files if not p.startswith(('tests/', 'tools/')) and not p.endswith('.md')}
-    # The CLI and MCP embed this runnable guide in their shared discovery reply.
-    engine |= {p for p in files if p == 'docs/SVG_EDIT_EXAMPLE.md'}
+    # These runnable guides are embedded in CLI and MCP discovery replies.
+    engine |= files.keys() & {'docs/SVG_EDIT_EXAMPLE.md', 'docs/PAGE_PLACEMENT_EXAMPLE.md'}
     rust = engine | {p for p in files if p.startswith('tests/') and p.endswith('.rs')}
     # The limit unit test embeds this generated reference with include_str!.
     # Its bytes must invalidate Cargo checks even when no Rust file changed.

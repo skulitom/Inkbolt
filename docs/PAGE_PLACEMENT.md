@@ -22,6 +22,18 @@ intersection of the crop and media boxes after page rotation and physical
 unit scaling. Embedded images and explicitly bound fonts follow the
 [PDF import contract](PDF.md#reopen-a-page-for-editing).
 
+## Placing the frame
+
+### Start a new sheet from the imported frame
+
+Resize the imported document with `vector_canvas`, then move
+`placement.item_id` with `transform`. The frame already contains the clip and
+its editable artwork. The `page.quickstart` schema lookup returns a runnable
+example that publishes the resized sheet as a snapshot and PDF.
+[Place a drawing on a new sheet](PAGE_PLACEMENT_EXAMPLE.md)
+
+### Add the frame to an existing sheet
+
 In a destination session, submit the following two operations in one edit.
 This Python example assumes `opened` is the import result. The existing
 destination session uses 72 pixels per inch. The top-left corner will be at
@@ -271,6 +283,31 @@ PDF from its snapshot. Luna fetched the full export schema on both builds. On
 `08c2674` it also tried the unlisted `definition:PrintOptions` and fetched the
 full edit schema. Sol used focused lookups on both builds. These single trials
 establish that the edit remained achievable. Their traffic results were mixed.
+
+#### Moving the imported frame onto a new sheet
+
+On Windows build `6017c68`, five fresh sessions received a process-color EPS
+and a brief to place it at (8, 7) on a 64 × 56 point sheet. Each had to widen
+three open paths, keep the closed pen intact and deliver a snapshot and an
+ungrouped PDF with editable dashes. Five further sessions received the same
+brief and fixture with a short placement guide available in the workspace.
+Both batches used the same caller-selected Luna model, medium reasoning
+and Codex CLI 0.160.0.
+
+| Available instructions | Complete sheets | Median engine calls | Median reply bytes | Median client tokens | Median time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary CLI discovery | 2/5 | 26 | 81,220 | 242,475 | 81 s |
+| CLI and placement guide in workspace | 5/5 | 6 | 19,209 | 70,841 | 36 s |
+
+Two sessions in the first batch stopped after importing. A third delivered
+the four correct pens, but moving a second frame and reparenting the first
+kept the artwork at its old position. The guide shows how to move the
+existing frame ID directly. Every complete sheet retained its source hash,
+clipped artwork and editable PDF pens. Two independent PDF readers matched
+the snapshot and delivery to the reference pixels at 72, 144 and 288 dpi.
+All four process plates at all three resolutions also matched the source
+EPS reference for each complete sheet. Token counts include client input
+and output. Medians include all five attempts in each batch.
 
 ### CMYK fills
 

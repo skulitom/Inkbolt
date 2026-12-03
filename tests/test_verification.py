@@ -201,14 +201,16 @@ class VerificationTests(unittest.TestCase):
         missing = inputs.fingerprints(self.root, self.files(), 'same', names)
         self.assertNotEqual(after['rust'], missing['rust'])
 
-    def test_embedded_svg_guide_invalidates_build_and_engine_callers(self):
+    def test_embedded_guides_invalidate_build_and_engine_callers(self):
         self.write('tests/test_one.py', 'value=1')
-        self.write('docs/SVG_EDIT_EXAMPLE.md', 'first guide')
-        before = inputs.fingerprints(self.root, self.files(), 'same', ['test_one'])
-        self.write('docs/SVG_EDIT_EXAMPLE.md', 'updated guide')
-        after = inputs.fingerprints(self.root, self.files(), 'same', ['test_one'])
-        self.assertEqual({name for name in before if before[name] != after[name]},
-                         {'build', 'fmt', 'clippy', 'rust', 'test_one'})
+        for guide in ('docs/SVG_EDIT_EXAMPLE.md', 'docs/PAGE_PLACEMENT_EXAMPLE.md'):
+            with self.subTest(guide=guide):
+                self.write(guide, 'first guide')
+                before = inputs.fingerprints(self.root, self.files(), 'same', ['test_one'])
+                self.write(guide, 'updated guide')
+                after = inputs.fingerprints(self.root, self.files(), 'same', ['test_one'])
+                self.assertEqual({name for name in before if before[name] != after[name]},
+                                 {'build', 'fmt', 'clippy', 'rust', 'test_one'})
 
     def test_failed_deferred_and_different_inputs_never_reuse(self):
         for status in ('failed', 'deferred', 'reused'):

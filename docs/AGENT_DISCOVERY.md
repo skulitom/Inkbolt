@@ -80,6 +80,12 @@ and a Python script that finds one path by its source ID, moves it and
 publishes both formats from the saved revision. The same example runs with
 the v0.86.0 download. [Move one object in an SVG](SVG_EDIT_EXAMPLE.md)
 
+For a PDF page or EPS drawing, request
+`{"command":"schema.lookup","name":"page.quickstart"}`. Both import schemas
+link to the guide. It shows how to move the clipped frame onto a larger
+sheet and publish the editable document and PDF.
+[Place a drawing on a new sheet](PAGE_PLACEMENT_EXAMPLE.md)
+
 ## Screen artwork
 
 Version 0.85 includes a guide to saving an editable screen

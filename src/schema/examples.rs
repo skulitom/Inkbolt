@@ -238,6 +238,11 @@ pub(super) fn attach(mut result: Value, example: Option<Value>) -> Result<Value,
     if result["name"] == "svg.import" && result["select"].is_null() {
         result["svg_quickstart"] = super::lookup_request("svg.quickstart", None);
     }
+    if matches!(result["name"].as_str(), Some("pdf.import" | "eps.import"))
+        && result["select"].is_null()
+    {
+        result["page_quickstart"] = super::lookup_request("page.quickstart", None);
+    }
     if let Some(example) = example {
         if serde_json::to_vec(&example).unwrap().len() > crate::limits::schema::EXAMPLE_BYTES {
             return Err(Error::new(
