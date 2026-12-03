@@ -89,21 +89,103 @@ fn board(data: &mut String, document: &Document, board: &Board<'_>) -> Result<()
     writeln!(data,"%_/Dictionary :\n%_1 /Real (PAR) , {} /UnicodeString (Name) ,\n%_{left} {top} /RealPointRelToROrigin (PositionPoint1) ,\n%_{right} {bottom} /RealPointRelToROrigin (PositionPoint2) ,\n%_0 0 /RealPoint (RulerOrigin) , 0 /Bool (IsArtboardDefaultName) ,\n%_0 /Int (DisplayMark) , {} /Bool (IsArtboardLocked) ,\n%_0 /Bool (IsArtboardSelected) , ({}) /String (ArtboardUUID) ,\n%_/FillStyle : 0 1 0 0 0 Xy 0 J 0 j 1 w 10 M []0 d 0 XR 0 0 Xd /Def ; (EachArtboardColor) ,\n%_; ,",text(board.name)?,u8::from(board.locked),identity(document,board.id)).unwrap();
     Ok(())
 }
+fn write_rgb(data: &mut String, paint: &Paint, operator: &str) -> Result<(), Error> {
+    let Paint::Solid([red, green, blue, 255]) = paint else {
+        return Err(unsupported(
+            "Native path paint requires opaque solid RGB; use item opacity",
+        ));
+    };
+    writeln!(
+        data,
+        "0 0 0 0 {} {} {} {operator}",
+        *red as f64 / 255.0,
+        *green as f64 / 255.0,
+        *blue as f64 / 255.0
+    )
+    .unwrap();
+    Ok(())
+}
+
+fn write_stroke(
+    data: &mut String,
+    stroke: &Stroke,
+    [a, b, c, d, _, _]: Matrix,
+) -> Result<(), Error> {
+    if crate::strokes::advanced(stroke)
+        || !crate::strokes::is_default_tolerance(&stroke.curve_tolerance)
+    {
+        return Err(unsupported(
+            "Native strokes require an ordinary object-scaled pen with default curve tolerance",
+        ));
+    }
+    // Baking these two forms of similarity preserves every circular pen cross-section.
+    if !((a == d && b == -c) || (a == -d && b == c)) {
+        return Err(unsupported(
+            "An object-scaled native pen cannot retain shear or unequal axis scales",
+        ));
+    }
+    let scale = a.hypot(b);
+    if !scale.is_finite() || scale == 0.0 {
+        return Err(unsupported(
+            "A native stroke requires a finite nonzero uniform scale",
+        ));
+    }
+    if stroke.miter_limit <= 1.0 {
+        return Err(unsupported(
+            "A native pen requires a miter limit greater than one",
+        ));
+    }
+    data.push_str("0 R\n");
+    write_rgb(data, &stroke.color, "XA")?;
+    let cap = match stroke.cap {
+        Cap::Butt => 0,
+        Cap::Round => 1,
+        Cap::Square => 2,
+    };
+    let join = match stroke.join {
+        Join::Miter => 0,
+        Join::Round => 1,
+        Join::Bevel => 2,
+    };
+    write!(
+        data,
+        "{cap} J {join} j {} w {} M [",
+        stroke.width * scale,
+        stroke.miter_limit
+    )
+    .unwrap();
+    let mut phase = 0.0;
+    if let Some(dash) = &stroke.dash {
+        if !dash.array.is_empty() && dash.array.iter().all(|v| *v == 0.0) {
+            return Err(unsupported(
+                "An all-zero dash array cannot be delivered as a native pen",
+            ));
+        }
+        for (i, length) in dash.array.iter().enumerate() {
+            if i > 0 {
+                data.push(' ');
+            }
+            write!(data, "{}", length * scale).unwrap();
+        }
+        phase = dash.offset * scale;
+    }
+    writeln!(data, "]{phase} d 0 XR").unwrap();
+    Ok(())
+}
+
 fn path(data: &mut String, item: &Item, matrix: Matrix) -> Result<(), Error> {
     let Content::Vector {
         geometry,
-        fill: Some(Paint::Solid(color)),
-        stroke: None,
+        fill,
+        stroke,
         fill_rule: FillRule::Nonzero,
     } = &item.content
     else {
-        return Err(unsupported(
-            "Native delivery requires nonzero solid-filled unstroked paths",
-        ));
+        return Err(unsupported("Native delivery requires nonzero winding"));
     };
-    if color[3] != 255 {
+    if fill.is_none() && stroke.is_none() {
         return Err(unsupported(
-            "Native delivery requires opaque fill colors; use item opacity",
+            "Native delivery requires an explicit fill or stroke",
         ));
     }
     // Exact rectangle/polygon expansion retains geometry. Curved primitives have distinct
@@ -119,27 +201,42 @@ fn path(data: &mut String, item: &Item, matrix: Matrix) -> Result<(), Error> {
     let Geometry::Path { commands } = crate::primitives::expand(geometry)? else {
         unreachable!()
     };
+    let closed = matches!(commands.last(), Some(PathCommand::Close {}));
+    let end = commands.len() - usize::from(closed);
     if !matches!(commands.first(), Some(PathCommand::Move { .. }))
-        || !matches!(commands.last(), Some(PathCommand::Close {}))
-        || commands[1..commands.len() - 1]
+        || end < 2
+        || commands[1..end]
             .iter()
             .any(|c| matches!(c, PathCommand::Move { .. } | PathCommand::Close {}))
     {
         return Err(unsupported(
-            "Native delivery requires one explicitly closed contour per path",
+            "Native delivery requires one drawable contour per path",
         ));
     }
     writeln!(
         data,
-        "{} A {} Xw\n0 O 0 {} 0 0 0 Xy\n0 0 0 0 {} {} {} Xa\n0 J 0 j 1 w 10 M []0 d 0 XR",
+        "{} A {} Xw\n0 O 0 {} 0 0 0 Xy",
         u8::from(item.locked),
         u8::from(!item.visible),
-        item.opacity,
-        color[0] as f64 / 255.0,
-        color[1] as f64 / 255.0,
-        color[2] as f64 / 255.0
+        item.opacity
     )
     .unwrap();
+    if let Some(fill) = fill {
+        write_rgb(data, fill, "Xa")?;
+    }
+    if let Some(stroke) = stroke {
+        write_stroke(data, stroke, matrix)?;
+    } else {
+        data.push_str("0 J 0 j 1 w 10 M []0 d 0 XR\n");
+    }
+    let operator = match (fill.is_some(), stroke.is_some(), closed) {
+        (true, true, true) => "b",
+        (true, true, false) => "B",
+        (false, true, true) => "s",
+        (false, true, false) => "S",
+        (_, false, true) => "f",
+        (_, false, false) => "F",
+    };
     let mut start = [0.0; 2];
     for command in commands {
         match command {
@@ -173,7 +270,7 @@ fn path(data: &mut String, item: &Item, matrix: Matrix) -> Result<(), Error> {
     }
     writeln!(
         data,
-        "f\n%_/ArtDictionary : /XMLUID : ({}) ; (AI10_ArtUID) , ;\n4 As",
+        "{operator}\n%_/ArtDictionary : /XMLUID : ({}) ; (AI10_ArtUID) , ;\n4 As",
         names::encode(&item.name)?
     )
     .unwrap();

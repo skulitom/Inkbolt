@@ -41,7 +41,7 @@ credit to that checkpoint.
 
 The [import contract](NATIVE_VECTOR_IMPORT.md) and
 [delivery contract](NATIVE_VECTOR_DELIVERY.md) define the admitted subset and
-explicit failures, including empty delivery layers, nested containers, strokes,
+explicit failures, including empty delivery layers, nested containers, advanced pens,
 resources, unsupported labels and nonzero bleed. Exact pixels for the original
 opaque rectangular fixture do not imply identical external antialiasing, color
 management or opacity quantization for other artwork. Additional controlled

@@ -251,6 +251,33 @@ class NativeVectorImport(unittest.TestCase):
                 self.assertEqual(error['code'], 'UNSUPPORTED')
                 self.assertNotIn('document',error)
 
+    def test_stroke_limits_defaults_inheritance_and_unknown_appearance(self):
+        upper = capabilities()['vector_strokes']['dash_intervals']
+        for controls, dash in [('', None), ('[] 2 d', dict(array=[], offset=2)),
+                               ('[' + ' '.join(['1']*upper) + '] 0 d',
+                                dict(array=[1]*upper, offset=0))]:
+            top = fixture.painted_path('S', controls)
+            # A second path inherits the pen inside this layer.
+            top += '0 7 m 4 6 L S\n'
+            paths = self.read(fixture.artwork(overlay=top))['document']['items'][-2:]
+            for path in paths:
+                pen = path['content']['stroke']
+                self.assertEqual([pen[k] for k in ('width','cap','join','miter_limit')],
+                                 [1,'butt','miter',4])
+                self.assertEqual(pen.get('dash'), dash)
+                self.assertEqual(pen['color'], [0,255,0,255])
+        invalid = [('1 R','setting on R'), ('0 w','hairline'), ('1 M','miter limit'),
+                   ('987 As','987'), ('1 unknownPenSetting','unknownPenSetting'),
+                   ('[0 0] 0 d','advance'), ('[1 -2] 0 d','intervals'),
+                   ('[1 [2]] 0 d','number'), ('[2 3] d','array'),
+                   ('[' + ' '.join(['1']*(upper+1)) + '] 0 d','budget'),
+                   ('.123 0 0 XA','fractional RGB')]
+        for controls, reason in invalid:
+            with self.subTest(controls=controls):
+                error = self.read(fixture.artwork(overlay=fixture.painted_path('S', controls)), 1)
+                self.assertIn(reason, error['message'])
+                self.assertNotIn('document', error)
+
     def test_syntax_damage_string_escaping_and_resource_bounds(self):
         data = fixture.artwork().replace(b'(overlay)',b'(over_x28_lay_x29__name)')
         d = self.read(fixture.source(data=data))['document']
@@ -280,6 +307,14 @@ class NativeVectorImport(unittest.TestCase):
             self.assertEqual(cap['native_vector_import']['native_delivery'],'native_vector_subset')
             self.assertEqual(cap['native_vector_import']['version_policy']['default'], 'verified')
             self.assertIn('version_policy', schema['properties'])
+            for key in ('native_vector_import', 'native_vector_delivery'):
+                self.assertIn('editable_RGB_strokes', cap[key]['editable'])
+            stroke_file = self.root/'stroke.vector'
+            stroke_file.write_bytes(fixture.artwork(overlay=fixture.painted_path('B')))
+            response = client.tool('run', command='vector.import', arguments={
+                **args, 'source_path': stroke_file.name})
+            pen = response['structuredContent']['result']['document']['items'][-1]['content']['stroke']
+            self.assertEqual(pen['dash'], dict(array=[3,0,5], offset=-1.5))
             older = fixture.artwork().replace(b'30.0.0', b'29.1')
             path = self.root/'older.vector'
             path.write_bytes(fixture.source(data=older, creator=29))

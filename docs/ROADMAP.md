@@ -19,6 +19,10 @@ native save/reopen and reimport, with exact structure and every pixel checked
 against the original fixture and an independent calculation. See
 [the acceptance audit](NATIVE_VECTOR_ACCEPTANCE.md).
 
+Native import and delivery now preserve ordinary editable strokes on open and
+closed paths. External-editor stroke fidelity remains part of the extended
+checkpoint. See the [native delivery contract](NATIVE_VECTOR_DELIVERY.md).
+
 The [curved Boolean checkpoint](DEVELOPMENT_STATUS.md#curved-boolean-checkpoint-evidence)
 now covers editable curves, shared edges, self-intersections and disconnected
 regions under the declared precision policy. The three remaining checkpoints

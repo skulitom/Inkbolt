@@ -125,6 +125,113 @@ class NativeVectorDelivery(unittest.TestCase):
         self.assertEqual(out['resolution_ppi'],72)
         self.assertEqual(out['vector_canvas']['size_px'],[12,4])
 
+    def test_six_paint_modes_keep_one_editable_centerline_in_both_transports(self):
+        caps = ['butt', 'round', 'square']
+        joins = ['miter', 'round', 'bevel']
+        for i, paint in enumerate('fFsSbB'):
+            cap, join = i % 3, (i + 1) % 3
+            controls = f'{cap} J {join} j 2.5 w 7 M [3 0 5] -1.5 d'
+            source = fixture.artwork(overlay=fixture.painted_path(paint, controls))
+            with self.subTest(paint=paint):
+                first = self.read(source)
+                wrapped = fixture.source(data=source, compressed=True, pieces=3, flate=True)
+                self.assertEqual(self.read(wrapped)['document'], first['document'])
+                d = first['document']
+                path = d['items'][-1]['content']
+                self.assertEqual(first['counts']['paths'], 3)
+                self.assertEqual(path.get('fill'), [255,0,0,255] if paint in 'fFbB' else None)
+                pen = (dict(color=[0,255,0,255], width=2.5, cap=caps[cap], join=joins[join],
+                            miter_limit=7, dash=dict(array=[3,0,5], offset=-1.5))
+                       if paint in 'sSbB' else None)
+                self.assertEqual(path.get('stroke'), pen)
+                commands = path['geometry']['commands']
+                self.assertEqual(commands, [
+                    dict(verb='move', to=[-2,10]),
+                    dict(verb='cubic', control1=[0,11], control2=[2,11], to=[4,10]),
+                    dict(verb='line', to=[4,6]),
+                    dict(verb='close') if paint.islower() else dict(verb='line', to=[-2,10])])
+                exported = self.export(d)['data']
+                self.assertIn(f'\n{paint}\n%_/ArtDictionary : /XMLUID : (overlay)', exported)
+                reopened = self.read(exported.encode('ascii'))
+                self.assertEqual(reopened['counts'], first['counts'])
+                content = reopened['document']['items'][-1]['content']
+                self.assertEqual(content.get('stroke'), pen)
+                self.assertEqual(content.get('fill'), path.get('fill'))
+                self.assertEqual(content['geometry']['commands'][1], dict(
+                    verb='cubic', control1=[4,-1], control2=[6,-1], to=[8,-2]))
+                self.assertEqual(content['geometry']['commands'][-1], dict(verb='close')
+                                 if paint.islower() else dict(verb='line', to=[2,-2]))
+
+    def test_dashed_line_pixels_and_width_edit_survive_publication(self):
+        top = fixture.painted_path('S', '0 J 0 j 2 w 4 M [3 2] -1 d', '-3 8 m 7 8 L')
+        original = self.read(fixture.artwork(overlay=top))['document']
+        for width in (2, 4):
+            d = original if width == 2 else self.edit(
+                original, [dict(op='stroke', id='path-2', width=width)])
+            output = dict(output_root=str(self.root), file_name=f'pen-{width}.vector',
+                          format='native_vector')
+            receipt = self.invoke(dict(command='document.publish', document=d, output=output))
+            source = (self.root / output['file_name']).read_bytes()
+            self.assertEqual(receipt['sha256'], hashlib.sha256(source).hexdigest())
+            self.assertEqual(self.invoke(dict(command='document.publish', document=d, output=output),
+                                         1)['code'], 'OUTPUT_EXISTS')
+            for view in (d, self.read(source)['document']):
+                artifact = self.exports(view)['artifacts'][0]['artifact']
+                expected = bytes(c for y in range(8) for x in range(12) for c in
+                                 ([0,255,0,255] if 4-width/2 <= y < 4+width/2
+                                  and x in (2,3,4,7,8,9) else [0,0,255,255]))
+                self.assertEqual(png_pixels(base64.b64decode(artifact['data']))[:3],
+                                 (12, 8, expected))
+            self.assertEqual((self.root / output['file_name']).read_bytes(), source)
+
+    def test_open_fill_closure_and_stroke_seam_against_rectangle_pixels(self):
+        for mode in 'fFsSbB':
+            top = fixture.painted_path(mode, '0 J 0 j 2 w 4 M [] 0 d',
+                                       '-1 10 m 4 10 L 4 6 L -1 6 L')
+            d = self.read(fixture.artwork(overlay=top))['document']
+            reopened = self.read(self.export(d)['data'].encode('ascii'))['document']
+            for scale in (1, 3):
+                expected = bytearray()
+                for row in range(8*scale):
+                    for col in range(12*scale):
+                        x, y = (col+.5)/scale, (row+.5)/scale
+                        fill = mode in 'fFbB' and 3 <= x < 8 and 2 <= y < 6
+                        horizontal = (1 <= y < 3 or 5 <= y < 7) and 3 <= x < 9
+                        right = 7 <= x < 9 and 1 <= y < 7
+                        left = mode.islower() and 2 <= x < 4 and 1 <= y < 7
+                        pen = mode in 'sSbB' and (horizontal or left or right)
+                        expected.extend((0,255,0,255) if pen else (255,0,0,255)
+                                        if fill else (0,0,255,255))
+                for view in (d, reopened):
+                    with self.subTest(mode=mode, scale=scale):
+                        image = self.exports(view, scale=scale)['artifacts'][0]['artifact']
+                        self.assertEqual(png_pixels(base64.b64decode(image['data']))[:3],
+                                         (12*scale, 8*scale, expected))
+
+    def test_stroke_lengths_follow_physical_scale_and_unsupported_pen_refuses_output(self):
+        d = self.read(fixture.artwork(overlay=fixture.painted_path()))['document']
+        path = d['items'][-1]
+        d['resolution_ppi'] = 144
+        for matrix in ([0,4,-4,0,0,0], [-4,0,0,4,0,0]):
+            path['transform'] = matrix
+            native = self.export(d)['data']
+            pen = self.read(native.encode('ascii'))['document']['items'][-1]['content']['stroke']
+            self.assertEqual(pen, dict(color=[0,255,0,255], width=5, cap='round', join='bevel',
+                                       miter_limit=7, dash=dict(array=[6,0,10], offset=-3)))
+        for matrix in ([1,0,0,2,0,0], [1,.25,0,1,0,0]):
+            path['transform'] = matrix
+            self.assertIn('scale', self.export(d, 1)['message'])
+        path.pop('transform')
+        for field, value in [('scaling','document'), ('curve_tolerance',0.1),
+                             ('miter_limit',1), ('color',[0,255,0,128])]:
+            with self.subTest(field=field):
+                changed = copy.deepcopy(d)
+                changed['items'][-1]['content']['stroke'][field] = value
+                out = dict(output_root=str(self.root), file_name='refused.vector', format='native_vector')
+                error = self.invoke(dict(command='document.publish', document=changed, output=out), 1)
+                self.assertEqual(error['code'], 'UNSUPPORTED')
+                self.assertFalse((self.root / out['file_name']).exists())
+
     def test_rectangles_polygons_empty_layer_refusal_and_implicit_canvas(self):
         d = self.document()
         d['items'] = [i for i in d['items'] if i['content']['type']!='frame']
@@ -151,7 +258,7 @@ class NativeVectorDelivery(unittest.TestCase):
                        lambda p:p['content'].update(fill_rule='even_odd'),
                        lambda p:p.update(parent=None),
                        lambda p:p['content'].update(geometry=dict(shape='ellipse',cx=0,cy=0,rx=1,ry=1)),
-                       lambda p:p['content']['geometry']['commands'].pop()]:
+                       lambda p:p['content']['geometry']['commands'].insert(2, dict(verb='move', to=[1,1]))]:
             changed=copy.deepcopy(d); mutate(changed['items'][-1])
             self.assertEqual(self.export(changed,1)['code'],'UNSUPPORTED')
         for key,value in [('color_space','linear_srgb'),('kind','raster')]:

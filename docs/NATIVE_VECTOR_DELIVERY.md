@@ -23,11 +23,19 @@ Visibility and locks remain separate on layers and paths; normal path opacity
 is preserved. Empty layers fail because the verified text consumer discards
 them. Nested containers and root paths have no implicit restructuring.
 
-Paths have one explicitly closed contour, nonzero winding, an opaque solid
-eight-bit RGB fill, no stroke and straight or cubic segments. Rectangles and
+Paths have one open or closed contour, nonzero winding and straight or cubic
+segments. A fill and a stroke can be used separately or together. Both use
+opaque solid eight-bit RGB. Width, cap, join, miter limit, dash lengths and
+signed dash offset stay editable on the same path. Rectangles and
 polygons expand to editable paths. Layer and object transforms are baked into
 point controls without changing the source document. Other primitives retain
 different approximation contracts and require explicit conversion beforehand.
+
+For a stroked path, physical unit conversion and uniform scaling also scale
+width, dash lengths and phase. Rotation, reflection and translation preserve the
+pen. Shear and unequal axis scales on the combined placement fail, as do a
+document-scaled pen, a brush, a width profile, arrowheads, custom curve
+tolerance, a miter limit of one or a nonempty all-zero dash pattern.
 
 Scene artboards are independent views over the same layer tree. Their names,
 rectangles and lock fields are retained, with project-generated distinct UUIDs.
@@ -74,6 +82,12 @@ structure and native pixels, with exact engine pixels after reimport at the
 same physical resolution. The build identities, original sources and detailed
 external comparisons remain private under the research policy.
 
+The stroke fixtures cover six combinations of paint and closure, including an
+open cubic that returns to its start. Independent rectangle arithmetic checks
+every pixel at 1× and 3×, including the painted seam of a closed path and the
+exposed ends of an open path. A horizontal dashed line has a pixel-by-pixel
+reference before and after a width edit and native reimport.
+External-editor save/reopen fidelity for strokes still needs verification.
 External antialiasing, color management and opacity quantization can differ.
 Matching controls do not establish cross-application pixel equality. Retain
 source documents, snapshots and loss receipts. The original basic

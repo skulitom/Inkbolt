@@ -3,7 +3,8 @@ use super::{
     tokens::{self, Token},
     *,
 };
-use crate::model::{Document, ResourceProfile};
+use crate::model::{Cap, Document, Join, ResourceProfile};
+use crate::strokes::Dash;
 use serde_json::{Value, json};
 
 pub fn read(
@@ -119,6 +120,7 @@ pub fn read(
         commands: vec![],
         start: None,
         fill: None,
+        pen: Pen::default(),
         visible: true,
         locked: false,
         opacity: 1.0,
@@ -157,7 +159,12 @@ pub fn read(
             }
             v => {
                 operands.push(v);
-                if operands.len() > crate::limits::vector_native::MAX_OPERANDS {
+                let maximum = if matches!(operands.first(), Some(Token::Mark(b'['))) {
+                    crate::strokes::MAX_INTERVALS + 3 // brackets and phase
+                } else {
+                    crate::limits::vector_native::MAX_OPERANDS
+                };
+                if operands.len() > maximum {
                     return Err(limit("Native operator operand budget exceeded"));
                 }
             }
@@ -208,12 +215,55 @@ struct State {
     commands: Vec<Value>,
     start: Option<[f64; 2]>,
     fill: Option<[u8; 4]>,
+    pen: Pen,
     visible: bool,
     locked: bool,
     opacity: f64,
     placement: [f64; 6],
     profile: ResourceProfile,
 }
+struct Pen {
+    color: Option<[u8; 4]>,
+    width: f64,
+    cap: Cap,
+    join: Join,
+    miter: f64,
+    dash: Option<Dash>,
+}
+
+impl Default for Pen {
+    fn default() -> Self {
+        Self {
+            color: None,
+            width: 1.0,
+            cap: Cap::Butt,
+            join: Join::Miter,
+            miter: f64::from(crate::limits::strokes::DEFAULT_MITER_LIMIT),
+            dash: None,
+        }
+    }
+}
+
+fn dash(args: &[Token]) -> Result<Option<Dash>, Error> {
+    let [Token::Mark(b'['), lengths @ .., Token::Mark(b']'), phase] = args else {
+        return Err(invalid("Expected a native dash array and phase"));
+    };
+    let array = lengths
+        .iter()
+        .map(Token::number)
+        .collect::<Result<Vec<_>, _>>()?;
+    let offset = phase.number()?;
+    if array.is_empty() && offset == 0.0 {
+        return Ok(None);
+    }
+    if !array.is_empty() && array.iter().all(|v| *v == 0.0) {
+        return Err(invalid("A native dash pattern must advance along the path"));
+    }
+    let pattern = Dash { array, offset };
+    pattern.validate().map_err(|e| unsupported(&e.message))?;
+    Ok(Some(pattern))
+}
+
 fn values(operands: &[Token], count: usize) -> Result<Vec<f64>, Error> {
     if operands.len() != count {
         return Err(invalid("Wrong native operator operand count"));
@@ -251,6 +301,7 @@ impl State {
                 self.layer = Some(n);
                 self.target = Some(n);
                 self.fill = None;
+                self.pen = Pen::default();
                 self.opacity = 1.0;
                 self.visible = true;
                 self.locked = false;
@@ -271,14 +322,19 @@ impl State {
                     .ok_or_else(|| invalid("Native layer name outside a layer"))?;
                 self.items[i]["name"] = json!(args[0].text()?);
             }
-            "AE" | "O" | "XR" => {
+            "AE" | "O" | "R" | "XR" => {
                 if values(args, 1)? != [0.0] {
-                    return Err(unsupported("Unsupported native appearance or winding flag"));
+                    return Err(unsupported(&format!(
+                        "Unsupported native appearance or winding setting on {name}"
+                    )));
                 }
             }
             "As" => {
-                if values(args, 1)? != [4.0] {
-                    return Err(unsupported("Unsupported native appearance boundary"));
+                let value = values(args, 1)?[0];
+                if value != 4.0 {
+                    return Err(unsupported(&format!(
+                        "Unsupported native appearance boundary {value} on As"
+                    )));
                 }
             }
             "A" | "Xw" => {
@@ -301,13 +357,17 @@ impl State {
                 }
                 self.opacity = v[1];
             }
-            "Xa" => {
-                let v = values(args, 7)?;
+            "Xa" | "XA" => {
+                // The RGB triplet may follow four process-color fallback components.
+                if !matches!(args.len(), 3 | 7) {
+                    return Err(invalid("Expected RGB or process fallback followed by RGB"));
+                }
+                let v = values(args, args.len())?;
                 if v.iter().any(|v| !(0.0..=1.0).contains(v)) {
                     return Err(invalid("Native color outside its declared range"));
                 }
                 let mut color = [0, 0, 0, 255];
-                for (i, v) in v[4..].iter().enumerate() {
+                for (i, v) in v[v.len() - 3..].iter().enumerate() {
                     let n = v * 255.0;
                     if (n - n.round()).abs() > crate::limits::vector_native::INTEGER_TOLERANCE {
                         return Err(unsupported(
@@ -316,30 +376,40 @@ impl State {
                     }
                     color[i] = n.round() as u8;
                 }
-                self.fill = Some(color);
-            }
-            "J" | "j" => {
-                let v = values(args, 1)?[0];
-                if ![0.0, 1.0, 2.0].contains(&v) {
-                    return Err(invalid("Invalid native cap or join"));
+                if name == "Xa" {
+                    self.fill = Some(color);
+                } else {
+                    self.pen.color = Some(color);
                 }
+            }
+            "J" => {
+                self.pen.cap = match values(args, 1)?[0] {
+                    0.0 => Cap::Butt,
+                    1.0 => Cap::Round,
+                    2.0 => Cap::Square,
+                    _ => return Err(invalid("Invalid native line cap")),
+                };
+            }
+            "j" => {
+                self.pen.join = match values(args, 1)?[0] {
+                    0.0 => Join::Miter,
+                    1.0 => Join::Round,
+                    2.0 => Join::Bevel,
+                    _ => return Err(invalid("Invalid native line join")),
+                };
             }
             "w" | "M" => {
-                if values(args, 1)?[0] < 0.0 {
+                let value = values(args, 1)?[0];
+                if value < 0.0 {
                     return Err(invalid("Invalid native line control"));
                 }
-            }
-            "d" => {
-                if args
-                    != [
-                        Token::Mark(b'['),
-                        Token::Mark(b']'),
-                        Token::Word("0".into()),
-                    ]
-                {
-                    return Err(unsupported("Native dash controls have not been mapped"));
+                if name == "w" {
+                    self.pen.width = value;
+                } else {
+                    self.pen.miter = value;
                 }
             }
+            "d" => self.pen.dash = dash(args)?,
             "m" => {
                 let p = values(args, 2)?;
                 if !self.commands.is_empty() {
@@ -359,29 +429,9 @@ impl State {
                 self.commands
                     .push(json!({"verb":"cubic","control1":p[..2],"control2":p[2..4],"to":p[4..]}));
             }
-            "f" => {
+            "f" | "F" | "s" | "S" | "b" | "B" => {
                 values(args, 0)?;
-                self.path()?;
-                let layer = self
-                    .layer
-                    .ok_or_else(|| invalid("Native path outside a layer"))?;
-                let fill = self
-                    .fill
-                    .ok_or_else(|| unsupported("Native fill requires explicit RGB color"))?;
-                if self
-                    .commands
-                    .last()
-                    .is_some_and(|c| c["verb"] == "line" && c["to"] == json!(self.start.unwrap()))
-                {
-                    self.commands.pop();
-                }
-                self.commands.push(json!({"verb":"close"}));
-                let commands = std::mem::take(&mut self.commands);
-                self.start = None;
-                let parent = self.items[layer]["id"].clone();
-                self.target = Some(self.items.len());
-                self.items.push(json!({"id":format!("path-{}",self.paths),"name":"","parent":parent,"visible":self.visible,"locked":self.locked,"opacity":self.opacity,"content":{"type":"vector","geometry":{"shape":"path","commands":commands},"fill":fill}}));
-                self.paths += 1;
+                self.paint_path(name)?;
             }
             _ => {
                 return Err(unsupported(&format!(
@@ -392,6 +442,66 @@ impl State {
         if self.commands.len() > crate::model::MAX_SEGMENTS {
             return Err(limit("Native path command budget exceeded"));
         }
+        Ok(())
+    }
+    fn paint_path(&mut self, name: &str) -> Result<(), Error> {
+        let start = self
+            .start
+            .take()
+            .ok_or_else(|| invalid("Native path has no initial point"))?;
+        let layer = self
+            .layer
+            .ok_or_else(|| invalid("Native path outside a layer"))?;
+        let fill = if matches!(name, "f" | "F" | "b" | "B") {
+            Some(
+                self.fill
+                    .ok_or_else(|| unsupported("Native fill requires explicit RGB color"))?,
+            )
+        } else {
+            None
+        };
+        let stroke = if matches!(name, "s" | "S" | "b" | "B") {
+            let color = self
+                .pen
+                .color
+                .ok_or_else(|| unsupported("Native stroke requires explicit RGB color"))?;
+            if self.pen.width == 0.0 {
+                return Err(unsupported(
+                    "Device-dependent native hairlines have no fixed editable width",
+                ));
+            }
+            if self.pen.miter <= 1.0 {
+                return Err(unsupported(
+                    "A native pen requires a miter limit greater than one",
+                ));
+            }
+            if self.commands.len() < 2 {
+                return Err(unsupported("A native stroke requires a drawable segment"));
+            }
+            Some(
+                json!({"color":color, "width":self.pen.width, "cap":self.pen.cap,
+                        "join":self.pen.join, "miter_limit":self.pen.miter, "dash":self.pen.dash}),
+            )
+        } else {
+            None
+        };
+        if matches!(name, "f" | "s" | "b") {
+            if self.commands.len() > 2
+                && self
+                    .commands
+                    .last()
+                    .is_some_and(|c| c["verb"] == "line" && c["to"] == json!(start))
+            {
+                self.commands.pop();
+            }
+            self.commands.push(json!({"verb":"close"}));
+        }
+        let commands = std::mem::take(&mut self.commands);
+        self.target = Some(self.items.len());
+        self.items.push(json!({"id":format!("path-{}",self.paths),"name":"","parent":self.items[layer]["id"],
+            "visible":self.visible,"locked":self.locked,"opacity":self.opacity,
+            "content":{"type":"vector","geometry":{"shape":"path","commands":commands},"fill":fill,"stroke":stroke}}));
+        self.paths += 1;
         Ok(())
     }
     fn path(&self) -> Result<(), Error> {

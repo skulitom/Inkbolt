@@ -262,7 +262,9 @@ Caller-declared RGB interpretation and losses remain in the receipt. See
 [native vector import](NATIVE_VECTOR_IMPORT.md). Its original
 [native writer](NATIVE_VECTOR_DELIVERY.md) emits resource-free editable text with
 flat layers, point controls and shared artboards through the central publication
-path. Physical placement, name encodings and distinct artboard identities are
+path. Open and closed contours retain independent RGB fill and stroke on one
+item. Uniform placement scales pen width, dash intervals and phase into points.
+Physical placement, name encodings and distinct artboard identities are
 explicit; empty layers and unmapped semantics fail. The original basic
 layer/path/artboard checkpoint is [independently verified](NATIVE_VECTOR_ACCEPTANCE.md).
 Extended native interchange remains in progress.

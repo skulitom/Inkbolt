@@ -50,8 +50,14 @@ Appearance in historical versions of external editors remains unverified.
 
 ### Editable artwork
 
-The geometry subset comprises named flat layers and closed, filled paths with
-straight or cubic segments. Source controls remain in native point coordinates.
+Each open or closed contour in a named flat layer can carry a fill, a stroke,
+or both on one editable path. Straight segments and cubic controls stay in
+native point coordinates. Opaque solid RGB fill and stroke colors are independent.
+The pen retains width, butt/round/square caps, miter/round/bevel joins, miter
+limit, dash lengths and signed dash offset. An open contour that returns to its
+start still has two endpoints. A device hairline, stroke overprint or unknown
+appearance setting produces a diagnostic before a document is returned.
+The native miter limit must exceed one and fit the engine's stroke range.
 A shared layer transform converts the vertical axis and translates the artboard
 union to the document origin at 72 pixels per inch. Artboards remain independent
 scene views over the same editable objects. Visibility, locking and normal
@@ -70,7 +76,7 @@ Unknown artwork operators and object properties fail explicitly. Matching
 geometry does not establish identical external curve antialiasing or opacity
 quantization. Keep the original source and the returned loss report.
 
-Nested layers, groups, open/stroked/compound paths, text, linked or embedded
+Nested layers, groups, compound paths, text, linked or embedded
 images, gradients, effects, clipping, nondefault blending/winding, nonzero bleed,
 nondefault artboard display colors, non-ASCII labels and scaled canvases are not
 yet admitted. Other file/container formats, future creators, incremental/encrypted PDF,

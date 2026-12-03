@@ -41,8 +41,20 @@ f
 '''
 
 
+def painted_path(paint='B', controls='1 J 2 j 2.5 w 7 M [3 0 5] -1.5 d',
+                 points='-2 10 m 0 11 2 11 4 10 C 4 6 L -2 10 L'):
+    return f'''1 0 0 Xa
+0 R 0 1 0 XA
+{controls}
+{points}
+{paint}
+%_/ArtDictionary : /XMLUID : (overlay) ; (AI10_ArtUID), ;
+4 As
+'''
+
+
 def artwork(curve=False, visible=True, locked=False, opacity=1, layer_visible=True,
-            layer_locked=False, board_locked=False):
+            layer_locked=False, board_locked=False, overlay=None):
     # Nonzero origin and two separated views over one layer tree.
     typed = '/Document : /Dictionary :\n/Array :\n' + board('first', (-4, 12, 8, 4))
     typed += board('detail', (12, 10, 20, 4), board_locked) + '; (ArtboardArray) ,\n'
@@ -53,7 +65,8 @@ def artwork(curve=False, visible=True, locked=False, opacity=1, layer_visible=Tr
     first += path('detail-fill', '14 9 m 18 9 L 18 6 L 14 6 L 14 9 L', (0,1,0))
     points = ('-2 10 m 0 11 2 11 4 10 C 4 6 L -2 6 L -2 10 L' if curve
               else '-2 10 m 4 10 L 4 6 L -2 6 L -2 10 L')
-    top = path('overlay', points, visible=visible, locked=locked, opacity=opacity)
+    top = (path('overlay', points, visible=visible, locked=locked, opacity=opacity)
+           if overlay is None else overlay)
     return ('''%!PS-Original-Inkbolt-Fixture
 %%AI8_CreatorVersion: 30.0.0
 %AI5_FileFormat 14.0
