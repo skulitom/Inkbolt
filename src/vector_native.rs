@@ -4,6 +4,9 @@ mod boards;
 mod names;
 pub(crate) mod pdf_read;
 mod tokens;
+mod versions;
+pub use versions::VersionPolicy;
+use versions::{VERIFIED_CREATOR, version_error};
 mod write;
 pub use crate::limits::vector_native::MAX_BLOCKS;
 pub use crate::limits::vector_native::MAX_DECODED_BYTES;
@@ -19,8 +22,25 @@ pub enum ColorPolicy {
 pub fn import(
     id: String,
     source_path: &std::path::Path,
+    color_policy: ColorPolicy,
+    profile: crate::model::ResourceProfile,
+    control: &Control,
+) -> Result<serde_json::Value, Error> {
+    import_with_version_policy(
+        id,
+        source_path,
+        color_policy,
+        profile,
+        VersionPolicy::Verified,
+        control,
+    )
+}
+pub fn import_with_version_policy(
+    id: String,
+    source_path: &std::path::Path,
     _color_policy: ColorPolicy,
     profile: crate::model::ResourceProfile,
+    version_policy: VersionPolicy,
     control: &Control,
 ) -> Result<serde_json::Value, Error> {
     control.check()?;
@@ -47,16 +67,24 @@ pub fn import(
     file.take(MAX_SOURCE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| Error::new("VECTOR_IO", e.to_string()))?;
-    let decoded = decode(&bytes, control)?;
+    let decoded = decode_with_policy(&bytes, version_policy, control)?;
     let mut result = artwork::read(&decoded.data, id, profile, control)?;
     result["source"] = serde_json::json!({"sha256":crate::assets::sha256(&bytes),"bytes":bytes.len(),"decoded_sha256":crate::assets::sha256(&decoded.data),"decoded_bytes":decoded.data.len(),"preview_pages":decoded.pages,"blocks":decoded.blocks,"transport":decoded.transport,"container_version":if decoded.transport=="pdf_container"{Some(12)}else{None},"roundtrip_version":if decoded.transport=="pdf_container"{Some(24)}else{None},"creator_version":decoded.creator_version,"compression":if decoded.compressed{"zstandard"}else{"none"},"modified":false});
     result["color_policy"] = serde_json::json!("caller_declared_encoded_srgb");
-    result["losses"] = serde_json::json!([
-        "RGB numbers use the caller's explicit encoded-sRGB interpretation; source color profiles and application color-management settings are not imported.",
-        "Unused setup resources, editor display settings and export preferences remain in the unchanged source file; no preview artwork is used.",
-        "Native appearance is rendered by the engine; matching geometry does not establish identical external antialiasing or compositing quantization.",
-        "Native delivery admits only its declared subset; complete native interoperability remains unfinished. Retain the source file and editable snapshot."
-    ]);
+    let mut losses = vec![
+        "RGB numbers use the caller's explicit encoded-sRGB interpretation; source color profiles and application color-management settings are not imported.".to_owned(),
+        "Unused setup resources, editor display settings and export preferences remain in the unchanged source file; no preview artwork is used.".to_owned(),
+        "Native appearance is rendered by the engine; matching geometry does not establish identical external antialiasing or compositing quantization.".to_owned(),
+        "Native delivery admits only its declared subset; complete native interoperability remains unfinished. Retain the source file and editable snapshot.".to_owned(),
+    ];
+    if decoded.creator_version != VERIFIED_CREATOR {
+        result["source"]["version_status"] = serde_json::json!("older_creator_known_syntax");
+        losses.push(format!(
+                "Read recognized artwork from creator major {} using file format 14.0. Native delivery writes creator major {VERIFIED_CREATOR}. Older-creator rendering and version-specific settings have not been verified.",
+                decoded.creator_version
+        ));
+    }
+    result["losses"] = serde_json::json!(losses);
     control.check()?;
     Ok(result)
 }
@@ -80,6 +108,14 @@ pub struct Decoded {
 }
 /// Validate framing before interpreting editable artwork. Preview streams are never interpreted.
 pub fn decode(bytes: &[u8], control: &Control) -> Result<Decoded, Error> {
+    decode_with_policy(bytes, VersionPolicy::Verified, control)
+}
+
+fn decode_with_policy(
+    bytes: &[u8],
+    version_policy: VersionPolicy,
+    control: &Control,
+) -> Result<Decoded, Error> {
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err(limit(&format!(
             "Native vector source exceeds {} MiB",
@@ -88,50 +124,31 @@ pub fn decode(bytes: &[u8], control: &Control) -> Result<Decoded, Error> {
     }
     control.check()?;
     if bytes.starts_with(b"%!PS-") {
-        let header = bytes
-            .split(|b| matches!(b, b'\r' | b'\n'))
-            .take_while(|line| *line != b"%%BeginProlog")
-            .collect::<Vec<_>>();
-        let field = |prefix: &[u8]| -> Result<&[u8], Error> {
-            let values = header
-                .iter()
-                .filter_map(|line| line.strip_prefix(prefix))
-                .collect::<Vec<_>>();
-            if values.len() != 1 {
-                return Err(invalid("Missing or duplicate editable text version"));
-            }
-            Ok(values[0].trim_ascii())
-        };
-        let creator = field(b"%%AI8_CreatorVersion:")?;
-        let version = creator.split(|b| *b == b'.').collect::<Vec<_>>();
-        if version.is_empty()
-            || version[0] != b"30"
-            || version
-                .iter()
-                .any(|v| v.is_empty() || !v.iter().all(u8::is_ascii_digit))
-            || field(b"%AI5_FileFormat ")? != b"14.0"
-        {
-            return Err(unsupported("Editable text version has not been verified"));
-        }
+        let creator_version = versions::text_creator(bytes)?;
+        version_policy.check(creator_version)?;
         return Ok(Decoded {
             transport: "editable_text",
             data: bytes.to_vec(),
             pages: 0,
             blocks: 1,
-            creator_version: 30,
+            creator_version,
             compressed: false,
         });
     }
     let pdf = pdf_read::Container::read(bytes, control)?;
     let (container, pages) = pdf.editable()?;
     let number = |key: &[u8]| pdf.resolve(pdf_read::field(container, key)?)?.integer();
-    if number(b"ContainerVersion")? != 12 || number(b"RoundtripVersion")? != 24 {
-        return Err(unsupported("Unsupported editable-vector container version"));
+    for (key, field, expected) in [
+        (b"ContainerVersion".as_slice(), "container_version", 12),
+        (b"RoundtripVersion".as_slice(), "roundtrip_version", 24),
+    ] {
+        let declared = number(key)?;
+        if declared != expected {
+            return Err(version_error(field, declared.into(), expected.into()));
+        }
     }
     let creator_version = number(b"CreatorVersion")?;
-    if creator_version != 30 {
-        return Err(unsupported("Native creator version has not been verified"));
-    }
+    version_policy.check(creator_version)?;
     let blocks = match container.get(b"NumBlock".as_slice()) {
         Some(value) => pdf.resolve(value)?.integer()?,
         None => 1,
@@ -231,6 +248,16 @@ pub fn decode(bytes: &[u8], control: &Control) -> Result<Decoded, Error> {
         return Err(invalid(
             "Native editable stream and metadata header disagree",
         ));
+    }
+    let artwork_creator = versions::text_creator(&data)?;
+    if artwork_creator != creator_version {
+        let mut error =
+            invalid("Container and editable artwork declare different creator versions");
+        error.details = Some(Box::new(serde_json::json!({
+            "reason":"inconsistent_creator_versions",
+            "container_creator":creator_version, "artwork_creator":artwork_creator
+        })));
+        return Err(error);
     }
     control.check()?;
     Ok(Decoded {

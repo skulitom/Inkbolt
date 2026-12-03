@@ -40,7 +40,8 @@ class NativeVectorImport(unittest.TestCase):
         if not expected:
             self.assertEqual(result['source']['sha256'], hashlib.sha256(data).hexdigest())
             self.assertFalse(result['source']['modified'])
-            self.assertEqual(len(result['losses']), 4)
+            expected_losses = 5 if result['source'].get('version_status') == 'older_creator_known_syntax' else 4
+            self.assertEqual(len(result['losses']), expected_losses)
         return result
 
     def test_native_container_requires_a_valid_generation_on_free_entries(self):
@@ -177,6 +178,64 @@ class NativeVectorImport(unittest.TestCase):
         for data in cases:
             self.assertEqual(self.read(data,1)['code'], 'UNSUPPORTED')
 
+    def test_older_creator_reads_recognized_artwork_and_reports_delivery_version(self):
+        options = {'version_policy': 'allow_older_creator'}
+        data = fixture.artwork().replace(b'30.0.0', b'29.6.1')
+        verified = self.read(fixture.artwork())
+        for source in (data, fixture.source(data=data, creator=29, compressed=True, flate=True)):
+            refused = self.read(source, 1)
+            self.assertEqual(refused['details']['declared'], 29)
+            self.assertEqual(refused['details']['retry_with'], options)
+            result = self.read(source, **options)
+            self.assertEqual(result['document'], verified['document'])
+            self.pixels(result['document'])
+            self.assertEqual(result['source']['creator_version'], 29)
+            self.assertEqual(result['source']['version_status'], 'older_creator_known_syntax')
+            self.assertIn('writes creator major 30', result['losses'][-1])
+            delivered = self.invoke(dict(command='document.export', document=result['document'],
+                                         format='native_vector', scale=1))
+            reopened = self.read(delivered['data'].encode('ascii'))
+            self.assertEqual(reopened['source']['creator_version'], 30)
+            self.pixels(reopened['document'])
+
+        same = self.read(fixture.artwork(), **options)
+        self.assertEqual(same, verified)
+        broken = data.replace(b'\nLB\n', b'\nunknownPaintingOperator\nLB\n')
+        self.assertEqual(self.read(broken, 1, **options)['code'], 'UNSUPPORTED')
+        for major in (0, 31):
+            future = fixture.artwork().replace(b'30.0.0', str(major).encode())
+            error = self.read(future, 1, **options)
+            self.assertEqual(error['details']['field'], 'creator_version')
+            self.assertNotIn('retry_with', error['details'])
+
+    def test_check_inner_version_declarations_and_report_unknown_formats(self):
+        options = {'version_policy': 'allow_older_creator'}
+        data = fixture.artwork().replace(b'30.0.0', b'29.0')
+        for policy in ({}, options):
+            error = self.read(fixture.source(data=data), 1, **policy)
+            self.assertEqual(error['code'], 'INVALID_VECTOR_SOURCE')
+            self.assertEqual(error['details'], dict(reason='inconsistent_creator_versions',
+                                                      container_creator=30, artwork_creator=29))
+        for new in (b'13.0', b'15.1'):
+            data = fixture.artwork().replace(b'FileFormat 14.0', b'FileFormat '+new)
+            for source in (data, fixture.source(data=data)):
+                error = self.read(source, 1, **options)
+                self.assertEqual(error['details'], dict(reason='unverified_vector_version',
+                                                        field='file_format', declared=new.decode(),
+                                                        supported='14.0'))
+        for replacement in (b'', b'%%AI8_CreatorVersion: 30.0.0\n'*2,
+                            b'%%AI8_CreatorVersion: 30.bad\n'):
+            data = fixture.artwork().replace(b'%%AI8_CreatorVersion: 30.0.0\n', replacement)
+            self.assertEqual(self.read(fixture.source(data=data), 1, **options)['code'],
+                             'INVALID_VECTOR_SOURCE')
+        for key,old,new,field in [(b'ContainerVersion',12,11,'container_version'),
+                                  (b'RoundtripVersion',24,25,'roundtrip_version')]:
+            objects = fixture.objects()
+            objects[5] = objects[5].replace(key+b' '+str(old).encode(), key+b' '+str(new).encode())
+            details = self.read(fixture.pdf(objects), 1, **options)['details']
+            self.assertEqual((details['field'], details['declared'], details['supported']),
+                             (field, new, old))
+
     def test_unsupported_artwork_is_rejected_without_partial_document(self):
         data = fixture.artwork()
         cases = [(b'0 O', b'1 O'),(b'0 XR',b'1 XR'),(b'\nf\n',b'\nS\n'),
@@ -219,6 +278,16 @@ class NativeVectorImport(unittest.TestCase):
             cap = client.tool('run',command='capabilities',arguments={})['structuredContent']['result']
             self.assertIn('vector.import',cap['commands'])
             self.assertEqual(cap['native_vector_import']['native_delivery'],'native_vector_subset')
+            self.assertEqual(cap['native_vector_import']['version_policy']['default'], 'verified')
+            self.assertIn('version_policy', schema['properties'])
+            older = fixture.artwork().replace(b'30.0.0', b'29.1')
+            path = self.root/'older.vector'
+            path.write_bytes(fixture.source(data=older, creator=29))
+            response = client.tool('run', command='vector.import', arguments={
+                **args, 'source_path': 'older.vector', 'version_policy': 'allow_older_creator'})
+            recovered = response['structuredContent']['result']
+            self.assertEqual(recovered['document'], cli['document'])
+            self.assertEqual(recovered['source']['version_status'], 'older_creator_known_syntax')
             del args['color_policy']
             failed = client.tool('run',command='vector.import',arguments=args)
             self.assertEqual(failed['structuredContent']['error']['code'],'INVALID_REQUEST')

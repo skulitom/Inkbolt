@@ -14,7 +14,7 @@ Import returns a snapshot; use `session.create` to start durable editing.
 The receipt identifies source and decoded bytes, source-to-document coordinates,
 generated object IDs, names, counts and explicit losses. It writes no files.
 
-Editable text requires declared creator major 30 and file format 14.0.
+By default, editable text requires declared creator major 30 and file format 14.0.
 The alternative admitted container has a classic PDF cross-reference table and one reachable
 editable data container, with container version 12, roundtrip version 24 and
 creator version 30. Numbered blocks are joined in numeric order; an absent count
@@ -24,6 +24,31 @@ unfiltered or Flate encoded. Compression completion, checksums when present,
 declared sizes, object boundaries, reference cycles and metadata agreement are
 checked. Preview pages are never interpreted as editable artwork. Their count
 can differ from the native artboard count.
+
+### Recover known artwork from an older creator
+
+For a drawing with an older creator major and the same file format, add
+`"version_policy":"allow_older_creator"` to `vector.import`. Both standalone
+text and a container carrying it can return the editable document. All
+existing artwork, color, container and resource checks still apply. The
+receipt reports the declared creator, `source.version_status` of
+`older_creator_known_syntax` and the version change on delivery. Inkbolt
+writes creator major 30 when it exports the recovered document.
+
+In the default mode an unsupported older creator returns its declared and
+supported versions and the opt-in field in `error.details`. Other file or
+container formats and future creators return their own version diagnostics.
+The container and the artwork inside must agree on the creator major.
+A mismatch returns `INVALID_VECTOR_SOURCE` with both numbers.
+
+Eight original drawings retained their layers, controls and 16 artboard
+renders on Windows and Linux. Copies changed only the creator declaration
+inside the editable stream and were tested in standalone and container
+form. Recovery and native re-delivery matched all 64 reference renders
+per host (524,288 pixels). These copies exercise recognized syntax.
+Appearance in historical versions of external editors remains unverified.
+
+### Editable artwork
 
 The geometry subset comprises named flat layers and closed, filled paths with
 straight or cubic segments. Source controls remain in native point coordinates.
@@ -48,7 +73,7 @@ quantization. Keep the original source and the returned loss report.
 Nested layers, groups, open/stroked/compound paths, text, linked or embedded
 images, gradients, effects, clipping, nondefault blending/winding, nonzero bleed,
 nondefault artboard display colors, non-ASCII labels and scaled canvases are not
-yet admitted. Other creator/container versions, incremental/encrypted PDF,
+yet admitted. Other file/container formats, future creators, incremental/encrypted PDF,
 cross-reference streams, external block streams and filter parameters also fail.
 Limits are 16 MiB each for source and decoded data, 256 native blocks, 4,096 PDF
 objects, 32 pages/artboards and bounded syntax depth and token counts. Existing

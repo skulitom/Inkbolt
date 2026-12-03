@@ -33,7 +33,9 @@ binds the tested source tree and executable to those observations.
 
 This acceptance uses the original fixed geometry and scope. It does not replace
 the extended requirement with a simpler case. Complex text/effects/links,
-older-version loss handling and the complete extended acceptance remain open.
+historical-editor fidelity and the complete extended acceptance remain open.
+[Older-creator recovery](NATIVE_VECTOR_IMPORT.md#recover-known-artwork-from-an-older-creator)
+retains recognized artwork within the supported format and reports the delivery version.
 Malformed source rejection is already exercised, but it does not award partial
 credit to that checkpoint.
 

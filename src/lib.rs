@@ -421,6 +421,8 @@ pub enum Request {
         source_path: PathBuf,
         color_policy: vector_native::ColorPolicy,
         #[serde(default)]
+        version_policy: vector_native::VersionPolicy,
+        #[serde(default)]
         resource_profile: model::ResourceProfile,
         #[serde(default)]
         control: control::Options,
@@ -1556,6 +1558,7 @@ fn capability_report() -> Value {
     capabilities["native_vector_import"] = json!({
         "command":"vector.import","source":"local_regular_file;read_only",
         "container":"editable_text_14_creator_30;or_classic_xref_PDF_with_one_reachable_editable_stream_container_12_roundtrip_24_creator_30",
+        "version_policy":{"default":"verified","allow_older_creator":"explicit_known_syntax_only;format_14.0;matching_container_and_artwork_creator;version_loss_reported"},
         "source_bytes":vector_native::MAX_SOURCE_BYTES,"decoded_bytes":vector_native::MAX_DECODED_BYTES,
         "blocks":vector_native::MAX_BLOCKS,"compression":["none","single_zstandard_frame_checked_checksum_and_size"],
         "editable":["flat_named_layers","closed_line_and_cubic_RGB_paths","visibility","locks","opacity","shared_scene_artboards"],
@@ -2747,12 +2750,14 @@ pub fn execute_controlled(request: Request, context: &control::Control) -> Resul
             source_path,
             color_policy,
             resource_profile,
+            version_policy,
             control,
-        } => vector_native::import(
+        } => vector_native::import_with_version_policy(
             id,
             &source_path,
             color_policy,
             resource_profile,
+            version_policy,
             &context.scoped(&control)?,
         ),
         Request::EpsImport {
