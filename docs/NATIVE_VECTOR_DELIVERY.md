@@ -87,6 +87,15 @@ open cubic that returns to its start. Independent rectangle arithmetic checks
 every pixel at 1× and 3×, including the painted seam of a closed path and the
 exposed ends of an open path. A horizontal dashed line has a pixel-by-pixel
 reference before and after a width edit and native reimport.
+
+On Windows and Linux, four open/closed stroked drawings produced identical
+bytes through 20 further native deliveries after the first export. Twelve
+fill-only inputs produced identical import results and native output to
+v0.88.1. For 18 curved drawings at two scales, every Inkbolt pixel matched
+before and after native exchange and across hosts (552,960 pixels per host).
+Two independent PDF renderers produced some different pixels on equivalent
+curved dashes, including with the dash period written out in full. This
+comparison used independently authored PDF pages as visual references.
 External-editor save/reopen fidelity for strokes still needs verification.
 External antialiasing, color management and opacity quantization can differ.
 Matching controls do not establish cross-application pixel equality. Retain
