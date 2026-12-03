@@ -359,25 +359,58 @@ enum Recovery<'a> {
     PublishedOnly,
 }
 
+impl Recovery<'_> {
+    fn read(&self, db: &rusqlite::Connection, id: &str) -> Result<Option<Record>, Error> {
+        let record = store::read(db, id)?;
+        if let (Some(saved), Self::Retry(fingerprint)) = (&record, self) {
+            saved.check_fingerprint(fingerprint)?;
+        }
+        Ok(record)
+    }
+
+    // The two durable commits can outlast one SQLite lock wait. After releasing
+    // our connection, look once for the winner without reserving another writer.
+    fn completed_after_busy(
+        &self,
+        target: &ReceiptTarget,
+        replayed: bool,
+        error: Error,
+    ) -> Result<Value, Error> {
+        if error.code == "PUBLICATION_BUSY" {
+            #[cfg(test)]
+            fault_point("before_busy_recheck");
+            if let Some(db) = store::open(&target.receipt_root, false)?
+                && let Some(record) = self.read(&db, &target.request_id)?
+                && record.phase == Phase::Complete
+            {
+                return Ok(record.result(&target.receipt_root, replayed, true));
+            }
+        }
+        Err(error)
+    }
+}
+
 fn existing(
     target: &ReceiptTarget,
     recovery: Recovery<'_>,
     control: &Control,
 ) -> Result<Option<Value>, Error> {
+    existing_once(target, &recovery, control)
+        .or_else(|error| recovery.completed_after_busy(target, true, error).map(Some))
+}
+
+fn existing_once(
+    target: &ReceiptTarget,
+    recovery: &Recovery<'_>,
+    control: &Control,
+) -> Result<Option<Value>, Error> {
     let Some(mut db) = store::open(&target.receipt_root, false)? else {
         return Ok(None);
-    };
-    let read = |db: &rusqlite::Connection| -> Result<Option<Record>, Error> {
-        let record = store::read(db, &target.request_id)?;
-        if let (Some(saved), Recovery::Retry(fingerprint)) = (&record, &recovery) {
-            saved.check_fingerprint(fingerprint)?;
-        }
-        Ok(record)
     };
 
     // Completed receipts are immutable. A reader can replay one while a
     // different request owns the writer reservation.
-    match read(&db)? {
+    match recovery.read(&db, &target.request_id)? {
         None => return Ok(None),
         Some(record) if record.phase == Phase::Complete => {
             return Ok(Some(record.result(&target.receipt_root, true, true)));
@@ -388,7 +421,9 @@ fn existing(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(store::sql)?;
     // Another caller may have finished after the read transaction ended.
-    let record = read(&tx)?.ok_or_else(|| corrupt("Prepared receipt disappeared"))?;
+    let record = recovery
+        .read(&tx, &target.request_id)?
+        .ok_or_else(|| corrupt("Prepared receipt disappeared"))?;
     #[cfg(windows)]
     if matches!(recovery, Recovery::PublishedOnly) && record.phase == Phase::Prepared {
         control.check_path(&record.target)?;
@@ -455,8 +490,21 @@ fn commit_prepared(
     target: &ReceiptTarget,
     fingerprint: &str,
     record: Record,
+    stage: Stage,
+    control: &Control,
+) -> Result<Value, Error> {
+    let mut replayed = true;
+    record_and_publish(target, fingerprint, record, stage, control, &mut replayed)
+        .or_else(|error| Recovery::Retry(fingerprint).completed_after_busy(target, replayed, error))
+}
+
+fn record_and_publish(
+    target: &ReceiptTarget,
+    fingerprint: &str,
+    record: Record,
     mut stage: Stage,
     control: &Control,
+    replayed: &mut bool,
 ) -> Result<Value, Error> {
     record.validate(&target.request_id)?;
     encode(&record)?;
@@ -476,6 +524,7 @@ fn commit_prepared(
     // Commit failure can have an uncertain durable outcome. Preserve the evidence.
     stage.retain = true;
     tx.commit().map_err(store::sql)?;
+    *replayed = false;
     #[cfg(test)]
     fault_point("after_record");
     let tx = db

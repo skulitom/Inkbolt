@@ -217,6 +217,55 @@ fn original_caller_keeps_its_receipt_when_a_retry_finishes_first() {
 }
 
 #[test]
+fn backup_retry_reads_the_winners_receipt_after_an_exclusive_ledger_flush() {
+    let mut owned = Owned::new();
+    let output = history::fixture(&owned.root, "backup");
+    let mut expected = invoke(&owned.root, &Control::default()).unwrap();
+    expected["publication"]["replayed"] = json!(true);
+    let bytes = fs::read(&output).unwrap();
+    let mut db = store::open(&target(&owned.root).receipt_root, false)
+        .unwrap()
+        .unwrap();
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Exclusive)
+        .unwrap();
+    owned.start("before_busy_recheck", false);
+    tx.commit().unwrap();
+    owned.finish();
+    let reply: Value =
+        serde_json::from_slice(&fs::read(owned.root.join("worker-result.json")).unwrap()).unwrap();
+    assert_eq!(reply, expected);
+    assert_eq!(fs::read(output).unwrap(), bytes);
+}
+
+#[test]
+fn staged_callers_keep_their_receipt_when_another_request_reserves_the_writer() {
+    for (point, child_replayed) in [("before_record", true), ("after_record", false)] {
+        let mut owned = Owned::new();
+        let output = history::fixture(&owned.root, "backup");
+        owned.start(point, false);
+        let mut expected = invoke(&owned.root, &Control::default()).unwrap();
+        assert_eq!(expected["publication"]["replayed"], !child_replayed);
+        let bytes = fs::read(&output).unwrap();
+        let mut db = store::open(&target(&owned.root).receipt_root, false)
+            .unwrap()
+            .unwrap();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        owned.finish();
+        tx.rollback().unwrap();
+        let reply: Value =
+            serde_json::from_slice(&fs::read(owned.root.join("worker-result.json")).unwrap())
+                .unwrap();
+        expected["publication"]["replayed"] = json!(child_replayed);
+        assert_eq!(reply, expected);
+        assert_eq!(fs::read(output).unwrap(), bytes);
+        assert!(evidence(&owned.root).is_empty());
+    }
+}
+
+#[test]
 fn process_death_at_every_receipt_and_publication_boundary_recovers_once() {
     for point in [
         "during_write",

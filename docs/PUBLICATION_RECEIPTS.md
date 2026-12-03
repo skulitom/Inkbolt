@@ -17,6 +17,13 @@ from the original publication. A conflict on that ID still reports
 requires a writer transaction and can report `PUBLICATION_BUSY`. Retry that
 request with the same ID and inputs.
 
+If the ledger stays locked through SQLite's first wait, a publication or
+recovery call makes one final lookup for its completed receipt. This lets
+concurrent callers receive the saved result when another writer finishes
+flushing it to disk. The lookup checks the request fingerprint on a retry.
+If the ledger stays busy or the receipt is still unfinished, the caller
+receives `PUBLICATION_BUSY` and can retry with the same ID.
+
 Use the same request ID and normalized typed inputs to recover the original publication. New session exports still check the expected current head; committed retries do not recapture a newer head or reopen the source session/resources. `document.publish` fingerprints the supplied typed snapshot, resources and output options. `session.publish` fingerprints the session root/ID, expected revision and output options, then captures that exact head before encoding. A reused request ID with different input returns `REQUEST_ID_REUSED`. Control/deadline fields are outside the durable identity; invalid typed nonfinite values reject before fingerprinting.
 
 When the requested format and filename disagree, the error lists the valid
