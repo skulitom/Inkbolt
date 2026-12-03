@@ -1402,7 +1402,7 @@ fn capability_report() -> Value {
         "command":"eps.import","version":"EPSF-3.0","format":"ASCII",
         "bounds":"header_BoundingBox_optional_contained_HiResBoundingBox","source_bytes":svg_import::MAX_BYTES,
         "colors":["setgray","setrgbcolor","setcmykcolor"],"process_color":"editable_native_CMYK_on_process_only_drawings",
-        "operators":["newpath","moveto","rmoveto","lineto","rlineto","curveto","rcurveto","closepath","clip","eoclip","fill","eofill","rectfill","stroke","rectstroke","setlinewidth","setlinecap","setlinejoin","setmiterlimit","gsave","grestore","translate","scale","rotate","showpage"],
+        "operators":["newpath","moveto","rmoveto","lineto","rlineto","curveto","rcurveto","closepath","clip","eoclip","rectclip","fill","eofill","rectfill","stroke","rectstroke","setlinewidth","setlinecap","setlinejoin","setmiterlimit","gsave","grestore","translate","scale","rotate","showpage"],
         "strokes":"editable_centerline_with_affine_pen_width_cap_join_and_miter_limit",
         "clipping":"nested_editable_clip_groups;current_path_preserved;gsave_and_grestore_restore_clips",
         "saved_paths":"gsave_and_grestore_preserve_current_path_and_point;total_copied_commands_within_profile_geometry_budget",
