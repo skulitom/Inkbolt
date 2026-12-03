@@ -1410,12 +1410,13 @@ fn capability_report() -> Value {
         "command":"eps.import","version":"EPSF-3.0","format":"ASCII",
         "bounds":"header_BoundingBox_optional_contained_HiResBoundingBox","source_bytes":svg_import::MAX_BYTES,
         "colors":["setgray","setrgbcolor","setcmykcolor"],"process_color":"editable_native_CMYK_on_process_only_drawings",
-        "operators":["newpath","moveto","rmoveto","lineto","rlineto","curveto","rcurveto","closepath","clip","eoclip","rectclip","fill","eofill","rectfill","stroke","rectstroke","setlinewidth","setlinecap","setlinejoin","setmiterlimit","gsave","grestore","translate","scale","rotate","showpage"],
+        "operators":["newpath","moveto","rmoveto","lineto","rlineto","curveto","rcurveto","closepath","clip","eoclip","rectclip","fill","eofill","rectfill","stroke","rectstroke","setlinewidth","setlinecap","setlinejoin","setmiterlimit","setdash","gsave","grestore","translate","scale","rotate","showpage"],
         "strokes":"editable_centerline_with_affine_pen_width_cap_join_and_miter_limit",
+        "dash":{"setting":"literal_numeric_array_signed_offset_setdash","intervals":strokes::MAX_INTERVALS,"units":"pen_user_space","delivery":"page.pdf_options.editable_dashes","transfer":"placement.pdf_option_overrides"},
         "clipping":"nested_editable_clip_groups;current_path_preserved;gsave_and_grestore_restore_clips",
         "saved_paths":"gsave_and_grestore_preserve_current_path_and_point;total_copied_commands_within_profile_geometry_budget",
         "placement":{"root":"placement.item_id","units":"points","operation":"transfer","clip":"declared_bounds","pdf_delivery":"ungrouped_clipped_frame;use_page.pdf_options_for_standalone_export"},
-        "unsupported":["procedures","external_resources","binary_sections","hairlines","dashed_strokes","square_capped_point_subpaths","fonts","images","empty_clip_paths","clip_reset_and_clip_stack_operators","mixed_CMYK_and_display_paints"]
+        "unsupported":["procedures","external_resources","binary_sections","hairlines","computed_arrays","square_capped_point_subpaths","fonts","images","empty_clip_paths","clip_reset_and_clip_stack_operators","mixed_CMYK_and_display_paints"]
     });
     capabilities["pdf"]["editable_import"] = json!({
         "command":"pdf.import","selection":"one_page_by_zero_based_index",

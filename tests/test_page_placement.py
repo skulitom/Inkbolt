@@ -313,6 +313,79 @@ class PagePlacement(unittest.TestCase):
         exported = self.invoke(dict(command='document.export', document=doc, format='pdf', pdf_options=dict(color='native_inks')))
         self.assertTrue(base64.b64decode(exported['data'], validate=True).startswith(b'%PDF-'))
 
+    def test_eps_dash_state_survives_scope_width_edit_and_pdf_exchange(self):
+        path = self.folder / 'pattern.eps'
+        source = eps(b'.25 .5 .75 setrgbcolor 2 setlinewidth [5 % intervals in user space\n'
+                     b' 2 1]-2.5 setdash 1 4 moveto 28 4 lineto stroke\n'
+                     b'gsave 2 1 scale [0 3 2 2]1 setdash 1 setlinecap 1 6 12 6 rectstroke grestore\n'
+                     b'1 16 moveto 26 16 lineto stroke []0 setdash 1 18 moveto 26 18 lineto stroke',
+                     b'0 0 32 20')
+        path.write_bytes(source)
+        opened = self.invoke(dict(command='eps.import', id='pattern', source_path=str(path),
+                                  color_policy='encoded_srgb'))
+        options = opened['page']['pdf_options']
+        self.assertEqual(options, dict(color='native_inks_ungrouped', editable_dashes=True))
+        self.assertEqual(opened['placement']['pdf_option_overrides'], {'editable_dashes': True})
+        def paths(doc):
+            return [i for i in doc['items'] if i['content'].get('stroke')]
+        lines = paths(opened['document'])
+        recurrent = dict(array=[5,2,1], offset=-2.5)
+        self.assertEqual([i['content']['stroke'].get('dash') for i in lines],
+                         [recurrent, dict(array=[0,3,2,2], offset=1), recurrent, None])
+        self.assertEqual(lines[1]['transform'], [2,0,0,-1,0,20])
+        self.assertEqual(lines[1]['content']['geometry']['commands'][-1], dict(verb='close'))
+        drawing = self.invoke(dict(command='document.edit', document=opened['document'], expected_revision=0,
+                                   operations=[dict(op='stroke', id=lines[0]['id'], width=4)]))['document']
+        output = self.invoke(dict(command='document.export', document=drawing, format='pdf', pdf_options=options))
+        self.assertEqual(output['pdf']['editable_dashed_pens'], 3)
+        delivered = self.folder / 'delivery.pdf'
+        delivered.write_bytes(base64.b64decode(output['data'], validate=True))
+        saved = self.invoke(dict(command='pdf.import', id='again', source_path=str(delivered),
+                                 color_policy='encoded_srgb'))
+        for before, after in zip(paths(drawing), paths(saved['document']), strict=True):
+            self.assertEqual(before['content']['geometry'], after['content']['geometry'])
+            for key in ('width', 'cap', 'join', 'miter_limit', 'dash'):
+                self.assertEqual(before['content']['stroke'].get(key), after['content']['stroke'].get(key))
+        self.assertEqual(path.read_bytes(), source)
+
+    def test_eps_dash_spacing_and_phase_match_visible_pixels_after_width_edit(self):
+        path = self.folder / 'line.eps'
+        path.write_bytes(eps(b'1 0 0 setrgbcolor 2 setlinewidth [4 2] -1 setdash '
+                             b'2 6 moveto 22 6 lineto stroke', b'0 0 24 12'))
+        opened = self.invoke(dict(command='eps.import', id='line', source_path=str(path),
+                                  color_policy='encoded_srgb'))['document']
+        line, = [item for item in opened['items'] if item['content'].get('stroke')]
+        edited = self.invoke(dict(command='document.edit', document=opened, expected_revision=0,
+                                  operations=[dict(op='stroke', id=line['id'], width=4)]))['document']
+        for doc, half_width in ((opened, 1), (edited, 2)):
+            expected = bytearray()
+            for y in range(12):
+                for x in range(24):
+                    painted = (2 <= x < 22 and (x-3) % 6 < 4 and 6-half_width <= y < 6+half_width)
+                    expected.extend(bytes([255,0,0,255]) if painted else bytes(4))
+            self.assertEqual(self.pixels(doc), bytes(expected))
+
+    def test_eps_dash_grammar_bounds_and_unused_settings(self):
+        path = self.folder / 'dash.eps'
+        request = dict(command='eps.import', id='dash', source_path=str(path), color_policy='encoded_srgb')
+        limit = capabilities()['eps']['dash']['intervals']
+        for program in (b'[1', b'1]', b'[[1]] 0 setdash', b'[1] setdash', b'0 [1] setdash',
+                        b'[1] 0 2 setdash', b'[1] 0 setgray', b'[1 dup] 0 setdash',
+                        b'[0 0] 0 setdash', b'[-1 2] 0 setdash', b'[' + b'1 '*(limit+1) + b']0 setdash'):
+            with self.subTest(program=program):
+                data = eps(program)
+                path.write_bytes(data)
+                err = self.invoke(request, 1)
+                self.assertIn('line', err['details'])
+                self.assertNotIn('document', err)
+                self.assertEqual(path.read_bytes(), data)
+        for program in (b'[' + b'1 '*limit + b']0 setdash 0 0 1 1 rectfill',
+                        b'[3 4]1 setdash []0 setdash 1 1 4 4 rectstroke'):
+            path.write_bytes(eps(program))
+            result = self.invoke(request)
+            self.assertNotIn('editable_dashes', result['page']['pdf_options'])
+            self.assertNotIn('pdf_option_overrides', result['placement'])
+
     def test_rotated_print_page_keeps_its_named_ink_on_transfer(self):
         objects = page_objects(b'/Ink cs .5 scn 3 2 10 6 re f',
                                fields=b'/CropBox [3 2 13 8] /Rotate 90 /UserUnit 2',
@@ -443,7 +516,7 @@ class PagePlacement(unittest.TestCase):
         cases = [eps(b'0 setlinewidth 0 0 moveto 1 1 lineto stroke'), eps(b'/f { fill } def'),
                  eps(b'1.5 setlinecap'), eps(b'3 setlinejoin'), eps(b'.9 setmiterlimit'),
                  eps(b'1.0 setlinecap'), eps(b'1e0 setlinejoin'),
-                 eps(b'17 setmiterlimit 0 0 3 3 rectstroke'), eps(b'[1 2] 0 setdash'),
+                 eps(b'17 setmiterlimit 0 0 3 3 rectstroke'), eps(b'[0 0] 0 setdash'),
                  eps(b'2 setlinecap 1 1 moveto 3 1 lineto 4 4 moveto 4 4 4 4 4 4 curveto stroke'),
                  eps(b'%%BeginDocument: nested\n0 0 1 1 rectfill\n%%EndDocument'),
                  eps(b'0 0 moveto 1 1 lineto gsave fill grestore'), eps(b'gsave'), eps(b'1 2'),

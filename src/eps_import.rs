@@ -204,7 +204,9 @@ pub fn import(
                 .map_err(|e| located(e, line))?;
         }
     }
-    drawing.finish()?;
+    drawing
+        .finish()
+        .map_err(|e| located(e, text.lines().count()))?;
     // EPS paints directly onto its destination. Keep the bounding-box clip
     // without introducing a transparency group along antialiased edges.
     let placement = crate::page_placement::enclose(
@@ -226,12 +228,14 @@ pub fn import(
     } else {
         "native_cmyk_no_display_conversion"
     };
-    Ok(
-        json!({"document":document,"placement":placement,"mapping":drawing.mapping,
+    let mut result = json!({"document":document,"placement":placement,"mapping":drawing.mapping,
         "page":{"bounding_box":header.bounds,"hires_bounding_box":header.hires,"source_to_document":[1.,0.,0.,-1.,-l,t],
                 "pdf_options":{"color":"native_inks_ungrouped"}},
         "source":{"sha256":crate::assets::sha256(&bytes),"bytes":bytes.len(),"modified":false},
         "color_policy":color_policy,
-        "losses":["Paths, fills and supported strokes remain editable. Source comments, program structure and original item names are not stored in the document."]}),
-    )
+        "losses":["Paths, fills and supported strokes remain editable. Source comments, program structure and original item names are not stored in the document."]});
+    if drawing.used_dashed_pen {
+        crate::page_placement::retain_dashed_pens(&mut result);
+    }
+    Ok(result)
 }

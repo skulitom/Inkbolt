@@ -609,17 +609,11 @@ fn read_page(
             json!({"color":if grouped {"native_inks"} else {"native_inks_ungrouped"}});
     }
     if drawing.used_dashed_pen {
-        result["page"]["pdf_options"]["editable_dashes"] = json!(true);
-        if options.as_placement {
-            result["placement"]["pdf_option_overrides"] = json!({"editable_dashes":true});
-        }
-    }
-    if options.as_placement && result["page"].get("pdf_options").is_some() {
-        result["placement"]["pdf_delivery"] = json!(if drawing.used_dashed_pen {
-            "After transfer, apply placement.pdf_option_overrides to the destination sheet's PDF options to keep the strokes editable."
-        } else {
+        crate::page_placement::retain_dashed_pens(&mut result);
+    } else if options.as_placement && result["page"].get("pdf_options").is_some() {
+        result["placement"]["pdf_delivery"] = json!(
             "After transfer, use the destination sheet's PDF options. page.pdf_options describes this source page."
-        });
+        );
     }
     if !drawing.images.sources.is_empty() {
         result["image_sources"] = json!(drawing.images.sources);

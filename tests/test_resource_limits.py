@@ -129,6 +129,7 @@ BINDINGS = {
     'objects/max_nesting': 'objects.MAX_NESTING',
     'objects/max_rendered_objects': 'objects.MAX_RENDERED_OBJECTS',
     'objects/surface_scale/1': 'render_quality.MAX_SCALE',
+    'eps/dash/intervals': 'strokes.MAX_INTERVALS',
     'pdf/image_pixels': 'pdf.MAX_IMAGE_PIXELS',
     'pdf/editable_import/graphics_state_mask/sampled_gray/max_inline_pixels': 'model.MAX_STORED_PIXELS',
     'pdf/editable_import/images/max_pixels_per_image': 'pdf.MAX_IMAGE_PIXELS',

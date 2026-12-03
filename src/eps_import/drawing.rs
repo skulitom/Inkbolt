@@ -23,6 +23,34 @@ pub(super) fn number(token: &str) -> Result<f64, Error> {
         .ok_or_else(|| invalid("Invalid EPS number"))
 }
 
+// Brackets delimit tokens even when they touch a number or an operator.
+fn tokens(mut line: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        line = line.trim_ascii_start();
+        if line.is_empty() {
+            return None;
+        }
+        let end = if line.starts_with(['[', ']']) {
+            1
+        } else {
+            line.find(|c: char| c.is_ascii_whitespace() || matches!(c, '[' | ']'))
+                .unwrap_or(line.len())
+        };
+        let (token, rest) = line.split_at(end);
+        line = rest;
+        Some(token)
+    })
+}
+
+#[derive(Default)]
+enum DashInput {
+    #[default]
+    None,
+    Lengths(Vec<f64>),
+    ExpectOffset(Vec<f64>),
+    ExpectSetdash(crate::strokes::Dash),
+}
+
 #[derive(Clone, Copy)]
 enum Color {
     Rgb([f64; 3]),
@@ -66,7 +94,7 @@ impl Color {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct State {
     clip_parent: Option<usize>,
     clip_depth: usize,
@@ -76,6 +104,7 @@ struct State {
     cap: Cap,
     join: Join,
     miter: f64,
+    dash: Option<crate::strokes::Dash>,
 }
 
 struct Saved {
@@ -100,9 +129,11 @@ pub(super) struct Drawing {
     current: Point,
     subpath_start: Point,
     operands: Vec<Operand>,
+    dash_input: DashInput,
     tokens: usize,
     shown: bool,
     pub mapping: Vec<Value>,
+    pub used_dashed_pen: bool,
 }
 
 impl Drawing {
@@ -117,6 +148,7 @@ impl Drawing {
                 cap: Cap::Butt,
                 join: Join::Miter,
                 miter: 10.,
+                dash: None,
             },
             saved: vec![],
             copied_commands: 0,
@@ -125,15 +157,22 @@ impl Drawing {
             current: [0.; 2],
             subpath_start: [0.; 2],
             operands: vec![],
+            dash_input: DashInput::None,
             tokens: 0,
             shown: false,
             mapping: vec![],
+            used_dashed_pen: false,
         }
     }
     pub fn started(&self) -> bool {
         self.tokens != 0
     }
     pub fn finish(&self) -> Result<(), Error> {
+        if !matches!(self.dash_input, DashInput::None) {
+            return Err(invalid(
+                "Unfinished EPS dash pattern, offset or setdash operator",
+            ));
+        }
         if self.path.is_empty() && self.operands.is_empty() && self.saved.is_empty() {
             Ok(())
         } else {
@@ -161,6 +200,51 @@ impl Drawing {
         };
         self.operands.clear();
         Ok(index)
+    }
+    fn dash_token(&mut self, token: &str) -> Result<(), Error> {
+        self.dash_input = match std::mem::take(&mut self.dash_input) {
+            DashInput::None => {
+                self.args::<0>()?;
+                DashInput::Lengths(Vec::new())
+            }
+            DashInput::Lengths(values) if token == "]" => DashInput::ExpectOffset(values),
+            DashInput::Lengths(mut values) => {
+                if values.len() >= crate::strokes::MAX_INTERVALS {
+                    return Err(limit(
+                        "EPS dash pattern exceeds the editable interval limit",
+                    ));
+                }
+                values.push(number(token)?);
+                DashInput::Lengths(values)
+            }
+            DashInput::ExpectOffset(_)
+                if token != "setdash" && token.starts_with(|c: char| c.is_ascii_alphabetic()) =>
+            {
+                return Err(unsupported(
+                    "EPS literal arrays are supported only with setdash",
+                ));
+            }
+            DashInput::ExpectOffset(array) => DashInput::ExpectSetdash(crate::strokes::Dash {
+                array,
+                offset: number(token)?,
+            }),
+            DashInput::ExpectSetdash(dash) => {
+                if token != "setdash" {
+                    return Err(unsupported(
+                        "EPS literal arrays are supported only with setdash",
+                    ));
+                }
+                if !dash.array.is_empty() && dash.array.iter().all(|&v| v == 0.) {
+                    return Err(invalid(
+                        "A nonempty EPS dash pattern must advance along the path",
+                    ));
+                }
+                dash.validate().map_err(|e| unsupported(&e.message))?;
+                self.state.dash = (!dash.array.is_empty() || dash.offset != 0.).then_some(dash);
+                DashInput::None
+            }
+        };
+        Ok(())
     }
     fn point(&self, x: f64, y: f64) -> Result<Point, Error> {
         let p = geometry::map(self.state.matrix, [x, y]);
@@ -312,13 +396,14 @@ impl Drawing {
                 join: self.state.join,
                 miter_limit: self.state.miter,
                 scaling: Default::default(),
-                dash: None,
+                dash: self.state.dash.clone(),
                 brush: None,
                 width_profile: vec![],
                 start_arrow: None,
                 end_arrow: None,
                 curve_tolerance: crate::strokes::default_tolerance(),
             };
+            self.used_dashed_pen |= stroke.dash.is_some();
             (None, Some(Box::new(stroke)), self.state.matrix)
         };
         let mut item = Item::new(
@@ -342,7 +427,7 @@ impl Drawing {
         document: &mut Document,
         control: &Control,
     ) -> Result<(), Error> {
-        for token in program.split_ascii_whitespace() {
+        for token in tokens(program) {
             self.tokens += 1;
             if self.tokens > crate::limits::vector_native_tokens::MAX_TOKENS {
                 return Err(limit("EPS token limit exceeded"));
@@ -355,6 +440,10 @@ impl Drawing {
             }
             if self.shown {
                 return Err(unsupported("Drawing after EPS showpage"));
+            }
+            if token == "[" || !matches!(self.dash_input, DashInput::None) {
+                self.dash_token(token)?;
+                continue;
             }
             if token.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '+' | '-')) {
                 if self.operands.len() >= crate::limits::vector_native::MAX_OPERANDS {
@@ -483,7 +572,7 @@ impl Drawing {
                     }
                     let path = self.copy_current_path(document)?;
                     self.saved.push(Saved {
-                        state: self.state,
+                        state: self.state.clone(),
                         path,
                         current: self.current,
                         subpath_start: self.subpath_start,

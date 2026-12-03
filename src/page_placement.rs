@@ -15,6 +15,16 @@ pub(crate) enum Blending {
     Profile(crate::profiles::Profile),
 }
 
+pub(crate) fn retain_dashed_pens(result: &mut Value) {
+    result["page"]["pdf_options"]["editable_dashes"] = json!(true);
+    if let Some(placement) = result.get_mut("placement") {
+        placement["pdf_option_overrides"] = json!({"editable_dashes":true});
+        placement["pdf_delivery"] = json!(
+            "After transfer, apply placement.pdf_option_overrides to the destination sheet's PDF options to keep the strokes editable."
+        );
+    }
+}
+
 pub(crate) fn enclose(
     document: &mut Document,
     size: [f64; 2],

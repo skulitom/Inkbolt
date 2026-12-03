@@ -116,11 +116,11 @@ line that painted each recovered path.
 | Paths | `newpath`, `moveto`, `lineto`, `curveto`, `closepath`. Source builds after v0.86.0 also read `rmoveto`, `rlineto` and `rcurveto` |
 | Internal clipping | Source builds after v0.88.1 accept `clip` (nonzero winding), `eoclip` (even-odd winding) and four-number `rectclip` |
 | Fills | `fill`, `eofill`, `rectfill`, `setgray`, `setrgbcolor`. Source builds after v0.86.0 also read `setcmykcolor` on process-only drawings |
-| Strokes | Source builds from `6e6f541` read `stroke`, four-number `rectstroke`, `setlinewidth`, `setlinecap`, `setlinejoin` and `setmiterlimit` |
+| Strokes | Source builds from `6e6f541` read `stroke`, four-number `rectstroke`, `setlinewidth`, `setlinecap`, `setlinejoin` and `setmiterlimit`. Source builds after v0.88.1 also accept literal `setdash` patterns |
 | Placement and state | `translate`, `scale`, `gsave`, `grestore` between paths. Source builds after v0.86.0 also read `rotate` in degrees and save or restore a current path |
 | Page ending | One optional `showpage` after balanced artwork |
 
-Operands are literal numbers. Curves retain their control points. Fractional
+Operands are literal numbers or, for `setdash`, a literal array and numeric offset. Curves retain their control points. Fractional
 gray and RGB values survive as native paint. The receipt lists the source
 information retained only in the EPS file. Procedure definitions, binary
 previews, external resources, clip resets, images and
@@ -174,8 +174,8 @@ share a process swatch with a fill in the same drawing.
 
 On builds from `83a7b6f`, use `{"op":"stroke","id":"outline","width":2}` with the imported item's ID
 to change only its pen width in source units. The supported absolute widths are
-0.001 through 1024 and miter limits are 1 through 16. Device hairlines,
-dashes and square-capped paths containing a point-only subpath receive an
+0.001 through 1024 and miter limits are 1 through 16. Device hairlines
+and square-capped paths containing a point-only subpath receive an
 explicit refusal. The sequence `gsave fill grestore stroke` preserves both
 paints. The active path and current point return with the saved graphics
 state. Copies of saved path commands share one geometry-command budget per
@@ -196,10 +196,23 @@ RGB paths and full-tint process CMYK paths as stroke operators. For a
 standalone EPS drawing, pass `page.pdf_options` from the import receipt
 to `document.export`. This keeps the frame clip and lets its artwork paint
 directly onto the page, as it does in EPS. After transferring the drawing
-to another sheet, use the destination sheet's PDF options. Reopen the
+to another sheet, apply its `placement.pdf_option_overrides` to the destination
+sheet's PDF options when that field is present. Reopen the
 delivered page with `pdf.import` to edit the width, cap, join or centerline
-again. Gradient pens, brushes, dashes and document-scaled pens use filled
-outlines.
+again. A dash setting such as `[6 2 1] -1.5 setdash` retains its lengths and
+phase in the pen's local coordinates. Both `stroke` and `rectstroke` use the
+current setting. `gsave` and `grestore` save and restore it along with the
+path. `[] 0 setdash` restores a solid line. A nonempty array requires at
+least one positive length and accepts up to 64 intervals. Gradient pens,
+brushes and document-scaled pens use filled outlines. [Language reference, setdash](https://pdfa.org/norm-refs/PLRM.pdf#page=680)
+
+A process-color drawing and an RGB drawing each retained three dashed paths
+and a solid line. Windows and Linux produced identical PDFs on import, after a
+width edit, after six cycles of reopening and export, and after moving the
+edited frame onto a larger sheet. At 72, 144 and 288 dpi, Ghostscript matched
+the original and edited EPS references in all 192 RGB and process-plate
+comparisons across the two builds. MuPDF and Poppler matched independent
+PDF references in the other 96 comparisons.
 
 Windows and WSL Linux produced byte-identical PDFs for eight drawings,
 including a changed width, a scaled placement, cubic curves and a process
