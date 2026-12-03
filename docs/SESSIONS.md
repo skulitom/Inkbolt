@@ -32,6 +32,21 @@ Commands require `session_id`, directly or inside the reviewed proposal for `ses
 
 `resources` has optional absolute `asset_root` and `font_root`. They are runtime bindings saved with content. Image and font bytes remain in their external immutable stores; sessions are not self-contained resource archives. Structural persistence does not imply that stored resources are present. Rendering resolves and verifies them as usual.
 
+For a numbered revision, use a saved document reference. This workspace
+request returns the artwork at revision zero even after later edits.
+
+```json
+{"command":"document.validate","document":{"session_id":"library","revision":0}}
+```
+
+To place artwork from that revision, pass the same reference as
+`transfer.source`. Discover the operation with `schema.lookup`,
+`name:"operation"`, `select:"transfer"`. The `snapshot` argument of
+`session.read` selects a name created by a snapshot action, including a
+name such as `"0"`. When a missing numeric name corresponds to a committed
+revision, the error includes a ready-to-run historical read if its root
+path fits the error budget. [Transfer saved artwork](TRANSFER.md#place-artwork-from-a-saved-source)
+
 To render or export a session, call `session.read` and pass its `document` plus returned resource roots to the existing document/artboard export. This exports that immutable read result even if another writer advances the session. Exports still return JSON data; they do not write output paths.
 
 ## Actions and revisions

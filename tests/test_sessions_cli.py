@@ -41,6 +41,25 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(r['ok'], r)
         return r['result']
 
+    def test_missing_numeric_snapshot_guides_read_and_transfer_of_an_exact_revision(self):
+        original = self.create()['document']
+        self.edit(0, 'add', [dict(op='add', item=self.shape())])
+        before = self.call('session.read')
+        for number, code in [('0', 'SNAPSHOT_NOT_FOUND'), (0, 'INVALID_REQUEST')]:
+            error = self.call('session.read', expected=code, snapshot=number)
+            details = error['details']
+            self.assertTrue(invoke(details['schema_lookup'])['ok'])
+            self.assertTrue(invoke(details['transfer_lookup'])['ok'])
+            if isinstance(number, str):
+                self.assertEqual(invoke(details['read_request'])['result'], original)
+        self.assertEqual(self.call('session.read'), before)
+        self.assertNotIn('details', self.call('session.read', snapshot='missing', expected='SNAPSHOT_NOT_FOUND'))
+        self.assertNotIn('details', self.call('session.read', snapshot='99', expected='SNAPSHOT_NOT_FOUND'))
+        self.apply(1, 'named', dict(type='snapshot', name='0'))
+        named = self.call('session.read', snapshot='0')
+        self.assertEqual(named['revision'], 2)
+        self.assertEqual(named['document']['items'], before['document']['items'])
+
     def create(self, kind='vector', **kw):
         d = invoke(dict(command='document.create', id='source', kind=kind, width=8, height=6))['result']
         d['revision'] = 37  # A new session has its own monotonic revision space.

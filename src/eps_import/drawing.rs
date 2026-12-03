@@ -216,18 +216,35 @@ impl Drawing {
         document.items.push(item);
         Ok(())
     }
+    fn rectangle(&self, [x, y, width, height]: [f64; 4]) -> Result<Vec<PathCommand>, Error> {
+        Ok(vec![
+            PathCommand::Move {
+                to: self.point(x, y)?,
+            },
+            PathCommand::Line {
+                to: self.point(x + width, y)?,
+            },
+            PathCommand::Line {
+                to: self.point(x + width, y + height)?,
+            },
+            PathCommand::Line {
+                to: self.point(x, y + height)?,
+            },
+            PathCommand::Close {},
+        ])
+    }
     fn clip(
         &mut self,
         document: &mut Document,
         line: usize,
         fill_rule: FillRule,
+        mut commands: Vec<PathCommand>,
     ) -> Result<(), Error> {
         if self.state.clip_depth + 1 >= crate::scene::MAX_DEPTH {
             return Err(limit(
                 "EPS clipping exceeds the hierarchy depth available inside a placed frame",
             ));
         }
-        let mut commands = self.copy_current_path(document)?;
         geometry::map_path(&mut commands, self.state.matrix);
         let geometry = Geometry::Path { commands };
         geometry::validate_geometry(&geometry).map_err(|error| match error.code {
@@ -260,13 +277,13 @@ impl Drawing {
         document: &mut Document,
         line: usize,
         fill: Option<FillRule>,
+        mut commands: Vec<PathCommand>,
     ) -> Result<(), Error> {
-        if self.path.is_empty() {
+        if commands.is_empty() {
             return Ok(());
         }
         let id = format!("eps-{}", document.items.len() + 1);
         let color = self.state.color.paint(document, self.has_paint)?;
-        let mut commands = std::mem::take(&mut self.path);
         let (paint, stroke, transform) = if fill.is_some() {
             geometry::map_path(&mut commands, self.state.matrix);
             (Some(color), None, crate::model::identity())
@@ -395,10 +412,12 @@ impl Drawing {
                     } else {
                         FillRule::Nonzero
                     };
-                    self.clip(document, line, rule)?;
+                    let commands = self.copy_current_path(document)?;
+                    self.clip(document, line, rule, commands)?;
                 }
                 "fill" | "eofill" | "stroke" => {
                     self.args::<0>()?;
+                    let commands = std::mem::take(&mut self.path);
                     self.paint(
                         document,
                         line,
@@ -407,24 +426,23 @@ impl Drawing {
                             "fill" => Some(FillRule::Nonzero),
                             _ => None,
                         },
+                        commands,
                     )?;
                 }
-                "rectfill" | "rectstroke" if self.path.is_empty() => {
-                    let [x, y, w, h] = self.args()?;
-                    self.path.push(PathCommand::Move {
-                        to: self.point(x, y)?,
-                    });
-                    for [a, b] in [[x + w, y], [x + w, y + h], [x, y + h]] {
-                        self.path.push(PathCommand::Line {
-                            to: self.point(a, b)?,
-                        });
+                "rectfill" | "rectstroke" | "rectclip" => {
+                    let bounds = self.args()?;
+                    let rectangle = self.rectangle(bounds)?;
+                    if token == "rectclip" {
+                        self.path.clear();
+                        self.clip(document, line, FillRule::Nonzero, rectangle)?;
+                    } else {
+                        self.paint(
+                            document,
+                            line,
+                            (token == "rectfill").then_some(FillRule::Nonzero),
+                            rectangle,
+                        )?;
                     }
-                    self.path.push(PathCommand::Close {});
-                    self.paint(
-                        document,
-                        line,
-                        (token == "rectfill").then_some(FillRule::Nonzero),
-                    )?;
                 }
                 "setlinewidth" => self.state.width = self.args::<1>()?[0].abs(),
                 "setlinecap" => {

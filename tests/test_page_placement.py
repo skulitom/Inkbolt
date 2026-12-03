@@ -194,6 +194,37 @@ class PagePlacement(unittest.TestCase):
         self.assertEqual(border['content']['geometry']['commands'][-2:], [dict(verb='line', to=[2,6]), dict(verb='close')])
         self.assertEqual(len(result['mapping']), 2)
 
+    def test_eps_rectangle_operators_keep_or_clear_the_current_path(self):
+        path = self.folder / 'rectangles.eps'
+        request = dict(command='eps.import', source_path=str(path), id='rect', color_policy='encoded_srgb')
+        start = b'1 2 moveto 5 2 lineto '
+        rects = b'0 0 1 setrgbcolor 2 3 2 3 rectfill 1 setlinewidth 10 9 -3 -2 rectstroke '
+        clipped = b'gsave 10 9 -8 -6 rectclip '
+        finish = b'1 0 0 setrgbcolor 0 0 16 12 rectfill grestore 0 setgray 0 4 rlineto closepath fill'
+        path.write_bytes(eps(start + rects + clipped + b'stroke ' + finish))
+        first = self.invoke(request)
+        frame, blue, border, clip, red, face = first['document']['items']
+        self.assertEqual([it['parent'] for it in (blue, border, clip, red, face)],
+                         [frame['id'], frame['id'], frame['id'], clip['id'], frame['id']])
+        self.assertEqual(face['content']['geometry']['commands'][2], dict(verb='line', to=[5,6]))
+        self.assertEqual(clip['clip']['fill_rule'], 'nonzero')
+        self.assertEqual(blue['content']['fill']['rgba'], [0,0,1,1])
+        self.assertEqual(border['content']['stroke']['width'], 1)
+        self.assertIn('rectclip', capabilities()['eps']['operators'])
+        # An independently constructed path names all rectangle corners and
+        # explicitly saves the original current path around each paint.
+        manual = (b'gsave newpath 2 3 moveto 4 3 lineto 4 6 lineto 2 6 lineto closepath '
+                  b'0 0 1 setrgbcolor fill grestore '
+                  b'gsave newpath 10 9 moveto 7 9 lineto 7 7 lineto 10 7 lineto closepath '
+                  b'0 0 1 setrgbcolor 1 setlinewidth stroke grestore '
+                  b'gsave newpath 10 9 moveto 2 9 lineto 2 3 lineto 10 3 lineto closepath clip newpath ')
+        path.write_bytes(eps(start + manual + finish))
+        self.assertEqual(self.invoke(request)['document'], first['document'])
+        path.write_bytes(eps(start + b'2 3 8 6 rectclip 1 1 rlineto'))
+        self.assertEqual(self.invoke(request, 1)['code'], 'INVALID_EPS')
+        path.write_bytes(eps(b'[1 2 4 5] rectclip'))
+        self.assertEqual(self.invoke(request, 1)['code'], 'UNSUPPORTED')
+
     def test_eps_nested_clip_rules_restore_the_parent_and_keep_the_path(self):
         path = self.folder / 'nested.eps'
         outer = b'2 2 moveto 14 2 lineto 14 10 lineto 2 10 lineto closepath '

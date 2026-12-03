@@ -105,7 +105,11 @@ pub(super) fn decode(value: Value, command: Option<&str>) -> Result<crate::Reque
         && ["output", "file_name", "output_root"]
             .into_iter()
             .any(|field| value.get(field).is_some());
+    let numeric_snapshot = command == Some("session.read") && value["snapshot"].is_u64();
     serde_json::from_value(value).map_err(|cause| {
+        if numeric_snapshot {
+            return crate::sessions::revision_guidance("INVALID_REQUEST");
+        }
         if export_to_file {
             let mut error = Error::new(
                 "INVALID_REQUEST",

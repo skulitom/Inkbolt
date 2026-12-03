@@ -102,7 +102,7 @@ line that painted each recovered path.
 | Artwork | Supported operators |
 | --- | --- |
 | Paths | `newpath`, `moveto`, `lineto`, `curveto`, `closepath`. Source builds after v0.86.0 also read `rmoveto`, `rlineto` and `rcurveto` |
-| Internal clipping | Source builds after v0.88.1 accept `clip` (nonzero winding) and `eoclip` (even-odd winding) |
+| Internal clipping | Source builds after v0.88.1 accept `clip` (nonzero winding), `eoclip` (even-odd winding) and four-number `rectclip` |
 | Fills | `fill`, `eofill`, `rectfill`, `setgray`, `setrgbcolor`. Source builds after v0.86.0 also read `setcmykcolor` on process-only drawings |
 | Strokes | Source builds from `6e6f541` read `stroke`, four-number `rectstroke`, `setlinewidth`, `setlinecap`, `setlinejoin` and `setmiterlimit` |
 | Placement and state | `translate`, `scale`, `gsave`, `grestore` between paths. Source builds after v0.86.0 also read `rotate` in degrees and save or restore a current path |
@@ -167,8 +167,17 @@ dashes and square-capped paths containing a point-only subpath receive an
 explicit refusal. The sequence `gsave fill grestore stroke` preserves both
 paints. The active path and current point return with the saved graphics
 state. Copies of saved path commands share one geometry-command budget per
-import. Coordinate changes and the four-number rectangle operators require
-an empty path.
+import. Coordinate changes require an empty path. On source builds after v0.88.1,
+four-number `rectfill` and `rectstroke` paint their rectangles and preserve a
+partly drawn path, including its current point. Four-number `rectclip`
+intersects the current clip with its rectangle and clears the current path.
+A surrounding `gsave` and `grestore` restores both the path and clip.
+
+Five original EPS drawings exercised a partly drawn path, signed rectangle
+sizes, nested or rotated crops and a zero-width crop. The Windows and Linux
+builds exported byte-identical PDFs. Ghostscript compared each EPS
+with its delivered PDF at 72, 144 and 288 dpi. All 24 RGB renders and all
+12 process-plate renders matched on each host.
 
 On an unprofiled page with normal blending, PDF delivery keeps simple opaque
 RGB paths and full-tint process CMYK paths as stroke operators. For a
