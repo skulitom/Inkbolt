@@ -53,6 +53,35 @@ the edit request after saving the sources. All three forms yielded the same
 proposal. Both hosts reproduced the original sheet byte for byte after the
 source sessions advanced.
 
+### Finding the transfer operation in an editing task
+
+A Windows trial compared `de9a373` with `eac9bec`, using Codex CLI 0.160.0
+and caller-selected Luna at medium reasoning effort. Each attempt started
+with the same three session files. The prompt asked for two visible historical
+frames, separately editable on a single saved sheet, plus a native-ink PDF.
+Five pairs alternated which build ran first. The judge checked both source
+libraries, the destination revision, artwork, positions, paper and color
+profile, reproducibility from that revision and rendered pixels in three
+readers at 72, 144 and 288 dpi.
+
+| Result | Earlier build | Pinned transfer available |
+| --- | ---: | ---: |
+| Complete deliveries | 0/5 | 2/5 |
+| Attempts using the transfer operation | 0/5 | 0/5 |
+| Attempts requesting a revision number as a snapshot name or value | 4/5 | 5/5 |
+| Median engine calls / failed calls | 32 / 6 | 18 / 4 |
+| Median engine request / response bytes | 2,129 / 43,793 | 1,036 / 54,251 |
+| Median client tokens, including cached input | 279,464 | 298,532 |
+| Median time | 96.7 s | 67.4 s |
+
+The two successful attempts copied individual items and swatches. Both PDFs
+matched all nine reader comparisons and exported identically from the saved
+revision. All ten attempts preserved both input library files. The medians
+include failures. No attempt requested the transfer schema, so these results
+do not measure a model saving tokens by using pinned transfers. Inference
+call counts were unavailable. The retained comparison has SHA-256
+`ba70425886549ece24c1d0bc7cf8d0e1d2c964fd6f08c1978b8580d3661bbc5b`.
+
 ## Identity and hierarchy
 
 Every copied item retains its name, content and settings. Duplicate names are allowed; IDs identify objects. Copied IDs are `prefix-source_id`. The prefix uses 1..32 valid ID characters. If that combination would exceed 128 characters, the suffix becomes the lowercase SHA-256 of the source ID. Any collision with an existing or generated destination ID fails the whole batch with `ID_CONFLICT`; existing objects are never replaced. Image and font dictionaries use separate namespaces and the same mapping rule.

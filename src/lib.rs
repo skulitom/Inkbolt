@@ -632,6 +632,7 @@ pub enum Request {
     SessionRead {
         session_root: PathBuf,
         session_id: String,
+        /// Named snapshot. To read a numbered revision, use {session_id, revision} as the document in document.validate or the source in a transfer edit.
         snapshot: Option<String>,
     },
     #[serde(rename = "session.apply")]
@@ -2319,7 +2320,7 @@ fn capability_report() -> Value {
         "mcp_essentials_first_tools":mcp::CORE_ENTRY_POINTS,
         "mcp_dispatcher":"inkbolt_run", "execution_validation":"complete_typed_request"
     });
-    capabilities["request_diagnostics"] = json!({"code":"INVALID_REQUEST","scope":"typed_JSON_request_rejection","command_name_required":"executable_command_index","unknown_command":"executable_command_index","missing_fields":"schema_confirmed_names;not_JSON_instance_paths","invalid_working_space":"cmyk_process_space_guidance","export_file_destination":"document.publish_output_schema","schema_lookup":"details.schema_lookup","expected":"optional_compact_schema_fields_when_unambiguous","maximum_error_bytes":limits::request::MAX_DIAGNOSTIC_BYTES,"request_values_echoed":false,"execution_validation":"unchanged;hints_generated_only_after_rejection"});
+    capabilities["request_diagnostics"] = json!({"code":"INVALID_REQUEST","scope":"typed_JSON_request_rejection","command_name_required":"executable_command_index","unknown_command":"executable_command_index","missing_fields":"schema_confirmed_names;not_JSON_instance_paths","invalid_working_space":"cmyk_process_space_guidance","export_file_destination":"document.publish_output_schema","numeric_session_snapshot":"numbered_document_reference_and_transfer_source_lookup","schema_lookup":"details.schema_lookup","expected":"optional_compact_schema_fields_when_unambiguous","maximum_error_bytes":limits::request::MAX_DIAGNOSTIC_BYTES,"request_values_echoed":false,"execution_validation":"unchanged;hints_generated_only_after_rejection"});
     capabilities["session_contract"]["svg_retry_fingerprints"] = json!({"accepted":["current","before_unsupported_policy","before_image_options"],"introduced_fields_must_equal_defaults":true,"stored_rows_rewritten":false});
     capabilities["session_proposals"] = json!({"dry_run":"session.dry_run","apply":"session.apply_proposal","version":1,"actions":"all_session_actions","database_dry_run_access":"read_only","history_changed_by_dry_run":false,"bound_inputs":["session_id","request_id","expected_revision","request_fingerprint","base_state_sha256","result_state_sha256"],"comparison":"structural_with_optional_pixels","preview":"optional_full_canvas_PNG_at_scale_one","persistent_proposal_store":false,"proposal_is_authorization":false,"history_storage_and_receipt_limits":"shared_with_real_apply;filesystem_commit_can_still_fail"});
     capabilities["session_proposals"]["review_output"] = json!({

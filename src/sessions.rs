@@ -843,16 +843,51 @@ fn snapshots(db: &Connection) -> Result<Vec<Snapshot>, Error> {
     }
     Ok(result)
 }
+pub(crate) fn revision_guidance(code: &'static str) -> Error {
+    let mut error = Error::new(
+        code,
+        "The session.read snapshot field selects a saved name. To open a numbered revision, call document.validate with a document reference containing session_id and revision. Outside a workspace also supply session_root. To copy artwork, pass that reference as transfer.source.",
+    );
+    error.details = Some(Box::new(json!({
+        "reason":"named_snapshot_or_numbered_revision","field":"snapshot",
+        "schema_lookup":{"command":"schema.lookup","name":"document.validate","select":"field:document"},
+        "transfer_lookup":{"command":"schema.lookup","name":"operation","select":"transfer"}
+    })));
+    error
+}
+
 pub fn read(root: &Path, session_id: &str, snapshot: Option<&str>) -> Result<Value, Error> {
     let mut db = open(root, session_id)?;
     let tx = db.transaction().map_err(sql)?;
     let meta = read_meta(&tx, session_id)?;
     let names = snapshots(&tx)?;
     let (state_id, revision) = if let Some(name) = snapshot {
-        let s = names
-            .iter()
-            .find(|s| s.name == name)
-            .ok_or_else(|| Error::new("SNAPSHOT_NOT_FOUND", "Named snapshot does not exist"))?;
+        let s = names.iter().find(|s| s.name == name).ok_or_else(|| {
+            if !name.is_empty()
+                && name.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(revision) = name.parse::<u32>()
+                && revision <= meta.revision
+            {
+                let mut hint = revision_guidance("SNAPSHOT_NOT_FOUND");
+                hint.details.as_mut().unwrap()["read_request"] = json!({
+                    "command":"document.validate",
+                    "document":{"session_root":root,"session_id":session_id,"revision":revision}
+                });
+                if serde_json::to_vec(&hint).unwrap().len()
+                    > crate::limits::request::MAX_DIAGNOSTIC_BYTES
+                {
+                    hint.details
+                        .as_mut()
+                        .unwrap()
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("read_request");
+                }
+                hint
+            } else {
+                Error::new("SNAPSHOT_NOT_FOUND", "Named snapshot does not exist")
+            }
+        })?;
         (s.state_id, s.revision)
     } else {
         (meta.current_state, meta.revision)

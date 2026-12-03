@@ -331,7 +331,7 @@ fn description(command: &str) -> String {
             "Create a durable local editing session from a snapshot and resource roots. Starts session revision zero; use the same request_id for safe retries. Never overwrites another session."
         }
         "session.read" => {
-            "Read the current session or a named snapshot, including document, resource roots, current revision and history depths."
+            "Read the current session or a named snapshot, with resource roots and history depths. For a numbered revision pass {session_id, revision} as document to document.validate or as transfer.source when copying artwork."
         }
         "session.apply" => {
             "Commit one atomic edit, undo/redo, named snapshot action or resource-binding change. Requires expected_revision and a unique request_id; same-payload retries return the original receipt without reapplying."
