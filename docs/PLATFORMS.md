@@ -22,6 +22,25 @@ three regular CI jobs. Set `source_revision` to the full release commit SHA
 when `main` has advanced. The verification artifact includes the checked-out
 commit. The Intel source job allows two hours for the full suite.
 
+## v0.88.1 platform checks
+
+All four platforms passed 301 source stages at `509b356`. Each extracted archive passed eight installation checks and all 296 Python test modules. The counts below distinguish executed tests from platform-specific skips. [Release workflow](https://github.com/skulitom/Inkbolt/actions/runs/47139390071)
+
+| Platform | Source Rust tests | Source Python executed / skipped | Installed Python executed / skipped |
+| --- | ---: | ---: | ---: |
+| Windows x64 | [335](https://github.com/skulitom/Inkbolt/actions/runs/47125630782/job/144321106127) | 3,182 / 69 | [3,182 / 69](https://github.com/skulitom/Inkbolt/actions/runs/47139390071/job/144370376228) |
+| Linux x64 | [301](https://github.com/skulitom/Inkbolt/actions/runs/47125630782/job/144321106444) | 3,154 / 97 | [3,154 / 97](https://github.com/skulitom/Inkbolt/actions/runs/47139390071/job/144370375653) |
+| macOS, Apple silicon | [301](https://github.com/skulitom/Inkbolt/actions/runs/47125630782/job/144321105883) | 3,139 / 112 | [3,139 / 112](https://github.com/skulitom/Inkbolt/actions/runs/47139390071/job/144370376535) |
+| macOS, Intel | [301](https://github.com/skulitom/Inkbolt/actions/runs/47125684606/job/144321317080) | 3,139 / 112 | [3,139 / 112](https://github.com/skulitom/Inkbolt/actions/runs/47139390071/job/144370376561) |
+
+On Windows and Ubuntu under WSL2, locked source installations and public downloads each reopened 225 of 256 archived PDF pages. Every new export matched the previously verified delivery byte for byte. The other 31 returned their recorded errors. Both downloads also ran the README’s SVG edit. The revised SVG and PNG matched the expected 48 × 32 image in every pixel. [Editable PDF import](PDF.md#reopening-inkbolts-own-vector-output) · [SVG walkthrough](SVG_EDIT_EXAMPLE.md)
+
+A document created on Windows placed the second of two PDF pages labeled “1” alongside an EPS drawing. Linux changed a blend inside the PDF frame and moved the EPS frame. Windows reopened the edited document and reproduced its PDF byte for byte. Three independent PDF readers agreed in all 18 crop comparisons and all 126 clip probes. [Page placement](PAGE_PLACEMENT.md)
+
+Four callers shared each of 60 history requests per host (240 callers). Another 144 callers ran during WSL backup and export with durable writes delayed by 100, 300 and 600 ms. 108 obtained their receipt on the first request and 36 recovered it by replaying the same request ID. [History receipts](PUBLICATION_RECEIPTS.md)
+
+All eleven downloads matched their published SHA-256 digests. The four native archives, four dependency inventories and Windows extension also passed verification against the signed build provenance for the tag. [Download v0.88.1](https://github.com/skulitom/Inkbolt/releases/tag/v0.88.1)
+
 ## v0.87.0 platform checks
 
 All four release platforms passed 301 source stages at `1557f96`. Each extracted archive passed eight installation checks and all 296 Python test modules. The locked source installation also passed on Windows and Ubuntu under WSL2. [Release workflow](https://github.com/skulitom/Inkbolt/actions/runs/46543853855)
