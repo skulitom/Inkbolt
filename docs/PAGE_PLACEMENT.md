@@ -98,6 +98,7 @@ line that painted each recovered path.
 | Artwork | Supported operators |
 | --- | --- |
 | Paths | `newpath`, `moveto`, `lineto`, `curveto`, `closepath`. Source builds after v0.86.0 also read `rmoveto`, `rlineto` and `rcurveto` |
+| Internal clipping | Source builds after v0.88.1 accept `clip` (nonzero winding) and `eoclip` (even-odd winding) |
 | Fills | `fill`, `eofill`, `rectfill`, `setgray`, `setrgbcolor`. Source builds after v0.86.0 also read `setcmykcolor` on process-only drawings |
 | Strokes | Source builds from `6e6f541` read `stroke`, four-number `rectstroke`, `setlinewidth`, `setlinecap`, `setlinejoin` and `setmiterlimit` |
 | Placement and state | `translate`, `scale`, `gsave`, `grestore` between paths. Source builds after v0.86.0 also read `rotate` in degrees and save or restore a current path |
@@ -106,7 +107,7 @@ line that painted each recovered path.
 Operands are literal numbers. Curves retain their control points. Fractional
 gray and RGB values survive as native paint. The receipt lists the source
 information retained only in the EPS file. Procedure definitions, binary
-previews, external resources, internal clipping paths, images and
+previews, external resources, clip resets, images and
 text receive an explicit refusal. [Format description](https://www.loc.gov/preservation/digital/formats/fdd/fdd000246.shtml)
 
 Relative offsets are measured from the current point in EPS coordinates.
@@ -116,6 +117,36 @@ A rotated, scaled drawing using these operators recovered the same paths
 as a separately authored drawing in sheet coordinates. Ghostscript 9.55
 rendered both EPS originals and the Windows and Linux PDF exports identically
 at 72, 144 and 288 dpi.
+
+### Edit a clip inside the frame
+
+`clip` and `eoclip` keep subsequent artwork inside the current path. Each
+operator creates a group with an editable `clip` and a source line in
+`mapping`. Successive clips intersect. A `gsave` / `grestore` pair lets
+paint after the restore use the earlier clip. The EPS path remains current
+after clipping. Use `newpath` to start a different outline, or `stroke` to
+draw the existing open centerline inside the clip.
+
+For example, this program clips an orange fill to a triangle. A later
+drawing operation after `grestore` can paint anywhere in the placed frame.
+
+```postscript
+gsave
+2 2 moveto 14 2 lineto 8 10 lineto closepath clip newpath
+1 0.5 0 setrgbcolor 0 0 16 12 rectfill
+grestore
+```
+
+An empty clip path or a contour with no drawable segment receives a refusal.
+Clip groups share the document hierarchy budget with the placement frame.
+Saved paths and clip copies share the importer's geometry-command budget.
+The clip group, its children and the outer frame can each be edited by ID.
+
+Windows and Linux produced identical PDFs for five EPS drawings covering both
+winding rules, a moved inner clip, a clipped stroke and process-color artwork.
+Ghostscript matched the source EPS in all 24 RGB comparisons and all 12 process
+plate comparisons at 72, 144 and 288 dpi. The RGB checks used antialiasing
+both on and off.
 
 ### Edit a line inside the frame
 

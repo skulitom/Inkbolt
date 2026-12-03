@@ -194,6 +194,68 @@ class PagePlacement(unittest.TestCase):
         self.assertEqual(border['content']['geometry']['commands'][-2:], [dict(verb='line', to=[2,6]), dict(verb='close')])
         self.assertEqual(len(result['mapping']), 2)
 
+    def test_eps_nested_clip_rules_restore_the_parent_and_keep_the_path(self):
+        path = self.folder / 'nested.eps'
+        outer = b'2 2 moveto 14 2 lineto 14 10 lineto 2 10 lineto closepath '
+        inner = b'6 4 moveto 10 4 lineto 10 8 lineto 6 8 lineto closepath '
+        for rule, operator in [('nonzero', b'clip'), ('even_odd', b'eoclip')]:
+            data = eps(b'gsave ' + outer + inner + operator +
+                       b' 0 0 1 setrgbcolor fill\n'  # clip leaves both contours current
+                       b'gsave 1 0 moveto 8 0 lineto 8 12 lineto 1 12 lineto clip newpath '
+                       b'1 0 translate 1 0 0 setrgbcolor -1 0 16 12 rectfill grestore\n'
+                       b'0 1 0 setrgbcolor 11 3 5 2 rectfill grestore 0 0 2 2 rectfill')
+            path.write_bytes(data)
+            opened = self.invoke(dict(command='eps.import', source_path=str(path),
+                                      id='art', color_policy='encoded_srgb'))
+            frame, border, blue, band, red, green, black = opened['document']['items']
+            self.assertEqual([item['parent'] for item in (border,blue,band,red,green,black)],
+                             [frame['id'],border['id'],border['id'],band['id'],border['id'],frame['id']])
+            self.assertEqual(border['clip']['fill_rule'], rule)
+            self.assertEqual(border['clip']['geometry'], blue['content']['geometry'])
+            self.assertEqual(band['clip']['geometry']['commands'][-1]['verb'], 'line')
+            self.assertEqual([v['item_id'] for v in opened['mapping']],
+                             [v['id'] for v in (border,blue,band,red,green,black)])
+            expected = bytearray()
+            for y in reversed(range(12)):
+                for x in range(16):
+                    color = (0,0,0,255) if x < 2 and y < 2 else (0,0,0,0)
+                    if (2 <= x < 14 and 2 <= y < 10
+                            and not (operator == b'eoclip' and 6 <= x < 10 and 4 <= y < 8)):
+                        color = ((255,0,0,255) if x < 8 else
+                                 (0,255,0,255) if x >= 11 and 3 <= y < 5 else (0,0,255,255))
+                    expected.extend(color)
+            self.assertEqual(self.pixels(opened['document']), expected)
+            self.assertEqual(path.read_bytes(), data)
+
+    def test_eps_clip_before_process_paint_and_clip_limits(self):
+        path = self.folder / 'ink.eps'
+        request = dict(command='eps.import', source_path=str(path), id='press', color_policy='encoded_srgb')
+        outline = b'2 2 moveto 14 2 lineto 14 10 lineto 2 10 lineto closepath '
+        path.write_bytes(eps(outline + b'clip newpath 1 0 0 0 setcmykcolor 0 0 16 12 rectfill'))
+        opened = self.invoke(request)
+        self.assertEqual(opened['color_policy'], 'native_cmyk_no_display_conversion')
+        doc = opened['document']
+        frame, group, paint = doc['items']
+        self.assertEqual(paint['parent'], group['id'])
+        self.assertEqual(group['parent'], frame['id'])
+        swatch = doc['swatches'][paint['content']['fill']['swatch']]
+        self.assertEqual(swatch['definition']['color']['components'], [1,0,0,0])
+        self.invoke(dict(command='document.export', document=doc, format='pdf',
+                         pdf_options=opened['page']['pdf_options']))
+        depth = capabilities()['limits']['hierarchy_depth']
+        path.write_bytes(eps((outline + b'clip newpath\n') * (depth - 1) + b'0 0 16 12 rectfill'))
+        self.assertEqual(len(self.invoke(request)['document']['items']), depth + 1)
+        path.write_bytes(eps((outline + b'clip newpath\n') * depth + b'0 0 16 12 rectfill'))
+        failure = self.invoke(request, 1)
+        self.assertEqual(failure['code'], 'RESOURCE_LIMIT')
+        self.assertIn('line', failure['details'])
+        for program in (b'clip', b'4 4 moveto eoclip', b'1 1 moveto 2 2 moveto 3 3 lineto clip',
+                        b'initclip', b'cliprestore'):
+            data = eps(program)
+            path.write_bytes(data)
+            self.assertEqual(self.invoke(request, 1)['code'], 'UNSUPPORTED')
+            self.assertEqual(path.read_bytes(), data)
+
     def test_eps_saved_path_copy_budget_counts_repeated_saves(self):
         path = self.folder / 'copies.eps'
         budget = capabilities()['resource_profiles']['standard']['geometry_commands']

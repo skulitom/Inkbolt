@@ -30,7 +30,7 @@ enum Color {
 }
 
 impl Color {
-    fn paint(self, document: &mut Document) -> Result<Paint, Error> {
+    fn paint(self, document: &mut Document, has_paint: bool) -> Result<Paint, Error> {
         use crate::vector_canvas::ProcessSpace;
         let space = match self {
             Self::Rgb(_) => ProcessSpace::Rgb,
@@ -40,7 +40,7 @@ impl Color {
             .vector_canvas
             .as_mut()
             .ok_or_else(|| invalid("EPS requires a vector canvas"))?;
-        if !document.items.is_empty() && canvas.process_space != space {
+        if has_paint && canvas.process_space != space {
             return Err(unsupported(
                 "Mixed CMYK and display-color EPS artwork is unsupported",
             ));
@@ -68,6 +68,8 @@ impl Color {
 
 #[derive(Clone, Copy)]
 struct State {
+    clip_parent: Option<usize>,
+    clip_depth: usize,
     matrix: Matrix,
     color: Color,
     width: f64,
@@ -92,7 +94,8 @@ struct Operand {
 pub(super) struct Drawing {
     state: State,
     saved: Vec<Saved>,
-    saved_commands: usize,
+    copied_commands: usize,
+    has_paint: bool,
     path: Vec<PathCommand>,
     current: Point,
     subpath_start: Point,
@@ -106,6 +109,8 @@ impl Drawing {
     pub fn new(matrix: Matrix) -> Self {
         Self {
             state: State {
+                clip_parent: None,
+                clip_depth: 0,
                 matrix,
                 color: Color::Rgb([0.; 3]),
                 width: 1.,
@@ -114,7 +119,8 @@ impl Drawing {
                 miter: 10.,
             },
             saved: vec![],
-            saved_commands: 0,
+            copied_commands: 0,
+            has_paint: false,
             path: vec![],
             current: [0.; 2],
             subpath_start: [0.; 2],
@@ -187,6 +193,68 @@ impl Drawing {
         }
         Ok(())
     }
+    fn copy_current_path(&mut self, document: &Document) -> Result<Vec<PathCommand>, Error> {
+        self.copied_commands += self.path.len();
+        if self.copied_commands > document.resource_profile.commands() {
+            return Err(limit(
+                "EPS saved and clipped paths exceed the geometry command budget",
+            ));
+        }
+        Ok(self.path.clone())
+    }
+    fn push_item(
+        &mut self,
+        document: &mut Document,
+        mut item: Item,
+        line: usize,
+    ) -> Result<(), Error> {
+        if document.items.len() >= document.resource_profile.items() {
+            return Err(limit("EPS item limit exceeded"));
+        }
+        item.parent = self.state.clip_parent.map(|i| document.items[i].id.clone());
+        self.mapping.push(json!({"item_id":item.id,"line":line}));
+        document.items.push(item);
+        Ok(())
+    }
+    fn clip(
+        &mut self,
+        document: &mut Document,
+        line: usize,
+        fill_rule: FillRule,
+    ) -> Result<(), Error> {
+        if self.state.clip_depth + 1 >= crate::scene::MAX_DEPTH {
+            return Err(limit(
+                "EPS clipping exceeds the hierarchy depth available inside a placed frame",
+            ));
+        }
+        let mut commands = self.copy_current_path(document)?;
+        geometry::map_path(&mut commands, self.state.matrix);
+        let geometry = Geometry::Path { commands };
+        geometry::validate_geometry(&geometry).map_err(|error| match error.code {
+            "INVALID_DOCUMENT" => unsupported("Each EPS clip contour needs a drawable outline"),
+            _ => error,
+        })?;
+        let index = document.items.len();
+        let mut group = Item::new(
+            format!("eps-clip-{}", index + 1),
+            Content::Group {
+                isolated: false,
+                knockout: false,
+                role: Default::default(),
+            },
+        );
+        group.clip = Some(crate::model::Clip {
+            pdf_form_box: false,
+            geometry,
+            fill_rule,
+            transform: crate::model::identity(),
+            enabled: true,
+        });
+        self.push_item(document, group, line)?;
+        self.state.clip_parent = Some(index);
+        self.state.clip_depth += 1;
+        Ok(())
+    }
     fn paint(
         &mut self,
         document: &mut Document,
@@ -196,11 +264,8 @@ impl Drawing {
         if self.path.is_empty() {
             return Ok(());
         }
-        if document.items.len() >= document.resource_profile.items() {
-            return Err(limit("EPS item limit exceeded"));
-        }
         let id = format!("eps-{}", document.items.len() + 1);
-        let color = self.state.color.paint(document)?;
+        let color = self.state.color.paint(document, self.has_paint)?;
         let mut commands = std::mem::take(&mut self.path);
         let (paint, stroke, transform) = if fill.is_some() {
             geometry::map_path(&mut commands, self.state.matrix);
@@ -240,7 +305,7 @@ impl Drawing {
             (None, Some(Box::new(stroke)), self.state.matrix)
         };
         let mut item = Item::new(
-            id.clone(),
+            id,
             Content::Vector {
                 geometry: Geometry::Path { commands },
                 fill_rule: fill.unwrap_or_default(),
@@ -249,8 +314,8 @@ impl Drawing {
             },
         );
         item.transform = transform;
-        document.items.push(item);
-        self.mapping.push(json!({"item_id":id,"line":line}));
+        self.push_item(document, item, line)?;
+        self.has_paint = true;
         Ok(())
     }
     pub fn line(
@@ -323,6 +388,15 @@ impl Drawing {
                     self.path.push(PathCommand::Close {});
                     self.current = self.subpath_start;
                 }
+                "clip" | "eoclip" => {
+                    self.args::<0>()?;
+                    let rule = if token == "eoclip" {
+                        FillRule::EvenOdd
+                    } else {
+                        FillRule::Nonzero
+                    };
+                    self.clip(document, line, rule)?;
+                }
                 "fill" | "eofill" | "stroke" => {
                     self.args::<0>()?;
                     self.paint(
@@ -389,15 +463,10 @@ impl Drawing {
                     if self.saved.len() >= crate::limits::vector_native_pdf_read::MAX_DEPTH {
                         return Err(limit("EPS graphics stack limit exceeded"));
                     }
-                    self.saved_commands += self.path.len();
-                    if self.saved_commands > document.resource_profile.commands() {
-                        return Err(limit(
-                            "EPS saved-path copies exceed the geometry command budget",
-                        ));
-                    }
+                    let path = self.copy_current_path(document)?;
                     self.saved.push(Saved {
                         state: self.state,
-                        path: self.path.clone(),
+                        path,
                         current: self.current,
                         subpath_start: self.subpath_start,
                     });
