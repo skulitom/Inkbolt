@@ -239,6 +239,33 @@ fn backup_retry_reads_the_winners_receipt_after_an_exclusive_ledger_flush() {
 }
 
 #[test]
+fn retry_joins_a_matching_prepared_receipt_after_writer_contention() {
+    let mut owned = Owned::new();
+    let mut expected = invoke(&owned.root, &Control::default()).unwrap();
+    expected["publication"]["replayed"] = json!(true);
+    let target = target(&owned.root);
+    let mut db = store::open(&target.receipt_root, false).unwrap().unwrap();
+    let mut prepared = store::read(&db, &target.request_id).unwrap().unwrap();
+    let bytes = fs::read(&prepared.target).unwrap();
+    fs::hard_link(&prepared.target, &prepared.staging_path).unwrap();
+    prepared.phase = Phase::Prepared;
+    store::complete(db.transaction().unwrap(), &prepared).unwrap();
+
+    let writer = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    owned.start("waiting_for_matching_receipt", false);
+    writer.rollback().unwrap();
+    assert_eq!(recover(&target, &Control::default()).unwrap(), expected);
+    owned.finish();
+    let reply: Value =
+        serde_json::from_slice(&fs::read(owned.root.join("worker-result.json")).unwrap()).unwrap();
+    assert_eq!(reply, expected);
+    assert_eq!(fs::read(prepared.target).unwrap(), bytes);
+    assert!(evidence(&owned.root).is_empty());
+}
+
+#[test]
 fn staged_callers_keep_their_receipt_when_another_request_reserves_the_writer() {
     for (point, child_replayed) in [("before_record", true), ("after_record", false)] {
         let mut owned = Owned::new();

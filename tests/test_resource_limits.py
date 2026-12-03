@@ -104,6 +104,7 @@ BINDINGS = {
     'components/max_evaluated_items_by_profile/large_vector': 'model.MAX_LARGE_VECTOR_ITEMS',
     'components/max_evaluated_items_by_profile/standard': 'model.MAX_ITEMS',
     'components/max_nesting': 'instances.MAX_NESTING',
+    'durable_publication/completion_wait_ms': 'publications.COMPLETION_WAIT_MS',
     'durable_publication/maximum_ledger_payload_bytes': 'publications.MAX_LEDGER_BYTES',
     'durable_publication/maximum_output_bytes': 'publish.MAX_FILE_IMAGE_BYTES',
     'durable_publication/maximum_receipt_bytes': 'publications.MAX_RECEIPT_BYTES',

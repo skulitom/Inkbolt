@@ -15,6 +15,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
 };
 
 pub use crate::limits::publications::MAX_LEDGER_BYTES;
@@ -368,25 +369,56 @@ impl Recovery<'_> {
         Ok(record)
     }
 
-    // The two durable commits can outlast one SQLite lock wait. After releasing
-    // our connection, look once for the winner without reserving another writer.
+    // A competing publication may still be flushing either of its two commits.
+    // Drop our writer first and wait only for a readable, matching receipt.
     fn completed_after_busy(
         &self,
         target: &ReceiptTarget,
         replayed: bool,
         error: Error,
+        control: &Control,
     ) -> Result<Value, Error> {
-        if error.code == "PUBLICATION_BUSY" {
-            #[cfg(test)]
-            fault_point("before_busy_recheck");
-            if let Some(db) = store::open(&target.receipt_root, false)?
-                && let Some(record) = self.read(&db, &target.request_id)?
-                && record.phase == Phase::Complete
-            {
-                return Ok(record.result(&target.receipt_root, replayed, true));
+        use crate::limits::publications::{COMPLETION_POLL_MS, COMPLETION_WAIT_MS};
+        if error.code != "PUBLICATION_BUSY" {
+            return Err(error);
+        }
+        #[cfg(test)]
+        fault_point("before_busy_recheck");
+        let deadline = Instant::now() + Duration::from_millis(COMPLETION_WAIT_MS);
+        let mut db = None;
+        let mut lookup = || {
+            if db.is_none() {
+                db = store::open(&target.receipt_root, false)?;
+            }
+            match &db {
+                Some(db) => self.read(db, &target.request_id),
+                None => Ok(None),
+            }
+        };
+        loop {
+            match lookup() {
+                Ok(Some(record)) if record.phase == Phase::Complete => {
+                    return Ok(record.result(&target.receipt_root, replayed, true));
+                }
+                Ok(None) => return Err(error),
+                Ok(Some(_)) => {
+                    #[cfg(test)]
+                    fault_point("waiting_for_matching_receipt");
+                }
+                Err(e) if e.code != "PUBLICATION_BUSY" => return Err(e),
+                Err(_) => {}
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            // A cancelled wait cannot establish that another caller failed to
+            // publish. Preserve the retryable result until a receipt is readable.
+            if !matches!(self, Self::Retry(_)) || control.check().is_err() {
+                return Err(error);
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(COMPLETION_POLL_MS)));
+            if Instant::now() >= deadline {
+                return Err(error);
             }
         }
-        Err(error)
     }
 }
 
@@ -395,8 +427,11 @@ fn existing(
     recovery: Recovery<'_>,
     control: &Control,
 ) -> Result<Option<Value>, Error> {
-    existing_once(target, &recovery, control)
-        .or_else(|error| recovery.completed_after_busy(target, true, error).map(Some))
+    existing_once(target, &recovery, control).or_else(|error| {
+        recovery
+            .completed_after_busy(target, true, error, control)
+            .map(Some)
+    })
 }
 
 fn existing_once(
@@ -494,8 +529,9 @@ fn commit_prepared(
     control: &Control,
 ) -> Result<Value, Error> {
     let mut replayed = true;
-    record_and_publish(target, fingerprint, record, stage, control, &mut replayed)
-        .or_else(|error| Recovery::Retry(fingerprint).completed_after_busy(target, replayed, error))
+    record_and_publish(target, fingerprint, record, stage, control, &mut replayed).or_else(
+        |error| Recovery::Retry(fingerprint).completed_after_busy(target, replayed, error, control),
+    )
 }
 
 fn record_and_publish(

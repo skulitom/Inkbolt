@@ -529,6 +529,8 @@ Format cardinalities and mathematical definitions remain with their algorithms.
 | `profiles_gamut.SAMPLE_CHECK_INTERVAL` | `usize` | 256 | `256` |
 | `proof.MAX_DELTA_E76_THRESHOLD` | `u32` | 1000 | `1000` |
 | `proof.MAX_SAMPLES` | `usize` | 64 | `64` |
+| `publications.COMPLETION_POLL_MS` | `u64` | 25 | `25` |
+| `publications.COMPLETION_WAIT_MS` | `u64` | 2000 | `2000` |
 | `publications.MAX_LEDGER_BYTES` | `usize` | 67108864 | `64 * 1024 * 1024` |
 | `publications.MAX_RECEIPT_BYTES` | `usize` | 1048576 | `1024 * 1024` |
 | `publications.MAX_RECORDS` | `usize` | 1024 | `1024` |

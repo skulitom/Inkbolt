@@ -1365,6 +1365,10 @@ pub mod publications_store {
 
 /// Limits for `src/publications.rs`.
 pub mod publications {
+    /// Time to wait for a concurrent publication of the same request after SQLite reports contention.
+    pub const COMPLETION_WAIT_MS: u64 = 2000;
+    /// Interval between checks of a still-prepared receipt during the completion wait.
+    pub const COMPLETION_POLL_MS: u64 = 25;
     /// Maximum temporary-name attempts for staged output and history receipt publication.
     pub const MAX_STAGE_ATTEMPTS: usize = 64;
     /// Max receipt bytes (publications).
