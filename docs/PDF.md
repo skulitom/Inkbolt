@@ -987,8 +987,8 @@ more in the large-vector profile.
 Registration ink prints at the requested tint on every process and spot
 plate, including plates introduced by the destination sheet. A fill or
 stroke color of `{"registration":0.75}` applies 75% ink to each plate.
-`pdf.import` retains opaque solid registration strokes as editable line and
-cubic paths with their width, cap, join and miter limit. Move or stretch the
+`pdf.import` retains opaque registration strokes as editable line and
+cubic paths with their width, cap, join, miter limit and dash pattern. Move or stretch the
 frame to transform its pen and path together. The working-RGB preview uses
 a neutral gray. Use `document.prepress` to inspect individual plate values.
 
@@ -998,7 +998,7 @@ original plate values along antialiased stroke edges. For a
 placement, use the destination sheet's native-ink PDF options. The PDF
 receipt counts artwork paints using this colorant in `pdf.registration_paints`.
 SVG and display-only PDF export report an unsupported paint. Import also
-reports unsupported hairlines, dashed input, translucent or overprinting
+reports unsupported hairlines, translucent or overprinting
 strokes, and registration on an untagged DeviceRGB page group.
 
 A transfer test placed a clipped registration frame on a sheet with two
@@ -1051,6 +1051,31 @@ verification manifests have SHA-256
 for `7110560` and
 `ea3fc204a46dc671cfdd98973bc5aaf396011a5ca7f07d038f45be8d3917da82`
 for `ddb4c71`.
+
+### Edit a dashed PDF stroke
+
+On a supported RGB, process CMYK or registration pen, `pdf.import` retains
+the dash lengths and signed phase from a content-stream `d` operator or an
+extended graphics state's `D` entry. A saved graphics state restores the pen
+on exit. The lengths use the pen's local units, including under an affine
+transform. A nonempty array must advance along the path. The editable limit
+is 64 intervals.
+
+Apply a `stroke` edit to change the width, or a `vector` edit to replace the
+dash settings. Pass the returned `page.pdf_options` when exporting the revised
+page. For a new vector page, set `pdf_options.editable_dashes` to `true` to
+write eligible dashed centerlines. The export receipt reports their count in
+`pdf.editable_dashed_pens`. The ordinary export default evaluates dashed pens
+as filled outlines. Brushes, variable widths and other advanced pens continue
+to use those outlines. Independent readers can differ on curved dashes and
+odd-length patterns with a negative phase.
+
+Two original pages exercise open and closed dashed paths, a sheared pen,
+zero-length intervals and a negative phase. At 72, 144 and 288 dpi, MuPDF
+and Poppler matched their respective reference images on import, after a
+width edit and after six export and import cycles. All 36 RGB comparisons
+passed on each of Windows and Linux. Ghostscript also matched all 36
+process-plate comparisons on Linux.
 
 ### Reopening Inkbolt's own vector output
 
@@ -1519,7 +1544,8 @@ edge pixels differ, especially on light strokes.
   On unprofiled pages without blend modes, explicit paths with simple opaque
   object-scaled RGB pens or full-tint process CMYK pens retain their stroke
   operators. Use native-ink delivery for CMYK. Reimport keeps the centerline,
-  pen matrix, width, cap, join and miter limit. Other ordinary strokes use
+  pen matrix, width, cap, join and miter limit. [Editable dashed pens](#edit-a-dashed-pdf-stroke)
+  also retain dash lengths and phase when requested. Other strokes use
   shared evaluated outlines, including their declared curve
   tolerance, dashes, variable widths, arrowheads, brushes and scaling space.
 - Text uses the same pinned font instances, feature selection, Unicode shaping,

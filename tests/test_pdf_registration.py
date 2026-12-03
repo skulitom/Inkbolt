@@ -3,8 +3,10 @@
 import base64
 import unittest
 
+from advertised_limits import capabilities
 from native_vector_fixture import pdf
 from pdf_reader import Pdf
+from test_pdf_blends_cli import pymupdf
 import test_pdf_import as pages
 import test_vector_plates_cli as plates
 
@@ -92,7 +94,7 @@ class RegistrationTests(unittest.TestCase):
             self.assertEqual(before['transform'], after['transform'])
 
     def test_process_pen_refusals_are_located_and_fancy_document_pens_keep_their_outlines(self):
-        for extra in (b'0 w', b'.0001 w', b'17 M', b'/Faint gs', b'/Over gs', b'[] 0 d'):
+        for extra in (b'0 w', b'.0001 w', b'17 M', b'/Faint gs', b'/Over gs', b'[0 0] 0 d'):
             with self.subTest(extra=extra):
                 err = self.open(b'1 0 0 RG '+extra+b' 2 2 m 6 8 l S', 1)
                 self.assertEqual(err['details']['object'], 4)
@@ -108,6 +110,87 @@ class RegistrationTests(unittest.TestCase):
                 self.assertNotIn(b'\nS\n', streams)
                 self.assertIn(b'\nf\n', streams)
                 vector['stroke'].update(color=[255,0,0,255], scaling='object')
+
+    def test_dashed_pdf_pens_keep_pattern_phase_and_scoped_edits(self):
+        resources = RESOURCES.replace(b'/Faint <<', b'/Pattern << /D 8 0 R >> /Faint <<')
+        program = (b'1 0 0 RG 2 w 2 J [7 3 2] -2.5 d 2 3 m 34 3 l S '
+                   b'q /Pattern gs 0 1 .25 0 K 1 .125 .25 1 2 12 cm 4 0 m 6 18 8 18 16 8 c s Q '
+                   b'/Reg CS .5 SCN 2 24 m 34 24 l S [] 0 d 2 32 m 34 32 l S')
+        table = pages.page_objects(program, resources=resources, fields=CMYK_GROUP)
+        table[8] = b'[9 0 R 1.25]'
+        table[9] = b'[0 4 2 3]'
+        opened = self.read(pdf(table))
+        options = opened['page']['pdf_options']
+        self.assertTrue(options['editable_dashes'])
+        def paths(document):
+            return [item for item in document['items'] if item['content'].get('stroke')]
+        lines = paths(opened['document'])
+        first = dict(array=[7,3,2], offset=-2.5)
+        self.assertEqual([i['content']['stroke'].get('dash') for i in lines],
+                         [first, dict(array=[0,4,2,3], offset=1.25), first, None])
+        self.assertEqual(lines[1]['content']['geometry']['commands'], [
+            dict(verb='move', to=[4,0]), dict(verb='cubic', control1=[6,18], control2=[8,18],
+                                             to=[16,8]), dict(verb='close')])
+        self.assertEqual(lines[2]['content']['stroke']['color'], dict(registration=.5))
+        edited = self.edit(opened['document'], [
+            dict(op='stroke', id=lines[0]['id'], width=3.5)])
+        delivered = self.invoke(dict(command='document.export', document=edited,
+                                     format='pdf', pdf_options=options))
+        self.assertEqual(delivered['pdf']['editable_dashed_pens'], 3)
+        data = b'\n'.join(Pdf(delivered).streams.values())
+        self.assertEqual(data.count(b'[7 3 2] -2.5 d'), 2)
+        self.assertIn(b'[0 4 2 3] 1.25 d', data)
+        reopened = self.read(base64.b64decode(delivered['data']))
+        self.assertEqual(reopened['page']['pdf_options'], options)
+        for before, after in zip(paths(edited), paths(reopened['document']), strict=True):
+            self.assertEqual(before['content'], after['content'])
+            self.assertEqual(before['transform'], after['transform'])
+
+    def test_dash_array_grammar_limits_and_default_pdf_delivery(self):
+        pdf_info = capabilities()['pdf']
+        self.assertFalse(pdf_info['editable_dashes']['default'])
+        limit = pdf_info['editable_import']['stroke_pens']['dash']['intervals']
+        for data in (b'[0 0] 0 d', b'[1 -2] 0 d', b'[[2] 1] 0 d', b'[(2)] 0 d',
+                     b'[4 6] d', b'0 [4 6] d', b'[4 6] 1 2 d', b'2 d',
+                     b'[1] 0 J', b'[' + b'1 '*(limit+1) + b'] 0 d'):
+            with self.subTest(dash=data):
+                error = self.open(b'1 0 0 RG ' + data + b' 2 2 m 30 2 l S', 1)
+                self.assertEqual(error['details']['object'], 4)
+                self.assertNotIn('document', error)
+        pattern = b'[' + b'2 '*limit + b'] -1 d'
+        imported = self.open(b'1 0 0 RG ' + pattern + b' 2 2 m 30 2 l S')
+        doc = imported['document']
+        default = self.invoke(dict(command='document.export', document=doc, format='pdf'))
+        self.assertNotIn('editable_dashed_pens', default['pdf'])
+        self.assertNotIn(b'\nS\n', b'\n'.join(Pdf(default).streams.values()))
+        explicit = self.invoke(dict(command='document.export', document=doc, format='pdf',
+                                    pdf_options=imported['page']['pdf_options']))
+        reopened = self.read(base64.b64decode(explicit['data']))['document']
+        stroke, = [i['content']['stroke'] for i in reopened['items'] if i['content'].get('stroke')]
+        self.assertEqual(stroke['dash'], dict(array=[2]*limit, offset=-1))
+        self.assertNotIn('editable_dashes', self.open(b'1 0 0 RG [] 0 d 0 0 m 8 8 l S')
+                         ['page'].get('pdf_options', {}))
+
+        for value in (b'3', b'[[2 1]]', b'[[1 0] 2 1]', b'[[0 0] 0]', b'[[1 /Wrong] 0]'):
+            resources = RESOURCES.replace(b'/Faint <<', b'/Bad << /D ' + value + b' >> /Faint <<')
+            source = pdf(pages.page_objects(b'/Bad gs 1 0 0 RG 0 0 m 8 8 l S', resources=resources))
+            error = self.read(source, 1)
+            self.assertEqual(error['details']['object'], 4)
+            self.assertNotIn('document', error)
+
+    def test_opaque_sheared_dash_has_no_extra_form_and_faded_pen_keeps_compositing(self):
+        source = b'.8 .1 .5 RG 2.5 w 2 J 2 j [0 3 5 2] 1.5 d 1 .125 .25 1 2 12 cm 4 0 m 24 1 l 16 13 l s'
+        opened = self.open(source)
+        doc = opened['document']
+        path, = [i for i in doc['items'] if i['content'].get('stroke')]
+        faded = self.edit(doc, [dict(op='properties', id=path['id'], opacity=.5)])
+        for drawing, needs_form in [(doc, False), (faded, True)]:
+            result = self.invoke(dict(command='document.export', document=drawing,
+                                      format='pdf', pdf_options=opened['page']['pdf_options']))
+            reader = Pdf(result)
+            obj, = [i for i, data in reader.streams.items() if b'[0 3 5 2] 1.5 d' in data]
+            self.assertEqual(reader.objects[obj].get('Subtype') == 'Form', needs_form)
+            self.assertIn(b'4 0 m\n24 1 l\n16 13 l', reader.streams[obj])
 
     def test_registration_on_existing_and_additional_spot_plates(self):
         doc = self.open(b'/Reg cs .5 scn 4 2 5 5 re f /Reg CS .75 SC 2 w 1 10 m 12 10 l S',
@@ -138,6 +221,39 @@ class RegistrationTests(unittest.TestCase):
             self.assertNotIn('placement', sheet)
         marks = self.open(b'/Reg CS .5 SCN 2 w 1 2 m 8 2 l S', as_placement=True)
         self.assertIn('destination sheet', marks['placement']['pdf_delivery'])
+        self.assertNotIn('pdf_option_overrides', marks['placement'])
+
+    def test_transferred_dashed_frame_keeps_receiver_color_and_editable_pen(self):
+        def pen(width):
+            return (b'/Reg CS .5 SCN [4 2] 1.5 d ' + str(width).encode()
+                    + b' w 0 J 1 j 1 18 m 25 18 l 30 26 l S')
+        background = b'.25 0 .5 0 k 0 0 48 40 re f'
+        sheet = self.open(background, fields=CMYK_GROUP)
+        figure = self.open(pen(2), as_placement=True)
+        options = dict(sheet['page']['pdf_options'], **figure['placement']['pdf_option_overrides'])
+        self.assertEqual(options, dict(color='native_inks', editable_dashes=True))
+        self.assertEqual(figure['page']['pdf_options']['color'], 'native_inks_ungrouped')
+        root = figure['placement']['item_id']
+        path, = [i for i in figure['document']['items'] if i['content'].get('stroke')]
+        drawing = self.edit(sheet['document'], [
+            dict(op='transfer', transfer=dict(source=figure['document'], ids=[root], prefix='art')),
+            dict(op='transform', id='art-' + root, matrix=[1,0,0,1,4,6]),
+            dict(op='stroke', id='art-' + path['id'], width=4)])
+        delivered = self.invoke(dict(command='document.export', format='pdf', document=drawing,
+                                     pdf_options=options))
+        reader = Pdf(delivered)
+        self.assertEqual(reader.pages[0]['Group']['CS'], 'DeviceCMYK')
+        self.assertEqual(delivered['pdf']['editable_dashed_pens'], 1)
+        opened = self.read(reader.data)
+        saved, = [i['content']['stroke'] for i in opened['document']['items'] if i['content'].get('stroke')]
+        self.assertEqual((saved['width'], saved['dash']), (4, dict(array=[4,2], offset=1.5)))
+        self.assertEqual(opened['page']['pdf_options'], options)
+        if pymupdf:
+            expected = pdf(pages.page_objects(background + b' q 1 0 0 1 4 -6 cm '
+                           + b'0 0 48 40 re W n ' + pen(4) + b' Q', fields=CMYK_GROUP, resources=RESOURCES))
+            with pymupdf.open(stream=expected, filetype='pdf') as ref, pymupdf.open(
+                    stream=reader.data, filetype='pdf') as actual:
+                self.assertEqual(actual[0].get_pixmap(dpi=144).samples, ref[0].get_pixmap(dpi=144).samples)
 
     def test_rgb_operands_remain_rgb_on_a_cmyk_sheet(self):
         opened = self.open(b'.25 .5 .75 rg 0 0 6 4 re f 0 1 0 .25 k 8 0 6 4 re f',
@@ -250,7 +366,7 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(sum(i.get('artwork_mask', {}).get('mode') == 'alpha' for i in again['document']['items']), 1)
 
     def test_unrepresentable_strokes_fail_at_their_source(self):
-        for op in (b'0 w', b'/Faint gs', b'/Over gs', b'2 SCN', b'[] 0 d'):
+        for op in (b'0 w', b'/Faint gs', b'/Over gs', b'2 SCN', b'[0 0] 0 d'):
             with self.subTest(op=op):
                 error = self.open(b'/Reg CS '+op+b' 1 2 m 8 2 l S', 1)
                 self.assertEqual(error['details']['object'], 4)

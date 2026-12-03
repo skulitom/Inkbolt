@@ -15,6 +15,33 @@ pub(super) struct Program {
 fn space(b: u8) -> bool {
     matches!(b, 0 | 9 | 10 | 12 | 13 | 32)
 }
+pub(super) fn dash_pattern(
+    array: &Value,
+    offset: f64,
+    component: impl Fn(&Value) -> Result<f64, Error>,
+) -> Result<Option<crate::strokes::Dash>, Error> {
+    let Value::Array(values) = array else {
+        return Err(invalid("Expected a PDF dash length array"));
+    };
+    if values.len() > crate::strokes::MAX_INTERVALS {
+        return Err(limit(
+            "PDF dash pattern exceeds the editable interval limit",
+        ));
+    }
+    if values.is_empty() && offset == 0. {
+        return Ok(None);
+    }
+    let array: Vec<_> = values.iter().map(component).collect::<Result<_, _>>()?;
+    if !array.is_empty() && array.iter().all(|&v| v == 0.) {
+        return Err(invalid(
+            "A nonempty PDF dash array must include a positive length",
+        ));
+    }
+    let dash = crate::strokes::Dash { array, offset };
+    dash.validate().map_err(|err| unsupported(&err.message))?;
+    Ok(Some(dash))
+}
+
 fn delimiter(b: u8) -> bool {
     space(b) || b"()<>[]{}/%".contains(&b)
 }
@@ -138,7 +165,7 @@ impl Program {
     ) -> Result<Option<Invocation>, Error> {
         let mut at = execution.at;
         let mut operands = Vec::new();
-        let mut text_operand = None;
+        let mut object_operand = None;
         while let Some(&c) = self.bytes.get(at) {
             if space(c) {
                 at += 1;
@@ -160,15 +187,18 @@ impl Program {
             let loc = self.location(start);
             let fail = |e| located(e, drawing.page_index, loc.0, Some(loc.1));
             if matches!(c, b'(' | b'<' | b'[') && self.bytes.get(start..start + 2) != Some(b"<<") {
-                if !execution.in_text || text_operand.is_some() {
-                    return Err(fail(unsupported("Unsupported PDF text operand")));
+                if object_operand.is_some() || (!execution.in_text && c != b'[') {
+                    return Err(fail(unsupported("Unexpected PDF string or array operand")));
+                }
+                if c == b'[' && !operands.is_empty() {
+                    return Err(fail(invalid("Unexpected operands before a PDF array")));
                 }
                 at = start;
-                text_operand = Some(
+                object_operand = Some(
                     vector_native::pdf_read::object_at(
                         &self.bytes,
                         &mut at,
-                        &mut execution.text_nodes,
+                        &mut execution.object_nodes,
                         drawing.control,
                     )
                     .map_err(fail)?,
@@ -194,8 +224,14 @@ impl Program {
                 return Err(fail(limit("PDF content token limit exceeded")));
             }
             if c == b'/' || c.is_ascii_digit() || matches!(c, b'.' | b'+' | b'-') {
-                if text_operand.is_some() {
-                    return Err(fail(invalid("Unexpected operand after a PDF text operand")));
+                if object_operand.is_some()
+                    && !(matches!(object_operand, Some(Value::Array(_)))
+                        && operands.is_empty()
+                        && c != b'/')
+                {
+                    return Err(fail(invalid(
+                        "Unexpected operand after a PDF string or array",
+                    )));
                 }
                 if operands.len() >= crate::limits::vector_native::MAX_OPERANDS {
                     return Err(fail(limit("PDF drawing operand limit exceeded")));
@@ -209,8 +245,13 @@ impl Program {
                 return Err(fail(limit("PDF drawing operation limit exceeded")));
             }
             let page = drawing.page_index;
-            if text_operand.is_some() && !matches!(token, b"Tj" | b"TJ" | b"'" | b"\"") {
-                return Err(fail(unsupported("Unsupported PDF text-showing operator")));
+            if object_operand.is_some()
+                && token != b"d"
+                && !(execution.in_text && matches!(token, b"Tj" | b"TJ" | b"'" | b"\""))
+            {
+                return Err(fail(unsupported(
+                    "Unexpected PDF string or array for this operator",
+                )));
             }
             let between_paths = execution.path.is_empty() && execution.clip.is_none();
             let result = match token {
@@ -230,14 +271,14 @@ impl Program {
                     resources,
                     token,
                     &operands,
-                    text_operand.take().as_ref(),
+                    object_operand.take().as_ref(),
                     loc,
                 ),
             };
             result.map_err(|e| located(e, page, loc.0, Some(loc.1)))?;
             operands.clear();
         }
-        if text_operand.is_some()
+        if object_operand.is_some()
             || !operands.is_empty()
             || !execution.saved.is_empty()
             || !execution.path.is_empty()
@@ -267,7 +308,7 @@ struct Frame<'a> {
 
 struct Execution {
     at: usize,
-    text_nodes: usize,
+    object_nodes: usize,
     in_text: bool,
     text_matrix: crate::model::Matrix,
     line_matrix: crate::model::Matrix,
@@ -284,7 +325,7 @@ impl Execution {
         Self {
             state,
             at: 0,
-            text_nodes: 0,
+            object_nodes: 0,
             saved: vec![],
             path: vec![],
             current: None,
@@ -309,7 +350,9 @@ impl Execution {
         {
             return Err(limit("PDF path point exceeds document coordinate bounds"));
         }
-        Ok(p)
+        // The construction matrix cannot change inside an admitted path.
+        // Keep the original controls until the painting operator selects their space.
+        Ok([x, y])
     }
     fn move_to(&mut self, p: Point) {
         self.path.push(PathCommand::Move { to: p });
@@ -347,18 +390,9 @@ impl Execution {
             ));
         }
         if !self.path.is_empty() {
-            // Path vertices already include their construction matrices. Recover
-            // stroke-time user coordinates to retain the pen under affine edits.
-            let geometry = crate::strokes::mapped(
-                &Geometry::Path {
-                    commands: std::mem::take(&mut self.path),
-                },
-                crate::geometry::inverse(self.state.matrix)?,
-            )?;
-            if !registration
-                && let Geometry::Path { commands } = &geometry
-                && crate::strokes::incompatible_point_cap(commands, state.cap)
-            {
+            crate::geometry::inverse(self.state.matrix)?;
+            let commands = std::mem::take(&mut self.path);
+            if !registration && crate::strokes::incompatible_point_cap(&commands, state.cap) {
                 return Err(unsupported("PDF point-only stroke has an incompatible cap"));
             }
             let stroke = crate::model::Stroke {
@@ -374,17 +408,18 @@ impl Execution {
                 join: state.join,
                 miter_limit: state.miter_limit,
                 scaling: Default::default(),
-                dash: None,
+                dash: state.dash.clone(),
                 brush: None,
                 width_profile: vec![],
                 start_arrow: None,
                 end_arrow: None,
                 curve_tolerance: crate::strokes::default_tolerance(),
             };
+            drawing.used_dashed_pen |= stroke.dash.is_some();
             drawing.add(
                 &self.state,
                 Content::Vector {
-                    geometry,
+                    geometry: Geometry::Path { commands },
                     fill: None,
                     stroke: Some(Box::new(stroke)),
                     fill_rule: FillRule::Nonzero,
@@ -405,13 +440,14 @@ impl Execution {
         resources: &Dict,
         op: &[u8],
         operands: &[&[u8]],
-        text_operand: Option<&Value>,
+        object_operand: Option<&Value>,
         loc: (Id, usize),
     ) -> Result<(), Error> {
         if self.state.mask_source.is_some()
             && !matches!(
                 op,
                 b"q" | b"Q"
+                    | b"d"
                     | b"cm"
                     | b"gs"
                     | b"g"
@@ -445,6 +481,14 @@ impl Execution {
             return Err(unsupported(
                 "PDF clipping must be followed by an admitted path ending",
             ));
+        }
+        if op == b"d" {
+            self.state.stroke.dash = dash_pattern(
+                object_operand.ok_or_else(|| invalid("Missing PDF dash length array"))?,
+                args::<1>(operands)?[0],
+                number,
+            )?;
+            return Ok(());
         }
         if matches!(op, b"Tw" | b"Tc" | b"Tz" | b"Ts") {
             let [value] = args(operands)?;
@@ -513,7 +557,7 @@ impl Execution {
                     if matches!(op, b"'" | b"\"") {
                         self.move_text_line(0., -self.state.leading);
                     }
-                    let parts = match (op, text_operand) {
+                    let parts = match (op, object_operand) {
                         (b"Tj" | b"'" | b"\"", Some(value @ Value::Bytes(_))) => {
                             std::slice::from_ref(value)
                         }
@@ -696,6 +740,7 @@ impl Execution {
                 args::<0>(operands)?;
                 if !self.path.is_empty() {
                     let mut commands = std::mem::take(&mut self.path);
+                    crate::geometry::map_path(&mut commands, self.state.matrix);
                     let clip_rule = self.clip.take();
                     if op != b"n" {
                         d.used_indexed_fill |=

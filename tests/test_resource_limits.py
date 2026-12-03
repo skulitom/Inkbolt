@@ -133,6 +133,7 @@ BINDINGS = {
     'pdf/editable_import/graphics_state_mask/sampled_gray/max_inline_pixels': 'model.MAX_STORED_PIXELS',
     'pdf/editable_import/images/max_pixels_per_image': 'pdf.MAX_IMAGE_PIXELS',
     'pdf/editable_import/print_fills/max_calculator_bytes': 'vector_native_pdf_read.MAX_TINT_FUNCTION_BYTES',
+    'pdf/editable_import/stroke_pens/dash/intervals': 'strokes.MAX_INTERVALS',
     'pdf/knockout_groups/max_attenuation_depth_including_ancestors': 'pdf.MAX_KNOCKOUT_DEPTH',
     'pdf/knockout_groups/max_external_backdrop_form_visits': 'pdf.MAX_BACKDROP_FORM_VISITS',
     'pdf/knockout_groups/max_form_and_mask_depth': 'pdf.MAX_KNOCKOUT_FORM_DEPTH',

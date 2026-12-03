@@ -43,6 +43,9 @@ pub struct Options {
     /// Deliver searchable text with embedded fonts or retain the historical outlines.
     #[serde(skip_serializing_if = "TextDelivery::is_outlines")]
     pub text: TextDelivery,
+    /// Preserve ordinary dashed paths as editable PDF centerlines.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub editable_dashes: bool,
     /// Physical crop and registration marks for vector page delivery.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub marks: Option<Marks>,
@@ -137,6 +140,8 @@ struct Writer {
     working_rgb_resource: Option<usize>,
     registration_space: Option<usize>,
     registration_paints: usize,
+    editable_dashes: bool,
+    dashed_pens: usize,
     explicit_black_point: bool,
     reader_black_point: bool,
 }
@@ -1092,11 +1097,18 @@ fn native_stroke(
 ) -> Result<bool, Error> {
     if !stroke.scaling.is_object()
         || stroke.brush.is_some()
-        || stroke.dash.is_some()
+        || stroke.dash.is_some() && !writer.editable_dashes
         || !stroke.width_profile.is_empty()
         || stroke.start_arrow.is_some()
         || stroke.end_arrow.is_some()
     {
+        return Ok(false);
+    }
+    if let Some(dash) = &stroke.dash
+        && !dash.array.is_empty()
+        && dash.array.iter().all(|&v| v == 0.)
+    {
+        // The document can use an all-zero pattern for a solid pen. PDF forbids it.
         return Ok(false);
     }
     let registration = matches!(stroke.color, Paint::Registration(_));
@@ -1148,6 +1160,9 @@ fn native_stroke(
         entry.invalidate();
     }
     if registration {
+        if stroke.dash.is_some() {
+            graphics_state(writer, stream, 1., BlendMode::Normal)?;
+        }
         stream.use_resource("ColorSpace", marks::registration_space(writer)?, "CS");
         writer.registration_paints += 1;
     } else {
@@ -1171,6 +1186,14 @@ fn native_stroke(
         number(stroke.width)?,
         number(stroke.miter_limit)?
     ));
+    if let Some(dash) = &stroke.dash {
+        stream.content.push_str(&format!(
+            "[{}] {} d\n",
+            numbers(&dash.array)?,
+            number(dash.offset)?
+        ));
+        writer.dashed_pens += 1;
+    }
     stream.path(writer, geometry, identity())?;
     stream.content.push_str("S\nQ\n");
     Ok(true)
@@ -1353,6 +1376,31 @@ fn items(
         writer.control.check()?;
         let item = &document.items[i];
         let world = scene::world_transform(document, i)?;
+        // A form boundary can change a reader's cap coverage under shear.
+        // A single opaque pen with no item-level compositing needs no form.
+        if writer.editable_dashes
+            && let Content::Vector {
+                geometry,
+                fill: None,
+                stroke: Some(pen),
+                ..
+            } = &item.content
+            && pen.dash.is_some()
+            && item.opacity == 1.
+            && item.fill_opacity == 1.
+            && item.blend == BlendMode::Normal
+            && item.clip.is_none()
+            && item.mask.is_none()
+            && item.artwork_mask.is_none()
+            && !item.has_pdf_blending_space()
+            && output.mask_mode.is_none()
+            && knockout_group.is_none()
+            && union.is_none()
+            && native_stroke(writer, output, geometry, world, pen)
+                .map_err(|e| e.at_item(&item.id))?
+        {
+            continue;
+        }
         if ((!writer.native_inks || device_rgb) && output.mask_mode.is_none()
             || ungrouped_inks && output.mask_mode == Some(crate::artwork_masks::Mode::Alpha))
             && knockout_group.is_none()
@@ -1758,6 +1806,17 @@ pub fn export_controlled(
             "Searchable PDF text requires vector page delivery",
         ));
     }
+    if options.editable_dashes
+        && (document.kind != DocumentKind::Vector
+            || options.print.is_some()
+            || options.prepress.is_some()
+            || options.ink_recipe.is_some())
+    {
+        return Err(Error::new(
+            "INVALID_REQUEST",
+            "Editable PDF dashes require vector page delivery",
+        ));
+    }
     if let Some(prepress) = &options.prepress {
         return prepress::export(
             document,
@@ -1834,6 +1893,7 @@ pub fn export_controlled(
         .unwrap_or_else(|| vec![None]);
     let mut writer = Writer {
         control: control.cloned().unwrap_or_default(),
+        editable_dashes: options.editable_dashes,
         native_inks,
         ungrouped_page,
         swatches: document.swatches.clone(),
@@ -2207,6 +2267,7 @@ pub fn export_controlled(
     let info = writer.add("<< /Producer (Inkbolt) >>".to_string())?;
     let commands = writer.commands;
     let registration_paints = writer.registration_paints;
+    let dashed_pens = writer.dashed_pens;
     let image_pixels = writer.pixels;
     let grid_masks = writer.grid_masks;
     let artwork_alpha_masks = writer.artwork_alpha_masks;
@@ -2236,6 +2297,10 @@ pub fn export_controlled(
     result["pdf"]["version"] = json!(version);
     if registration_paints != 0 {
         result["pdf"]["registration_paints"] = json!(registration_paints);
+    }
+    if dashed_pens != 0 {
+        result["pdf"]["editable_dashed_pens"] = json!(dashed_pens);
+        result["losses"].as_array_mut().unwrap().push(json!("The PDF preserves dash lengths and phase. Readers may render curved dashes and odd periods with negative phases differently."));
     }
     if external_overprints != 0 {
         result["pdf"]["external_overprint_paints"] = json!(external_overprints);

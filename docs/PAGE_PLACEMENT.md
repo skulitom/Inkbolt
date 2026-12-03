@@ -65,11 +65,23 @@ The EPS drawing stayed inside its moved bounds and both source files
 retained their original hashes.
 [Editing calibrated blends](PDF.md#edit-a-blend-on-a-calibrated-rgb-page)
 
-A registration frame retains its stroke centerlines and tints on every
-destination plate. When both inputs are PDFs, save the receiving sheet's
-`page.pdf_options` during import. Pass those options to PDF export after the
-transfer. A source
-page without a blending group paints through its clip onto the sheet. An
+A registration frame retains its centerlines and tints on every destination
+plate. For standalone PDF export, use the source's `page.pdf_options`. After
+transfer, start with the receiving sheet's options. On source builds after
+v0.88.1, a dashed figure supplies `placement.pdf_option_overrides` to keep
+its pens editable. Other figures can omit this field.
+
+```python
+pdf_options = sheet["page"].get("pdf_options", {}).copy()
+pdf_options.update(figure["placement"].get("pdf_option_overrides", {}))
+```
+
+Pass `pdf_options` to the destination's PDF export. A test placed an ungrouped
+dashed registration path on a grouped CMYK sheet, moved it, changed its width
+and reopened the result. At 72, 144 and 288 dpi, all 24 Windows RGB and all 72
+Linux RGB and process-plate comparisons matched the reference sheets.
+
+A source page without a blending group paints through its clip onto the sheet. An
 isolated form with an explicit DeviceRGB or DeviceCMYK blending space
 retains that space. [Editing registration marks](PDF.md#editing-registration-marks)
 

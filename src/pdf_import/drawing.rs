@@ -22,6 +22,7 @@ pub(super) struct Drawing<'a> {
     pub profiles: icc::Profiles,
     pub used_profiles: bool,
     pub used_registration: bool,
+    pub used_dashed_pen: bool,
     pub device_rgb_on_cmyk: bool,
     blend_profile: Option<Rc<icc::ProfileSpace>>,
     pub used_form_profile: bool,
@@ -102,6 +103,7 @@ pub(super) struct StrokeState {
     pub cap: crate::model::Cap,
     pub join: crate::model::Join,
     pub miter_limit: f64,
+    pub dash: Option<crate::strokes::Dash>,
     pub alpha: f64,
     pub overprint: bool,
 }
@@ -114,6 +116,7 @@ impl Default for StrokeState {
             cap: Default::default(),
             join: Default::default(),
             miter_limit: 10.,
+            dash: None,
             alpha: 1.,
             overprint: false,
         }
@@ -511,6 +514,7 @@ impl<'a> Drawing<'a> {
             swatches: Default::default(),
             used_profiles: false,
             used_registration: false,
+            used_dashed_pen: false,
             device_rgb_on_cmyk: false,
             blend_profile: None,
             used_form_profile: false,
@@ -1077,6 +1081,7 @@ pub(super) fn graphics_state<'a>(
             b"Type",
             b"ca",
             b"CA",
+            b"D",
             b"BM",
             b"SMask",
             b"OP",
@@ -1090,6 +1095,19 @@ pub(super) fn graphics_state<'a>(
         let v = pdf.resolve(v)?;
         match key.as_slice() {
             b"Type" if v.named(b"ExtGState") => {}
+            b"D" => {
+                let Value::Array(pair) = v else {
+                    return Err(invalid("Expected a PDF dash pattern and phase"));
+                };
+                let [array, phase] = pair.as_slice() else {
+                    return Err(invalid("Expected a PDF dash pattern and phase"));
+                };
+                state.stroke.dash = program::dash_pattern(
+                    pdf.resolve(array)?,
+                    number(pdf.resolve(phase)?)?,
+                    |v| number(pdf.resolve(v)?),
+                )?;
+            }
             b"RI" => {
                 let Value::Name(name) = v else {
                     return Err(invalid("Expected a PDF rendering intent name"));
