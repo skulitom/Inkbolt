@@ -893,19 +893,22 @@ fn preflight(
             && !display_blends
             && crate::artwork_masks::source_owner(document, i)?.is_none()
         {
-            let calibrated = if has_declared_blending {
+            let rgb_blending = if has_declared_blending {
                 scene::ancestors(document, i)?
                     .into_iter()
                     .map(|p| &document.items[p])
                     .find(|group| group.has_pdf_blending_space())
                     .map_or(document.output_profile.is_some(), |group| {
                         group.pdf_blending_profile.is_some()
+                            || !native_cmyk
+                                && group.pdf_device_blending_space
+                                    == Some(crate::vector_canvas::ProcessSpace::Rgb)
                     })
             } else {
                 document.output_profile.is_some()
             };
-            if !native_inks || !calibrated {
-                return Err(unsupported("Non-normal vector PDF blending requires working RGB display or a calibrated RGB ink blending space").at_item(&item.id));
+            if !native_inks || !rgb_blending {
+                return Err(unsupported("Non-normal vector PDF blending requires working RGB display or a declared RGB ink blending space").at_item(&item.id));
             }
         }
         if item.content.is_knockout() && !(display_blends || native_cmyk) {
@@ -1328,6 +1331,9 @@ fn items(
                 Content::WorkPath { .. } | Content::MaskSource {} | Content::ComponentSource {}
             )
     });
+    let ungrouped_inks = writer.native_inks && writer.ungrouped_page;
+    let device_rgb = ungrouped_inks
+        && writer.device_blend_space == Some(crate::vector_canvas::ProcessSpace::Rgb);
     let calibrated_inks = writer.native_inks
         && writer.blend_space.is_some()
         && output.mask_mode.is_none()
@@ -1347,15 +1353,12 @@ fn items(
         writer.control.check()?;
         let item = &document.items[i];
         let world = scene::world_transform(document, i)?;
-        if !writer.native_inks
-            && output.mask_mode.is_none()
+        if ((!writer.native_inks || device_rgb) && output.mask_mode.is_none()
+            || ungrouped_inks && output.mask_mode == Some(crate::artwork_masks::Mode::Alpha))
             && knockout_group.is_none()
             && union.is_none()
             && let Some(mask) = resources.artwork_masks.get(&item.id)
-            && item
-                .artwork_mask
-                .as_ref()
-                .is_some_and(|m| m.pdf_form.is_some())
+            && mask.retained_pdf_form
             && let Some((field, geometry, rule)) = artwork::opaque_shading(item)
         {
             // Paint the recoverable mask on the primitive before the gradient
@@ -1395,9 +1398,10 @@ fn items(
                 mask.enabled
                     && mask.pdf_form.is_some_and(|f| match mask.mode {
                         crate::artwork_masks::Mode::Luminance => {
-                            !writer.native_inks
-                                && (f.survival_opacity == Some(0.)
-                                    || artwork_state.is_some_and(|s| s.direct_sampled_fill))
+                            device_rgb && artwork::opaque_fill(item)
+                                || !writer.native_inks
+                                    && (f.survival_opacity == Some(0.)
+                                        || artwork_state.is_some_and(|s| s.direct_sampled_fill))
                         }
                         crate::artwork_masks::Mode::Alpha => {
                             writer.ungrouped_page
@@ -1413,8 +1417,8 @@ fn items(
                     ..
                 }
             );
-        let calibrated_fill = writer.native_inks
-            && writer.blend_space.is_some()
+        let blended_rgb_fill = writer.native_inks
+            && (writer.blend_space.is_some() || device_rgb)
             && output.mask_mode.is_none()
             && item.blend != BlendMode::Normal
             && !item.has_pdf_blending_space()
@@ -1423,7 +1427,7 @@ fn items(
             && knockout_group.is_none()
             && union.is_none();
         if (precise_scalar_fill
-            || calibrated_fill
+            || blended_rgb_fill
             || direct_masked_fill
             || artwork_state.is_some_and(|s| s.source_to_sheet.is_some()))
             && artwork::uniform_fill(

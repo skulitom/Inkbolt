@@ -1,6 +1,22 @@
 use super::*;
 use crate::artwork_masks::{self, Mode};
 
+pub(super) fn opaque_fill(owner: &Item) -> bool {
+    match &owner.content {
+        Content::Vector {
+            fill: Some(Paint::Solid(color)),
+            stroke: None,
+            ..
+        } => color[3] == 255,
+        Content::Vector {
+            fill: Some(Paint::Precise(paint)),
+            stroke: None,
+            ..
+        } => paint.rgba[3] == 1.,
+        _ => false,
+    }
+}
+
 pub(super) fn opaque_shading(item: &Item) -> Option<(&crate::paint::Field, &Geometry, FillRule)> {
     let Content::Vector {
         geometry,
@@ -311,20 +327,7 @@ pub(super) fn prepare(
             },
             parent.is_some_and(|i| unions.contains(&i)),
         )?;
-        let opaque_fill = match &owner.content {
-            Content::Vector {
-                fill: Some(Paint::Solid(color)),
-                stroke: None,
-                ..
-            } => color[3] == 255,
-            Content::Vector {
-                fill: Some(Paint::Precise(paint)),
-                stroke: None,
-                ..
-            } => paint.rgba[3] == 1.,
-            _ => false,
-        };
-        mask_states.direct_sampled_fill = opaque_fill
+        mask_states.direct_sampled_fill = opaque_fill(owner)
             && owner.opacity == 1.
             && owner.fill_opacity == 1.
             && instance.items.iter().any(|item| {

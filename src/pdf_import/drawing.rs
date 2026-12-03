@@ -33,7 +33,7 @@ pub(super) struct Drawing<'a> {
     pub page_has_group: bool,
     page_device_space: Option<ProcessSpace>,
     first_incompatible_ink: Option<(Id, usize)>,
-    first_non_normal: Option<(Id, usize)>,
+    first_registration_blend_conflict: Option<(Id, usize)>,
     pub used_indexed_fill: bool,
     pub used_device_color_in_path: bool,
     pub used_text_setup: bool,
@@ -85,6 +85,7 @@ pub(super) struct State {
     fill_overprint: bool,
     overprint_mode: crate::swatches::Overprint,
     in_isolated_or_faded_form: bool,
+    isolated_device_rgb: bool,
     native_cmyk_page: bool,
     pub mask_source: Option<crate::artwork_masks::Mode>,
     pub mask_fill_declared: bool,
@@ -390,11 +391,11 @@ impl Drawing<'_> {
     }
     pub fn native_page(&self) -> Result<bool, Error> {
         if self.used_registration
-            && let Some((id, offset)) = self.first_non_normal
+            && let Some((id, offset)) = self.first_registration_blend_conflict
         {
             return Err(located(
                 unsupported(
-                    "Native registration ink requires normal blending throughout the PDF page",
+                    "On a sheet with registration ink, blended artwork requires an ungrouped page and an isolated DeviceRGB parent",
                 ),
                 self.page_index,
                 id,
@@ -521,7 +522,7 @@ impl<'a> Drawing<'a> {
             page_has_group: false,
             page_device_space: None,
             first_incompatible_ink: None,
-            first_non_normal: None,
+            first_registration_blend_conflict: None,
             used_indexed_fill: false,
             used_device_color_in_path: false,
             used_text_setup: false,
@@ -621,8 +622,10 @@ impl<'a> Drawing<'a> {
         }
         let registration = matches!(paint, Some(crate::paint::Paint::Registration(_)));
         self.used_registration |= registration;
-        if blend != BlendMode::Normal {
-            self.first_non_normal.get_or_insert(loc);
+        if blend != BlendMode::Normal
+            && (self.page_has_group || registration || !state.isolated_device_rgb)
+        {
+            self.first_registration_blend_conflict.get_or_insert(loc);
         }
         let native_rgb = self.cmyk_page_group
             && self.blend_profile.is_none()
@@ -796,6 +799,7 @@ impl<'a> Drawing<'a> {
             fill_overprint: false,
             overprint_mode: crate::swatches::Overprint::Preserve,
             in_isolated_or_faded_form: false,
+            isolated_device_rgb: false,
             native_cmyk_page: self.cmyk_page_group,
             values: [0.; 4],
             space: color::FillSpace::Gray,
@@ -1006,6 +1010,9 @@ impl<'a> Drawing<'a> {
             loc,
         )?;
         if let Some(group) = group.filter(|g| g.isolated) {
+            if group.device.is_some() || group.profile.is_some() {
+                next.isolated_device_rgb = group.device == Some(ProcessSpace::Rgb);
+            }
             let item = self.document.items.last_mut().expect("isolated PDF group");
             item.pdf_device_blending_space = group.device;
             if (group.device == Some(crate::vector_canvas::ProcessSpace::Cmyk)

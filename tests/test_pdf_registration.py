@@ -176,6 +176,79 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(error['code'], 'UNSUPPORTED')
         self.assertEqual(error['details']['object'], 4)
 
+    def test_edit_a_blended_path_or_form_inside_an_isolated_rgb_print_group(self):
+        resources = RESOURCES.replace(b'/ColorSpace', b'/XObject << /Art 5 0 R >> /ColorSpace')
+        bounds = b'/Subtype /Form /BBox [0 0 40 30] '
+        group = b'/Group << /S /Transparency /I true /CS /DeviceRGB >> '
+        mix = b'/Resources << /ExtGState << /Mix << /BM /Multiply /ca .625 >> >> '
+        base = b'1 0 1 rg 4 6 20 18 re f /Mix gs '
+        shape = b'0 1 1 rg 12 9 18 17 re f'
+        for form in (False, True):
+            with self.subTest(form=form):
+                table = pages.page_objects(b'/Art Do /Reg CS .5 SCN 2 w 2 37 m 44 37 l S',
+                                           resources=resources)
+                table[5] = pages.stream(base + (b'/Part Do' if form else shape),
+                                        bounds + group + mix + b'/XObject << /Part 6 0 R >> >>')
+                table[6] = pages.stream(shape, bounds + group + b'/Resources << >>')
+                opened = self.read(pdf(table), as_placement=True)
+                self.assertEqual(opened['page']['pdf_options'], {'color': 'native_inks_ungrouped'})
+                doc = opened['document']
+                target, = [i for i in doc['items'] if i['blend'] == 'multiply']
+                self.assertEqual(target['content']['type'], 'group' if form else 'vector')
+                edited = self.edit(doc, [dict(op='properties', id=target['id'], blend='screen')])
+                delivered = self.invoke(dict(command='document.export', document=edited, format='pdf',
+                                             pdf_options=opened['page']['pdf_options']))
+                self.assertNotIn('Group', Pdf(delivered).pages[0])
+                self.assertEqual(delivered['pdf']['registration_paints'], 1)
+                reopened = self.read(base64.b64decode(delivered['data']))['document']
+                self.assertEqual(sum(i['blend'] == 'screen' for i in reopened['items']), 1)
+                pen, = [i['content']['stroke'] for i in reopened['items'] if i['content'].get('stroke')]
+                self.assertEqual(pen['color'], {'registration': .5})
+
+                for unsupported_group in (group.replace(b'/I true', b'/I false'),
+                                          group.replace(b'/CS /DeviceRGB', b'')):
+                    altered = dict(table)
+                    altered[5] = table[5].replace(group, unsupported_group)
+                    error = self.read(pdf(altered), 1)
+                    self.assertEqual(error['code'], 'UNSUPPORTED')
+                    self.assertEqual(error['details']['object'], 5)
+
+                # The form's own invocation blends against its parent sheet.
+                table[4] = pages.stream(b'q /Top gs /Art Do Q /Reg CS 2 w 2 37 m 44 37 l S')
+                table[2] = table[2].replace(b'/Faint <<', b'/Top << /BM /Screen >> /Faint <<')
+                error = self.read(pdf(table), 1)
+                self.assertEqual((error['code'], error['details']['object']), ('UNSUPPORTED', 4))
+
+    def test_alpha_mask_with_a_masked_gradient_keeps_the_mask_on_the_shading(self):
+        resources = RESOURCES.replace(b'/ColorSpace', b'/XObject << /Art 5 0 R >> /ColorSpace')
+        table = pages.page_objects(b'q 1 0 0 1 2.25 3.25 cm /Art Do Q /Reg CS 2 w 2 37 m 44 37 l S',
+                                   resources=resources)
+        bounds = b'/Subtype /Form /BBox [0 0 32 24] /Group << /S /Transparency /I true /CS '
+        rgb = bounds + b'/DeviceRGB >> /Resources '
+        gray = bounds + b'/DeviceGray >> /Resources '
+        table[5] = pages.stream(b'1 0 1 rg 0 0 32 24 re f /Ink gs 0 0 0 rg 2 1 28 21 re f',
+                                rgb + b'<< /ExtGState << /Ink << /BM /Multiply /SMask << /S /Luminosity /G 6 0 R >> >> >> >>')
+        table[6] = pages.stream(b'0 g 0 0 32 24 re f /Mask gs 1 g 0 0 32 24 re f',
+                                gray + b'<< /ExtGState << /Mask << /SMask << /S /Alpha /G 7 0 R >> >> >> >>')
+        table[7] = pages.stream(b'1 2 24 17 re W n /Mask gs /Ramp sh',
+                                rgb + b'<< /ExtGState << /Mask << /SMask << /S /Luminosity /G 8 0 R >> >> >> '
+                                b'/Shading << /Ramp 9 0 R >> >>')
+        table[8] = pages.stream(b'.5 g 0 0 19 24 re f', gray + b'<< >>')
+        table[9] = (b'<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 32 0] /Extend [true true] '
+                    b'/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 1 1] /N 1 >> >>')
+        opened = self.read(pdf(table))
+        delivered = self.invoke(dict(command='document.export', document=opened['document'], format='pdf',
+                                     pdf_options=opened['page']['pdf_options']))
+        reader = Pdf(delivered)
+        gradient, = [obj for obj, data in reader.streams.items() if b' sh\n' in data]
+        states = reader.objects[gradient]['Resources']['ExtGState']
+        masks = [name for name, ref in states.items() if isinstance(reader.get(ref).get('SMask'), dict)]
+        mask_name, = masks
+        data = reader.streams[gradient]
+        self.assertLess(data.index(b'/' + mask_name.encode() + b' gs'), data.index(b' sh\n'))
+        again = self.read(base64.b64decode(delivered['data']))
+        self.assertEqual(sum(i.get('artwork_mask', {}).get('mode') == 'alpha' for i in again['document']['items']), 1)
+
     def test_unrepresentable_strokes_fail_at_their_source(self):
         for op in (b'0 w', b'/Faint gs', b'/Over gs', b'2 SCN', b'[] 0 d'):
             with self.subTest(op=op):

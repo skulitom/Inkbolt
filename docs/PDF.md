@@ -958,6 +958,30 @@ the same follow-up brief. It changed the intended fill in 99 seconds with
 systems and all 39 reader comparisons matched. That run used known command
 names throughout, so it did not exercise the new error response.
 
+### Edit blended artwork on a registration sheet
+
+An agent can edit a blended path or form on an ungrouped print sheet when
+the artwork blends inside an isolated DeviceRGB group. The registration
+marks retain their tint on every plate. Select the page with `pdf.import`,
+change the item's `blend` through a `properties` edit and pass the returned
+`page.pdf_options` to `document.export`. A form's own invocation blends
+in its parent's space. Use Normal when invoking the outer RGB group on
+the ungrouped sheet.
+
+The test applied each of the 15 standard non-normal blend modes to a path
+and to a form, then compared the resulting PDFs with 30 independently
+drawn references. Each PDF reopened with its selected blend and registration stroke. MuPDF,
+Poppler and Ghostscript matched all 270 RGB comparisons at 72, 144 and
+288 dpi. Ghostscript matched all 360 process-plate comparisons.
+
+Nine archived registration sheets also reopened. One contains a colored
+gradient inside an alpha mask, with a luminosity mask on the gradient
+itself. Applying that mask directly to the shading preserves its clipped
+edges. First and third exports of the nine sheets matched the originals
+in all 162 RGB and 216 process-plate comparisons. Across the 256-page
+archive, 188 pages now reopen and export in the standard profile and 46
+more in the large-vector profile.
+
 ### Editing registration marks
 
 Registration ink prints at the requested tint on every process and spot
