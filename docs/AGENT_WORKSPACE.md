@@ -49,6 +49,42 @@ path or the default asset store. See [SVG placed images](SVG_IMPORT.md#placed-im
 
 Path checks reject parent traversal, alternate streams, drive-relative paths and outside absolute paths. On Windows only local disk paths are accepted. Existing links and junctions resolve before the containment check; missing leaves are checked through their nearest existing ancestor. Metadata, document contents and arbitrary descriptive strings are not interpreted as paths. This is a checked argument convention, not an OS sandbox or protection against hostile concurrent filesystem replacement. The process retains the launching user's permissions.
 
+## Start a session with imported artwork
+
+Keep the full import reply in your script. Pass `result.document` directly to
+`session.create` so the session opens with the actual item IDs, masks and
+resources. This example opens the first physical page of `artwork.pdf` in
+the current workspace with `inkbolt` on your PATH. It prints a small reference you can reuse in later calls.
+
+```python
+import json
+import subprocess
+from pathlib import Path
+
+cli = ["inkbolt", "--workspace", str(Path.cwd().resolve())]
+
+def call(command, **args):
+    run = subprocess.run(cli, input=json.dumps({"command": command, **args}),
+                         capture_output=True, text=True, encoding="utf-8")
+    reply = json.loads(run.stdout)
+    if not reply["ok"]:
+        raise RuntimeError(reply["error"])
+    return reply["result"]
+
+page = call("pdf.import", id="artwork", source_path="artwork.pdf",
+            page_index=0, color_policy="encoded_srgb")
+session = call("session.create", session_id="artwork", request_id="open-page",
+               document=page["document"], response_mode="compact")
+print(json.dumps(session["document_ref"]))
+```
+
+For a different physical page, change `page_index` and use a new session ID.
+Use the reference’s `revision` as `expected_revision` in `session.apply`.
+Send each edit as `action={"type": "edit", "operations": [...]}`. Publish
+the returned revision twice to deliver an editable snapshot and a PDF. For
+the PDF, pass `page["page"].get("pdf_options", {})` inside `output` to retain
+the importer's print settings. [Snapshot publication request](../examples/publish-snapshot.json)
+
 ## Saved document input
 
 A top-level `document`, `before` or `after` argument that normally takes a full snapshot can instead take an exact committed session revision:

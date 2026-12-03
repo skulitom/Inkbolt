@@ -14,6 +14,7 @@ count, boxes and rotation, and a `mapping` from new item IDs to the PDF
 object and decoded byte offset that produced them. Use the document in
 `session.create`, recolor a path with the `fill` operation, or edit its cubic
 control points. Publish a revised PDF under a new name.
+[Start a session with the imported artwork](AGENT_WORKSPACE.md#start-a-session-with-imported-artwork)
 
 The importer reads classic cross-reference tables and raw or Flate-compressed
 page and form streams. Source builds after v0.85.1 also accept ASCII85 around
@@ -694,6 +695,16 @@ On separate two-shape controls for every non-normal blend, raising group
 opacity from 0.5 to 0.75 changed the overlap's expected alpha from 159 to
 207 out of 255. Poppler and Ghostscript matched both independent references
 at all three resolutions. MuPDF differed by at most one level per RGB channel.
+
+Two Codex CLI models tried this edit on build `99fce8f`. With local
+discovery alone, GPT-6.1 Sol delivered the PDF and editable snapshot in
+19 engine calls and 68 seconds. GPT-6 Luna found the group but created an
+empty session and delivered neither file after 29 calls and 109 seconds.
+With the import-to-session recipe available, Luna delivered both files in
+14 calls and 81 seconds, and Sol in 16 calls and 67 seconds. Both agents
+kept the original intact and changed only the target group's opacity.
+Each snapshot reproduced its PDF byte for byte on Windows and Linux.
+Each model ran once per condition.
 
 ### Editable vector soft masks on print pages
 
