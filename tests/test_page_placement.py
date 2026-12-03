@@ -82,6 +82,9 @@ class PagePlacement(unittest.TestCase):
                 subprocess.run([sys.executable, '-c', code], cwd=folder, env=env,
                                check=True, capture_output=True, timeout=30)
                 sheet = json.loads((folder/'sheet.json').read_bytes())
+                pinned, = (folder/'.inkbolt/snapshots').glob('*.json')
+                self.assertEqual(hashlib.sha256(pinned.read_bytes()).hexdigest(), pinned.stem)
+                self.assertEqual(json.loads(pinned.read_bytes()), sheet)
                 self.assertEqual((sheet['width'], sheet['height']), (120, 90))
                 frame, = [i for i in sheet['items'] if i['content']['type'] == 'frame']
                 self.assertEqual(frame['transform'], [1, 0, 0, 1, 12, 9])

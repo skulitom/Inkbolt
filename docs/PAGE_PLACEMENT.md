@@ -309,6 +309,38 @@ All four process plates at all three resolutions also matched the source
 EPS reference for each complete sheet. Token counts include client input
 and output. Medians include all five attempts in each batch.
 
+Build `ac75a9b` made the guide discoverable from the CLI help, the schema
+index and both import schemas. Five new CLI sessions received the original
+brief and fixture with no separate guide file. All five found the guide and
+delivered both files. The essentials, core and full MCP tool lists were
+byte-identical to the previous build. Each import-schema reply grew by 71
+bytes, and the requested CLI guide reply occupied 2,939 bytes.
+
+| Transport and client instructions | Opened guide | Complete sheets | Median engine calls | Median reply bytes | Median client tokens | Median time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| CLI, discover locally | 5/5 | 5/5 | 10 | 22,834 | 143,250 | 55 s |
+| MCP essentials, discover locally | 1/5 | 3/5 | 21 | 245,970 | 452,798 | 55 s |
+| MCP essentials, instructions mention `page.quickstart` | 5/5 | 4/5 | 16 | 100,286 | 294,994 | 44 s |
+
+Each MCP attempt used the actual stdio server for the engine calls. Its byte
+count measures the client-recorded MCP reply JSON. In the unaided batch,
+one attempt published an empty sheet and stopped. Another placed the artwork
+two points too low. Moving that frame from (8, 9) to (8, 7) restored all 24
+reader and plate comparisons.
+
+In the batch that named the guide, one attempt made the requested edit but
+copied a 4-point pen as 10 points into both publication requests. The current
+example saves the edit with `response_mode:"compact"` and passes its
+`document_ref` to both publications. [Place a drawing on a new sheet](PAGE_PLACEMENT_EXAMPLE.md)
+
+Replaying the recorded edit and two publications on Windows and Linux
+reproduced the 10-point pen. Using the saved reference produced the
+requested 4-point pen in the snapshot and the PDF on both systems. The PDFs
+matched across platforms. The recorded deliveries matched 12 of 48 RGB and
+plate comparisons against the intended drawing. The pinned deliveries
+matched all 48. The three Windows MCP calls used 4,280 bytes of arguments
+with the reference, down from 9,456 bytes with the copied artwork.
+
 ### CMYK fills
 
 A drawing painted entirely in CMYK gets one editable process swatch for

@@ -8,8 +8,8 @@ children. Resize the imported document to start a new sheet. Use the
 Run this example in a fresh workspace containing `illustration.eps`, with
 `inkbolt` on your PATH. It places the drawing at (12, 9) on a 120 × 90 point
 sheet. Imports have 72 pixels per inch, so the translation uses points
-measured right and down from the sheet's top-left corner. Both outputs use
-the same edited document and require unused filenames.
+measured right and down from the sheet's top-left corner. Choose unused
+filenames for both outputs.
 
 ```python
 import json
@@ -36,16 +36,21 @@ operations = [
     {"op": "transform", "id": opened["placement"]["item_id"],
      "matrix": [1, 0, 0, 1, 12, 9]},
 ]
-sheet = call("document.edit", document=document,
-             expected_revision=document["revision"], operations=operations)["document"]
-call("document.publish", document=sheet, output={
+edited = call("document.edit", document=document, expected_revision=document["revision"],
+              operations=operations, response_mode="compact")
+sheet_ref = edited["document_ref"]
+call("document.publish", document=sheet_ref, output={
     "format": "snapshot", "file_name": "sheet.json", "output_root": str(workspace),
 })
-call("document.publish", document=sheet, output={
+call("document.publish", document=sheet_ref, output={
     "format": "pdf", "file_name": "sheet.pdf", "output_root": str(workspace),
     "pdf_options": opened["page"].get("pdf_options", {}),
 })
 ```
+
+With the CLI or MCP, pass the same complete `document_ref` as `document`
+for both publications. Its path and SHA-256 identify the exact saved edit.
+The editable snapshot and PDF then come from the same revision.
 
 For a PDF, replace the import above with the following call. Page indexes
 start at zero. This example selects the second physical page.
