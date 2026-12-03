@@ -28,9 +28,15 @@ unit scaling. Embedded images and explicitly bound fonts follow the
 
 Resize the imported document with `vector_canvas`, then move
 `placement.item_id` with `transform`. The frame already contains the clip and
-its editable artwork. The `page.quickstart` schema lookup returns a runnable
-example that publishes the resized sheet as a snapshot and PDF.
+its editable artwork. Source builds from `ac75a9b` provide a runnable
+`page.quickstart` schema lookup. It publishes the snapshot and PDF from
+the same saved edit.
 [Place a drawing on a new sheet](PAGE_PLACEMENT_EXAMPLE.md)
+
+On the v0.88.1 download, run the edit with its default full response and
+use `edited["document"]` as the document for both publications. The Windows
+and Linux downloads reproduced identical snapshots and PDFs for a
+two-color EPS and the second page of a PDF with this version of the example.
 
 ### Add the frame to an existing sheet
 
@@ -340,6 +346,15 @@ matched across platforms. The recorded deliveries matched 12 of 48 RGB and
 plate comparisons against the intended drawing. The pinned deliveries
 matched all 48. The three Windows MCP calls used 4,280 bytes of arguments
 with the reference, down from 9,456 bytes with the copied artwork.
+
+On `9dd3e8a`, five new MCP sessions received the same task and client
+instructions naming the guide. All five opened it and delivered both files.
+Four passed the same hash-bound reference to both publications. One supplied
+the full correct document. The snapshots and PDFs matched all 60 RGB reader
+comparisons and all 120 process-plate comparisons. The medians were 15
+MCP calls, 113,175 reply bytes, 291,285 client tokens and 49 seconds.
+Median peak committed memory for the Windows process tree, including the
+launcher and client, was 113.7 MiB.
 
 ### CMYK fills
 
