@@ -250,6 +250,7 @@ pub fn import_page(
             b"Lang",
             b"PageMode",
             b"PageLayout",
+            b"PageLabels",
             b"ViewerPreferences",
         ],
     )?;
@@ -265,6 +266,27 @@ pub fn import_page(
             }
         }
     }
+    // Labels describe navigation. The physical page tree alone selects artwork.
+    let labels = catalog
+        .get(b"PageLabels".as_slice())
+        .map(|v| pdf.resolve(v))
+        .transpose()?;
+    let source_labels = match labels {
+        None | Some(Value::Null) => false,
+        Some(value) => {
+            let Value::Dict(root) = value else {
+                return Err(invalid("Expected a PDF page-label number tree dictionary"));
+            };
+            let entries = match (root.get(b"Nums".as_slice()), root.get(b"Kids".as_slice())) {
+                (Some(entries), None) | (None, Some(entries)) => entries,
+                _ => return Err(invalid("Expected a PDF page-label number tree")),
+            };
+            if !matches!(pdf.resolve(entries)?, Value::Array(_)) {
+                return Err(invalid("Expected a PDF page-label number tree array"));
+            }
+            true
+        }
+    };
     let mut tree = PageTree {
         seen: BTreeSet::new(),
         pages: Vec::new(),
@@ -282,6 +304,12 @@ pub fn import_page(
     let mut result = read_page(&pdf, lineage, id, page_index, profile, options, control)
         .map_err(|e| located(e, page_index, *page_id, None))?;
     result["source"] = json!({"sha256":crate::assets::sha256(&bytes),"bytes":bytes.len(),"page_index":page_index,"pages":tree.pages.len(),"modified":false});
+    if source_labels {
+        result["source"]["page_labels"] = json!("source_only");
+        result["losses"].as_array_mut().expect("page import loss list").push(json!(
+            "The physical page index selected the artwork. Navigation labels remain in the source PDF."
+        ));
+    }
     if let Some(generation) = pdf.nonstandard_free_head_generation {
         result["source"]["free_head_generation"] = json!(generation);
     }

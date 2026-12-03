@@ -51,6 +51,16 @@ destination sheet with its native-ink PDF options to retain the translucent
 overlap inside the frame. A working-sRGB raster preview can differ there.
 [Profiled frame transfer and reader comparisons](PDF.md#reopening-earlier-print-proofs)
 
+In a two-page PDF where both pages display the navigation label “1”,
+`page_index: 1` placed the second page beside a bounded EPS drawing on
+Windows. Linux opened the saved document, changed the PDF foreground
+from Multiply to Difference and moved the EPS frame. Windows reproduced
+the revised PDF byte for byte. MuPDF, Poppler and Ghostscript matched all
+pixels of the selected page at 72, 144 and 288 dpi for both revisions.
+The EPS drawing stayed inside its moved bounds and both source files
+retained their original hashes.
+[Editing calibrated blends](PDF.md#edit-a-blend-on-a-calibrated-rgb-page)
+
 A registration frame retains its stroke centerlines and tints on every
 destination plate. When both inputs are PDFs, save the receiving sheet's
 `page.pdf_options` during import. Pass those options to PDF export after the
@@ -60,9 +70,9 @@ isolated form with an explicit DeviceRGB or DeviceCMYK blending space
 retains that space. [Editing registration marks](PDF.md#editing-registration-marks)
 
 On a native-ink sheet, an axis-aligned DeviceCMYK or calibrated RGB frame
-can use the PDF form's bounding box for its crop. An additional clip applied by the editor
-still cuts the artwork inside that box. When Inkbolt reopens the delivered
-sheet, `clip.pdf_form_box` identifies the original boundary on the isolated
+can use the PDF form's bounding box for its crop. An additional clip applied
+by the editor still cuts the artwork inside that box. When Inkbolt reopens
+the delivered sheet, `clip.pdf_form_box` identifies the original boundary on the isolated
 group. Oblique frames and sheets that require knockout or external backdrop
 processing use a geometric clipping path.
 

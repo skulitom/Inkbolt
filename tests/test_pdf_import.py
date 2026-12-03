@@ -1045,6 +1045,41 @@ class EditablePdfPage(unittest.TestCase):
                 result = self.read(pdf(page_objects(b'1 1 4 4 re ' + suffix)), 1)
                 self.assertEqual(result['details']['object'], 4)
 
+    def test_catalog_labels_leave_physical_page_selection_and_edits_intact(self):
+        objects = page_objects(b'1 0 0 rg 0 0 20 10 re f')
+        objects[2] = objects[2].replace(b'3 0 R]', b'3 0 R 5 0 R]').replace(b'/Count 1', b'/Count 2')
+        objects[5] = b'<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>'
+        objects[6] = stream(b'0 0 1 rg 0 0 20 10 re f')
+        catalog = objects[1][:-2]
+        ranges = b'[0 << /S /D >> 1 << /S /D >>]'
+        objects[7] = b'<< /Kids [8 0 R] >>'
+        objects[8] = b'<< /Limits [0 1] /Nums ' + ranges + b' >>'
+        for labels in (b'<< /Nums ' + ranges + b' >>', b'7 0 R'):
+            objects[1] = catalog + b' /PageLabels ' + labels + b' >>'
+            data = pdf(objects)
+            for index, color in [(0, [255, 0, 0, 255]), (1, [0, 0, 255, 255])]:
+                for placed in (False, True):
+                    with self.subTest(labels=labels, index=index, placed=placed):
+                        opened = self.read(data, page_index=index, as_placement=placed)
+                        self.assertEqual(opened['source']['page_index'], index)
+                        self.assertEqual(opened['source']['page_labels'], 'source_only')
+                        self.assertTrue(any('Navigation labels' in loss for loss in opened['losses']))
+                        doc = opened['document']
+                        shape, = [item for item in doc['items'] if item['content']['type'] == 'vector']
+                        self.assertEqual(shape['content']['fill'], color)
+                        self.assertEqual(shape.get('parent'), opened.get('placement', {}).get('item_id'))
+            edited = self.edit(doc, [dict(op='fill', id=shape['id'], paint=[0, 255, 0, 255])])
+            delivered = self.invoke(dict(command='document.export', document=edited, format='pdf'))
+            reader = Pdf(delivered)
+            self.assertNotIn('PageLabels', reader.catalog)
+            self.assertEqual(reader.paths()[0]['color'], [0, 1, 0])
+            self.assertEqual(self.read(data, 1, page_index=2)['code'], 'INVALID_REQUEST')
+        objects[1] = catalog + b' /PageLabels null >>'
+        self.assertNotIn('page_labels', self.read(pdf(objects))['source'])
+        for malformed in (b'42', b'<< /Kids 42 >>', b'<< /Kids [] /Nums [] >>'):
+            objects[1] = catalog + b' /PageLabels ' + malformed + b' >>'
+            self.assertEqual(self.read(pdf(objects), 1)['code'], 'INVALID_PDF')
+
     def test_catalog_producer_is_source_metadata(self):
         objects = page_objects(b'1 0 0 rg 2 3 8 5 re f')
         catalog = objects[1][:-2]

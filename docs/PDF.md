@@ -22,6 +22,13 @@ intersection of the crop and media boxes sets the canvas, including fractional
 dimensions, page rotation in quarter turns and physical `UserUnit` scaling.
 One document unit is one point. Omit `page_index` to open page zero.
 
+On source builds after v0.87.0, a PDF can use catalog page labels for
+navigation. Select its physical page by zero-based index, including when
+numbering restarts in the middle of the file. The import receipt reports
+`source.page_labels: "source_only"`. The label ranges stay in the original
+PDF. Page numbers painted into the artwork follow the normal drawing and
+text import rules. [PDF page indices and labels](https://pdfa.org/pdf-ux-page-labels/)
+
 Use `as_placement:true` to retain this viewport as one clipped frame when
 copying the artwork into another document. [Place a PDF page or EPS drawing](PAGE_PLACEMENT.md)
 

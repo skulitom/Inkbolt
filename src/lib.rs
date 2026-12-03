@@ -1409,6 +1409,7 @@ fn capability_report() -> Value {
     });
     capabilities["pdf"]["editable_import"] = json!({
         "command":"pdf.import","selection":"one_page_by_zero_based_index",
+        "catalog_page_labels":"source_only;physical_index_selects_artwork;reported_in_source.page_labels_and_losses",
         "print_boxes":"standalone_sheet_retains_in_viewport_trim_and_bleed_in_vector_canvas.print_boxes;placed_artwork_uses_receiving_sheet",
         "shading":{"operator":"sh","paint":["axial","concentric_radial_from_zero"],"spread":"pad_both_ends","color":"unremapped_DeviceRGB_with_exact_byte_stops","functions":["linear_unit_ramp","stitched_linear_intervals"],"mask_source":"normal_DeviceGray_luminosity_or_DeviceGray_or_unremapped_DeviceRGB_alpha","geometry":"current_clip_with_single_use_outlines_editable"},
         "registration":{"colorant":"All","alternate":"linear_DeviceCMYK_paper_to_full_on_each_channel","stroke_operators":["CS","SC","SCN","w","J","j","M","S","s"],"storage":"editable_centerline_width_cap_join_miter_and_tint;fill_or_stroke_color.registration","delivery":"reuse_page.pdf_options;document.prepress_addresses_every_prepared_plate","preview":"neutral_working_RGB","unsupported":["hairline","dashed_input","translucent_stroke","stroke_overprint","untagged_DeviceRGB_page_group_with_registration"]},
