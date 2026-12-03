@@ -31,6 +31,7 @@ for request in ({"command": "capabilities"}, {"command": "schema.lookup", "name"
 | Omitted runtime root | Default relative to workspace |
 | --- | --- |
 | `session_root` | `.inkbolt/sessions` |
+| `snapshot_root` for compact document creation and editing | `.inkbolt/snapshots` |
 | `asset_root`, image/sequence `store_root` | `.inkbolt/assets` |
 | `font_root`, font-import `store_root` | `.inkbolt/fonts` |
 | `output_root` | `.` |
@@ -127,13 +128,13 @@ SHA-256. Pass those values to a subsequent command to reopen that exact file.
 
 Both fields are required, with no extras. `file_path` follows workspace path rules; without a workspace it must be absolute. The file is read once with a 16 MiB bound. Its exact bytes must match the supplied hash before parsing. Changed bytes return `SOURCE_MISMATCH`; malformed JSON, duplicate keys, response envelopes and files containing another reference fail with `INVALID_DOCUMENT_FILE`. References never recursively open other files. The expanded request retains its separate 16 MiB limit, including both sides of a comparison.
 
-The file contains an ordinary editable snapshot and does not inherit a session's resource bindings. Supply resource roots explicitly or use workspace defaults. Read, inspect, edit and compare calls preserve the input file; edits return a new snapshot. Publish that result to a new filename. A file reference does not authorize replacement of an existing output. To recover a committed session creation after the source file changes or disappears, use `session.receipt` rather than changing the pin on the original request ID.
+The file contains an ordinary editable snapshot and does not inherit a session's resource bindings. Supply resource roots explicitly or use workspace defaults. Read, inspect, edit and compare calls preserve the input file; edits return a new snapshot. For a reference you can immediately reuse, request [compact snapshot output](AGENT_RESPONSES.md#keep-a-stateless-edit-as-a-snapshot-file). For a named delivery, publish to a new filename. A file reference does not authorize replacement of an existing output. To recover a committed session creation after the source file changes or disappears, use `session.receipt` rather than changing the pin on the original request ID.
 
 ## Interface and verification
 
 Both CLI and MCP use `request::execute` for JSON preparation, followed by the shared typed executor. Rust callers can use that JSON API with `Workspace` and `Control`, or continue using the unchanged inline-snapshot `Request` API. Request bytes and the expanded request are each bounded to 16 MiB. Cancellation/deadline context covers preparation and execution; database lock waits remain bounded. MCP preparation runs on the engine worker so the protocol reader can process ping and cancellation while a reference is being read.
 
-Command schemas from `schema.lookup` and both MCP catalogs describe the reference alternatives. Workspace lookups remove defaultable roots from required fields and report sizes after adjustment. Shared `document` type lookup and the legacy `schema` command still describe the inline Rust snapshot contract. Compact catalogs remain within their 96 KiB budget. Results default to their previous full shapes; [compact session responses](AGENT_RESPONSES.md) are explicit.
+Command schemas from `schema.lookup` and both MCP catalogs describe the reference alternatives. Workspace lookups remove defaultable roots from required fields and report sizes after adjustment. Shared `document` type lookup and the legacy `schema` command still describe the inline Rust snapshot contract. Compact catalogs remain within their 96 KiB budget. With no output options, results use their original full shapes. [Compact responses](AGENT_RESPONSES.md) return saved session or file references.
 
 `tests/test_agent_workspace.py` checks real CLI/MCP behavior: canonical defaults, no writes during discovery, historical pixels, independent comparison, create-only output, actual image/font stores, explicit root compatibility, strict reference failures, metadata preservation, link escapes, damaged revisions, resource-history rollback/repair and cancellation. `tests/test_document_files.py` checks independent byte hashes, file round trips, original pixels, source preservation, malformed/changed/recursive inputs, explicit resource roots, combined expansion limits and durable creation retries. This is scripted contract evidence, not a model-driven task benchmark. See [agent readiness](AGENT_READINESS.md) for remaining gates.
 

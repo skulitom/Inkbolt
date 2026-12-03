@@ -1,4 +1,4 @@
-# Compact session responses
+# Compact responses
 
 In v0.84.0, a successful full `session.receipt` reply contains the saved
 receipt in `result.receipt`. Source builds after v0.84.0 can emit the
@@ -44,7 +44,7 @@ Response mode is presentation only. It is removed before typed execution and dur
 
 The target is at most 8 KiB for ordinary compact result JSON. Long explicit resource paths can exceed that target; the adapter does not turn an already committed success into a size-limit error. The current implementation reduces returned bytes, while the engine still materializes its internal full result. It does not claim reduced storage or peak memory.
 
-Compact mode is currently limited to durable session results. A snapshot edit or import that has not been saved still returns its full document. Catalog mode (`--tools essentials|core|full`) is independent of response mode. MCP `response_format` chooses JSON, Markdown or the explicit preview transport; `response_mode` belongs to the engine arguments, including the inner `arguments` of `inkbolt_run`. See [paged inspection and preview transport](AGENT_INSPECTION.md) for bounded selected records and PNG payload references.
+Catalog mode (`--tools essentials|core|full`) is independent of response mode. MCP `response_format` chooses JSON, Markdown or the explicit preview transport; `response_mode` belongs to the engine arguments, including the inner `arguments` of `inkbolt_run`. See [paged inspection and preview transport](AGENT_INSPECTION.md) for bounded selected records and PNG payload references.
 
 `tests/test_compact_responses.py` checks a 65,536-pixel saved document, the 8 KiB ordinary receipt target, recovery of every original pixel, CLI/MCP parity, mixed-mode retries, historical references after later edits, named snapshots and rejection before mutation. `tests/session_retries.rs` checks expired creation retries and rejects optional nonfinite Rust values that would otherwise serialize like missing values. Default full responses continue through the existing suite. See [workspaces and input references](AGENT_WORKSPACE.md) and the [readiness plan](AGENT_READINESS.md).
 
@@ -88,3 +88,48 @@ under WSL2 the same comparison was 73,301 versus 1,339 bytes. The one-entry
 page itself was 431 bytes on both hosts. The full and paged receipts matched
 the saved originals for revisions 0, 4 and 8 at 1, 32 and 256 rectangles on
 each host. With one rectangle, the full lookup took fewer bytes and one call.
+
+## Keep a stateless edit as a snapshot file
+
+On source builds after v0.88.1, pass `response_mode:"compact"` to
+`document.create` or `document.edit` in a workspace. Inkbolt saves the
+editable JSON in `.inkbolt/snapshots/<sha256>.json`. Pass the returned
+`document_ref` directly to the next edit, render, transfer or publication.
+
+```json
+{"command":"document.create","id":"poster","kind":"vector","width":640,"height":480,"response_mode":"compact"}
+```
+
+For example, use the reference returned above to add a group.
+
+```python
+request = {
+    "command": "document.edit",
+    "document": created["document_ref"],
+    "expected_revision": created["revision"],
+    "operations": [{"op": "add", "item": {"id": "artwork", "content": {"type": "group"}}}],
+    "response_mode": "compact",
+}
+```
+
+The result includes the new revision, canvas and item counts, snapshot byte
+length and an ordered change list with each operation's index, action and
+item ID. If the list reaches the ordinary 8 KiB response budget,
+`changes_truncated` is true and `change_count` gives the total. The saved
+snapshot includes every edit. Request full output to obtain per-operation
+details. Files contain the artwork. Supply any external asset and font roots
+to subsequent calls, or use the same workspace defaults.
+
+To choose the directory, supply `snapshot_root` on creation or editing.
+This selects compact output by default and requires an existing directory.
+Outside a workspace the path must be absolute. With neither output option
+the commands return the original inline result. A repeated edit checks the
+existing file's content before returning its reference. An occupied digest
+filename with different content returns `SOURCE_MISMATCH`. A snapshot must
+fit the 16 MiB expanded input budget for reopening.
+
+For one 256 × 256 raster edit, the Windows CLI's full result occupied
+524,739 bytes and its compact result occupied 617 bytes. Linux reopened
+the file with its SHA-256 and a workspace-relative path, moved the pixel
+layer and saved revision 2. Windows reopened that file and reproduced all
+65,536 expected pixels. Both earlier snapshot hashes were also verified.

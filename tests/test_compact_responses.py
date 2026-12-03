@@ -1,6 +1,9 @@
 """Compact results retain recoverable state and leave durable retry identity unchanged."""
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
+from pathlib import Path
 import subprocess
 import unittest
 
@@ -14,6 +17,85 @@ class CompactResponseTests(unittest.TestCase):
     document = workspace.AgentWorkspaceTests.document
     save = workspace.AgentWorkspaceTests.save
     ref = workspace.AgentWorkspaceTests.ref
+
+    def test_stateless_references_chain_between_cli_and_mcp(self):
+        create = dict(id='study', kind='raster', width=256, height=256)
+        full = self.cli('document.create', **create)
+        self.assertFalse((self.root / '.inkbolt').exists())
+        first = self.cli('document.create', **create, response_mode='compact')
+        ref = first['document_ref']
+        file = Path(ref['file_path'])
+        self.assertEqual(hashlib.sha256(file.read_bytes()).hexdigest(), ref['sha256'])
+        self.assertEqual(json.loads(file.read_bytes()), full)
+        self.assertEqual((first['revision'], first['changes']), (0, []))
+        pixels = '153281ff' * 65536
+        item = dict(id='layer', content=dict(type='raster', width=256, height=256, rgba_hex=pixels))
+        edit = dict(document=ref, expected_revision=0, operations=[dict(op='add', item=item)])
+        with closing(Client(('--tools', 'core'), workspace=self.root)) as client:
+            client.initialize()
+            advertised = {tool['name']: tool for tool in workspace.catalog(client)}
+            for name in ['inkbolt_document_create', 'inkbolt_document_edit']:
+                self.assertFalse(advertised[name]['annotations']['readOnlyHint'])
+                self.assertIn('snapshot_root', advertised[name]['inputSchema']['properties'])
+            updated = client.success('document.edit', **edit, response_mode='compact')
+            self.assertEqual(client.tool('run', command='document.validate', arguments=dict(document=updated['document_ref']))['structuredContent']['result'],
+                             self.cli('document.edit', **edit)['document'])
+        self.assertEqual((updated['from_revision'], updated['revision']), (0, 1))
+        self.assertEqual(updated['change_count'], 1)
+        self.assertEqual(updated['changes'][0]['id'], 'layer')
+        self.assertFalse(updated['changes_truncated'])
+        self.assertLessEqual(len(json.dumps(updated).encode()), 8192)
+        self.assertGreater(updated['snapshot_bytes'], len(pixels))
+        self.assertEqual(self.cli('document.render', document=updated['document_ref'])['data'], pixels)
+        self.assertEqual(self.cli('document.validate', document=ref), full)
+        self.assertFalse((self.root / '.inkbolt/sessions').exists())
+
+    def test_stateless_retries_share_exact_files_and_reject_changed_bytes(self):
+        args = dict(id='study', kind='vector', width=3, height=4, snapshot_root=str(self.root))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: self.cli('document.create', scoped=False, **args), range(4)))
+        self.assertEqual(results, [results[0]] * 4)
+        path = Path(results[0]['document_ref']['file_path'])
+        stat = path.stat()
+        scoped = self.cli('document.create', **args)
+        self.assertEqual(scoped['document_ref']['sha256'], results[0]['document_ref']['sha256'])
+        self.assertTrue(Path(scoped['document_ref']['file_path']).samefile(path))
+        self.assertEqual(path.stat().st_mtime_ns, stat.st_mtime_ns)
+        self.assertEqual(list(self.root.iterdir()), [path])
+        saved = bytearray(path.read_bytes())
+        saved[0] ^= 1
+        path.write_bytes(saved)
+        self.cli('document.create', **args, error='SOURCE_MISMATCH')
+        self.assertEqual(path.read_bytes(), saved)
+
+    def test_stateless_invalid_outputs_and_failed_edits_leave_no_snapshot(self):
+        create = dict(id='study', kind='vector', width=4, height=4)
+        self.cli('document.create', scoped=False, **create, response_mode='compact', error='INVALID_REQUEST')
+        self.cli('document.create', scoped=False, **create, snapshot_root='relative', error='INVALID_PATH')
+        self.cli('document.create', **create, snapshot_root='missing', error='IO_ERROR')
+        self.cli('document.create', **create, snapshot_root='.', response_mode='full', error='INVALID_REQUEST')
+        self.cli('document.create', **create, snapshot_root=None, error='INVALID_REQUEST')
+        self.cli('document.create', **create, snapshot_root='..', error='INVALID_PATH')
+        doc = self.document()
+        self.cli('document.validate', document=doc, snapshot_root='.', error='INVALID_REQUEST')
+        ops = [dict(op='remove', id='absent')]
+        self.cli('document.edit', document=doc, expected_revision=1, operations=ops,
+                 response_mode='compact', error='REVISION_CONFLICT')
+        self.cli('document.edit', document=doc, expected_revision=0, operations=ops,
+                 response_mode='compact', control=dict(timeout_ms=0), error='TIMEOUT')
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_stateless_receipt_bounds_long_change_lists_and_keeps_all_edits(self):
+        rows = ['shape-' + 'a' * 110 + str(index) for index in range(64)]
+        ops = [dict(op='add', item=dict(id=name, content=dict(type='group'))) for name in rows]
+        receipt = self.cli('document.edit', document=self.document(), expected_revision=0,
+                           operations=ops, snapshot_root='.')
+        self.assertEqual(receipt['change_count'], len(ops))
+        self.assertTrue(receipt['changes_truncated'])
+        self.assertLessEqual(len(json.dumps(receipt, separators=(',', ':')).encode()), 8192)
+        self.assertEqual([c['id'] for c in receipt['changes']], rows[:len(receipt['changes'])])
+        saved = self.cli('document.validate', document=receipt['document_ref'])
+        self.assertEqual([item['id'] for item in saved['items']], rows)
 
     def test_large_snapshot_is_recoverable_with_small_receipts(self):
         doc = self.cli('document.create', id='pixels', kind='raster', width=256, height=256)

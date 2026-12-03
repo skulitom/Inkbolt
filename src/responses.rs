@@ -5,10 +5,13 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 mod review;
+mod snapshot;
 pub use review::ReviewOutput;
 
 pub use crate::limits::responses::COMPACT_TARGET_BYTES;
 pub const COMMANDS: &[&str] = &[
+    "document.create",
+    "document.edit",
     "session.create",
     "session.continue",
     "session.read",
@@ -26,12 +29,16 @@ pub enum Mode {
     ReceiptOnly,
 }
 
-pub(crate) fn take(value: &mut Value) -> Result<Mode, Error> {
+fn take_mode(value: &mut Value) -> Result<Mode, Error> {
     let Some(object) = value.as_object_mut() else {
         return Ok(Mode::Full);
     };
     let Some(mode) = object.remove("response_mode") else {
-        return Ok(Mode::Full);
+        return Ok(if object.contains_key("snapshot_root") {
+            Mode::Compact
+        } else {
+            Mode::Full
+        });
     };
     let Some(command) = object
         .get("command")
@@ -40,7 +47,7 @@ pub(crate) fn take(value: &mut Value) -> Result<Mode, Error> {
     else {
         return Err(Error::new(
             "INVALID_REQUEST",
-            "response_mode is supported by session.create, session.continue, session.read, session.apply, session.apply_proposal and session.receipt",
+            "Use response_mode on document.create, document.edit or a supported session command",
         ));
     };
     let receipt_lookup = command == "session.receipt";
@@ -62,6 +69,9 @@ pub(crate) fn describe(command: &str, schema: &mut Value) {
     }
     if command == "session.receipt" {
         schema["properties"]["response_mode"] = json!({"type":"string","enum":["full","receipt_only","compact"],"default":"full","description":"Use receipt_only to return the original complete receipt object, including changes, without the artwork. Full also returns the historical document and current head. Compact returns references and summaries."});
+    } else if snapshot::supports(command) {
+        schema["properties"]["response_mode"] = json!({"type":"string","enum":["full","compact"],"description":"Compact saves the result and returns a hashed document_ref, summary and changes. Full returns the original result. Supplying snapshot_root selects compact by default."});
+        schema["properties"]["snapshot_root"] = json!({"type":"string","description":"Existing directory for compact snapshot files. Defaults to .inkbolt/snapshots inside a workspace. Outside a workspace supply an absolute directory."});
     } else if COMMANDS.contains(&command) {
         schema["properties"]["response_mode"] = json!({"type":"string","enum":["full","compact"],"default":"full","description":"Compact returns pinned document/receipt references and summaries, omitting snapshot pixels, receipt changes and the snapshot list. Full preserves the original response. Presentation does not change durable retry identity."});
     }
@@ -103,14 +113,18 @@ fn target(request: &Request) -> Option<(PathBuf, String)> {
     }
 }
 
+fn document_summary(document: &Value) -> Value {
+    json!({"id":document["id"],"kind":document["kind"],"width":document["width"],"height":document["height"],
+            "item_count":document["items"].as_array().map_or(0, Vec::len),
+            "asset_count":document["assets"].as_object().map_or(0, serde_json::Map::len),
+            "font_count":document["fonts"].as_object().map_or(0, serde_json::Map::len)})
+}
+
 fn compact(result: Value, root: PathBuf, session_id: String) -> Value {
     let document = &result["document"];
     let mut summary = json!({"response_mode":"compact",
         "document_ref":{"session_root":root,"session_id":session_id,"revision":document["revision"]},
-        "document_summary":{"id":document["id"],"kind":document["kind"],"width":document["width"],"height":document["height"],
-            "item_count":document["items"].as_array().map_or(0, Vec::len),
-            "asset_count":document["assets"].as_object().map_or(0, serde_json::Map::len),
-            "font_count":document["fonts"].as_object().map_or(0, serde_json::Map::len)},
+        "document_summary":document_summary(document),
         "omitted":["document"]});
     for key in [
         "session_id",
@@ -151,15 +165,38 @@ fn compact(result: Value, root: PathBuf, session_id: String) -> Value {
     summary
 }
 
-pub(crate) fn execute(
-    request: Request,
-    context: &Control,
-    mode: Mode,
-    review: Option<ReviewOutput>,
-) -> Result<Value, Error> {
-    if let Some(output) = review {
-        return output.publish(request, context);
+pub(crate) enum Output {
+    Mode(Mode),
+    Review(ReviewOutput),
+    Snapshot(snapshot::Output),
+}
+
+impl Output {
+    pub(crate) fn take(
+        value: &mut Value,
+        workspace: Option<&crate::workspace::Workspace>,
+    ) -> Result<Self, Error> {
+        let mode = take_mode(value)?;
+        let output = snapshot::Output::take(value, mode, workspace)?;
+        if let Some(review) = ReviewOutput::take(value, workspace)? {
+            return Ok(Self::Review(review));
+        }
+        Ok(match output {
+            Some(output) => Self::Snapshot(output),
+            None => Self::Mode(mode),
+        })
     }
+
+    pub(crate) fn execute(self, request: Request, context: &Control) -> Result<Value, Error> {
+        match self {
+            Self::Snapshot(output) => output.publish(request, context),
+            Self::Review(output) => output.publish(request, context),
+            Self::Mode(mode) => execute(request, context, mode),
+        }
+    }
+}
+
+fn execute(request: Request, context: &Control, mode: Mode) -> Result<Value, Error> {
     let target = if mode == Mode::Compact {
         Some(target(&request).ok_or_else(|| {
             Error::new(

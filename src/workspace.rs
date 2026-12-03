@@ -18,6 +18,7 @@ fn invalid(message: &str) -> Error {
 fn relative_default(field: &str, command: &str) -> Option<&'static str> {
     Some(match field {
         "session_root" => ".inkbolt/sessions",
+        "snapshot_root" => ".inkbolt/snapshots",
         "receipt_root" => ".inkbolt/publications",
         "job_root" => ".inkbolt/jobs",
         "asset_root" => ".inkbolt/assets",
@@ -34,6 +35,7 @@ pub fn default_paths() -> Value {
     let mut defaults = serde_json::Map::new();
     for field in [
         "session_root",
+        "snapshot_root",
         "receipt_root",
         "job_root",
         "asset_root",

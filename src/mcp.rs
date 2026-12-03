@@ -274,7 +274,7 @@ fn description(command: &str) -> String {
             "Get the complete 167-checkpoint implementation registry with acceptance and executable evidence; research completion is separate."
         }
         "document.create" => {
-            "Create an empty editable vector or raster sRGB document. Returns a snapshot; does not save a file."
+            "Create an empty editable vector or raster sRGB document. Request compact output for a saved snapshot file reference."
         }
         "document.validate" => {
             "Validate and normalize a supplied snapshot. Does not resolve external resource bytes or change files."
@@ -298,7 +298,7 @@ fn description(command: &str) -> String {
             "Inspect an explicit list of item IDs without persistent selection state. Use returned IDs in atomic edit operations."
         }
         "document.edit" => {
-            return format!("Apply 1..{} typed operations atomically to a snapshot at expected_revision. Use add_svg to insert editable SVG fragments or documents. Discover supported operations with schema.lookup name operation and select a variant for its fields. Returns an editable snapshot and ordered changes; validates locks, resources and the complete batch. Leaves files unchanged.", crate::limits::edit::MAX_OPERATIONS);
+            return format!("Apply 1..{} typed operations atomically to a snapshot at expected_revision. Use add_svg to insert editable SVG fragments or documents. Discover supported operations with schema.lookup name operation and select a variant for its fields. Returns an editable snapshot and ordered changes. Request compact output for a saved snapshot file reference.", crate::limits::edit::MAX_OPERATIONS);
         }
         "document.render" => {
             "Render a bounded snapshot into straight RGBA8 hex pixels. Supply asset_root and font_root when stored resources are referenced."
@@ -504,6 +504,8 @@ pub fn catalog_in_workspace(
                 | "session.dry_run"
                 | "session.apply_proposal"
                 | "session.publish"
+                | "document.create"
+                | "document.edit"
                 | "document.publish"
                 | "publication.recover"
                 | "job.start"

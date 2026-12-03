@@ -26,7 +26,7 @@ inside the declared object before retrying. See
 
 Use an explicit [workspace](AGENT_WORKSPACE.md) for default resource/session roots and relative runtime paths. Top-level snapshot inputs also accept exact saved revision references; the same JSON preparation and typed execution serve CLI and MCP.
 
-Snapshot file references require a path and exact byte hash from create-only publication. Durable session commands accept optional [compact responses](AGENT_RESPONSES.md), retaining pinned recovery references while omitting repeated snapshot bodies. Full responses remain the default.
+Snapshot file references require a path and exact byte hash from create-only publication. Durable session commands accept optional [compact responses](AGENT_RESPONSES.md), retaining pinned recovery references while omitting repeated snapshot bodies. For stateless creation or editing, request a [hashed snapshot file and change summary](AGENT_RESPONSES.md#keep-a-stateless-edit-as-a-snapshot-file). With no output options, callers receive full responses.
 
 Use `document.inspect.page` for content-bound pages of selected fields, resource inventories and path anchors. MCP `response_format:"preview"` sends image bytes once with explicit references and preserves all metadata. See [inspection and preview delivery](AGENT_INSPECTION.md).
 

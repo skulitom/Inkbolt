@@ -297,8 +297,7 @@ pub fn execute(
             ),
         ));
     }
-    let response_mode = crate::responses::take(&mut value)?;
-    let review = crate::responses::ReviewOutput::take(&mut value, workspace)?;
+    let output = crate::responses::Output::take(&mut value, workspace)?;
     let command = value
         .get("command")
         .and_then(Value::as_str)
@@ -317,7 +316,7 @@ pub fn execute(
         let command = (command.len() <= crate::limits::schema::MAX_SELECTOR_BYTES)
             .then(|| command.to_owned());
         let request = diagnostics::decode(value, command.as_deref())?;
-        return crate::responses::execute(request, context, response_mode, review);
+        return output.execute(request, context);
     }
     let argument_schema =
         schema::request_variant(command).ok_or_else(diagnostics::unknown_command)?;
@@ -387,7 +386,7 @@ pub fn execute(
         return Err(expanded_request_too_large());
     }
     let request = diagnostics::decode(value, Some(&command))?;
-    let mut result = crate::responses::execute(request, &context, response_mode, review)?;
+    let mut result = output.execute(request, &context)?;
     if let Some(w) = workspace
         && command == "capabilities"
     {
