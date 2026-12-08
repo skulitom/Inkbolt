@@ -624,6 +624,19 @@ impl<'a> Drawing<'a> {
                 "CMYK colors on a calibrated RGB page require an explicit source profile",
             ));
         }
+        if self.blend_profile.is_some()
+            && let Some(crate::paint::Paint::Named(r)) = paint
+            && matches!(
+                self.swatches[&r.swatch].definition,
+                crate::swatches::Definition::Spot {
+                    alternate: crate::swatches::Process::Srgb { .. }
+                }
+            )
+        {
+            return Err(unsupported(
+                "A DeviceRGB spot alternate in a calibrated RGB group requires an explicit DefaultRGB profile",
+            ));
+        }
         let registration = matches!(paint, Some(crate::paint::Paint::Registration(_)));
         self.used_registration |= registration;
         if blend != BlendMode::Normal
@@ -631,13 +644,17 @@ impl<'a> Drawing<'a> {
         {
             self.first_registration_blend_conflict.get_or_insert(loc);
         }
+        // A shading declares its own color space independently of the
+        // current path color. The shading reader admits only RGB on the page.
         let native_rgb = self.cmyk_page_group
             && self.blend_profile.is_none()
-            && matches!(space, color::FillSpace::Rgb)
-            && matches!(
-                paint,
-                Some(crate::paint::Paint::Solid(_) | crate::paint::Paint::Precise(_))
-            );
+            && match paint {
+                Some(crate::paint::Paint::Field(_)) => true,
+                Some(crate::paint::Paint::Solid(_) | crate::paint::Paint::Precise(_)) => {
+                    matches!(space, color::FillSpace::Rgb)
+                }
+                _ => false,
+            };
         self.device_rgb_on_cmyk |= native_rgb;
         let native_compatible = if registration || native_rgb {
             true

@@ -304,7 +304,13 @@ function. An explicit constant interval after the ramp retains its own
 right-edge color, which can be edited independently of the preceding stop.
 
 Each stop must have exact eight-bit components. An uncalibrated gradient
-can use unremapped DeviceRGB. In a calibrated RGB group, the shading's
+can use unremapped DeviceRGB, including on a DeviceCMYK sheet. The
+shading selects its own color space even if the preceding path used
+process ink. Keep normal blending and overprint off. A single unmasked
+top-level gradient with opaque stops can carry a uniform fade directly
+on the shading, avoiding an extra group on the CMYK sheet.
+
+In a calibrated RGB group, the shading's
 `DefaultRGB` must identify Inkbolt's exact working sRGB profile. The
 group can have a different RGB blending profile. The paint must use
 relative colorimetric intent and PDF 2.0 black-point compensation set to
@@ -326,8 +332,9 @@ at 72, 144 and 288 dpi (36 comparisons).
 
 ### Repeated saves of clipped gradients
 
-Windows and Linux reopened and exported **245 of 256** synthetic archive
-pages. The standard profile handled 197 and `large_vector` added 48. Of the
+At the clipped-gradient milestone, Windows and Linux reopened and exported
+245 of 256 synthetic archive pages. [Two more print sheets now reopen](#editing-spot-inks-with-rgb-or-lab-alternates).
+Of the
 234 earlier deliveries, 207 stayed byte-identical. The other 27 and the
 11 newly admitted pages completed five saves on both platforms. Every
 second through fifth delivery was byte-identical for its page. Previously,
@@ -454,8 +461,9 @@ returned the same font descriptor as a direct CLI call.
 Source builds after v0.85.1 can reopen a page made of opaque DeviceCMYK and
 named spot fills. Each distinct process color becomes a swatch with its four
 original components. A spot swatch carries its original PDF plate name in
-`pdf_colorant`, its full-strength CMYK alternate and a separate tint on each
-paint. When replacing a spot declaration with the `swatch` operation, keep
+`pdf_colorant`, its full-strength alternate color and a separate tint on each
+paint. Supported alternates include DeviceCMYK, [DeviceRGB and D50 Lab](#editing-spot-inks-with-rgb-or-lab-alternates)
+and [embedded profiles](#editing-a-spot-tint-with-a-profiled-alternate). When replacing a spot declaration with the `swatch` operation, keep
 its `pdf_colorant` to retain the plate name. A swatch edit changes every path
 using that ink. A `fill` edit can
 change the tint of a single path. To deliver the revised print page, use
@@ -485,7 +493,8 @@ With overprint enabled, mode 0 becomes `preserve` and mode 1 becomes
 `preserve_nonzero`. A saved graphics state restores the flag and mode
 independently. Edit the path's named fill to change its overprint policy,
 then export with `pdf_options.color` set to `native_inks`. On a DeviceCMYK
-page, a named spot with a DeviceCMYK alternate or a path with explicit
+page, a named spot with a DeviceCMYK, unremapped DeviceRGB or D50 Lab
+alternate or a path with explicit
 process plates can also overprint at partial opacity and inside isolated or
 faded forms. Ordinary DeviceCMYK overprint still requires the opaque path
 and unfaded context above. Overprint on a group as a whole, an image or
@@ -635,6 +644,40 @@ PDF from each agent's delivered snapshot. These four attempts record two
 completed workflows. The scripted acceptance and agent trial report SHA-256
 values are `34a49cfe7212724247866723baba9becbe0b0e0b2f91d48c3ac3c5d3151c20aa`
 and `2250fc9fa5edcf7bcc1f7bfe86d0c45d9828690240ea1e69f88f70651dee34ae`.
+
+### Editing spot inks with RGB or Lab alternates
+
+A named Separation can use a linear type 2 function from paper to its
+full-strength alternate. For DeviceRGB, paper is `[1,1,1]`. The importer
+honors the local `DefaultRGB` profile. Without one, it keeps the channel
+values as encoded sRGB on uncalibrated sheets. A calibrated RGB group
+requires an explicit mapping.
+
+For Lab, paper is `[100,0,0]`. The supported white point is
+`[0.9642,1,0.8249]`, the black point is zero and both signed channels
+must declare the range −128 to 127. A different color space, a nonlinear
+curve or a function range that clips the colors receives an error.
+Change the path's `fill.tint` to alter coverage and keep the shared swatch
+and its `pdf_colorant`. Reuse the import receipt's `page.pdf_options`.
+
+Windows and Linux delivered **247 of 256** archive pages, 199 with the
+standard profile and 48 more with `large_vector`. The previous 245 deliveries
+kept their bytes. A spot-ink sheet and a gradient over process ink both
+completed 20 saves. At saves 1, 5 and 20, the originals and deliveries
+matched in 54 RGB, 18 RGBA and 81 individual plate comparisons at 72, 144
+and 288 dpi. Nine pages remain outside the contract. Three use unsupported
+mask blends, two need higher-precision gradient stops, two exceed the
+hierarchy limit, one exceeds the path limit and one exceeds the canvas limit.
+
+A second check changed one tint from 0.375 to 0.8125 on four sheets
+covering both alternate spaces with and without translucent overprint.
+A fifth changed a faded gradient endpoint from blue to green. Each revised
+PDF stayed byte-identical through 20 saves on both platforms. Against
+independently authored target sheets, MuPDF, Poppler and Ghostscript
+matched all 135 RGB comparisons. MuPDF matched all 45 RGBA comparisons
+and Ghostscript matched all 216 individual plate comparisons. The plate
+references declare color spaces on the page because the tested reader
+omitted the spot plate when it inherited those resources from the page tree.
 
 ### Editing a spot tint with a profiled alternate
 

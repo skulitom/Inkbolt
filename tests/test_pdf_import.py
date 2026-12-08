@@ -1157,6 +1157,112 @@ class EditablePdfPage(unittest.TestCase):
             objects[1] = catalog + b' /Info ' + info + b' >>'
             self.assertIn(self.read(pdf(objects), 1)['code'], ('INVALID_PDF', 'UNSUPPORTED'))
 
+    def test_rgb_and_lab_spot_tints_keep_their_alternate_and_plate(self):
+        from test_ink_delivery_cli import painted
+        group = b'/Group << /S /Transparency /CS /DeviceCMYK /I true >>'
+        lab = b'[/Lab << /WhitePoint [.9642 1 .8249] /BlackPoint [0 0 0] /Range [-128 127 -128 127] >>]'
+        for space, base, paper, ink, limits in [
+            ('srgb', b'/DeviceRGB', [1,1,1], [.125,.625,.875], [0,1,0,1,0,1]),
+            ('lab', lab, [100,0,0], [64.125,-37.25,51.875], [0,100,-128,127,-128,127]),
+        ]:
+            with self.subTest(space=space):
+                resources = b'<< /ColorSpace << /Sun [/Separation /Lake#20Blue '+base+b' 5 0 R] >> >>'
+                table = page_objects(b'/Sun cs 0 0 16 40 re f .375 scn 16 0 16 40 re f 0 scn 32 0 16 40 re f',
+                                     fields=group, resources=resources)
+                def operands(values):
+                    return b'['+b' '.join(str(v).encode() for v in values)+b']'
+                table[5] = (b'<< /FunctionType 2 /Domain [0 1] /Range '+operands(limits)+
+                            b' /C0 '+operands(paper)+b' /C1 '+operands(ink)+b' /N 1 >>')
+                opened = self.read(pdf(table))
+                doc = opened['document']
+                key, = doc['swatches']
+                spot = doc['swatches'][key]
+                self.assertEqual(spot['pdf_colorant'], 'Lake Blue')
+                self.assertEqual(spot['definition']['alternate'], dict(space=space, components=ink))
+                paths = [i for i in doc['items'] if i['content']['type'] == 'vector']
+                self.assertEqual([i['content']['fill']['tint'] for i in paths], [1,.375,0])
+                edited = self.edit(doc, [dict(op='fill', id=paths[1]['id'], paint=dict(swatch=key,tint=.8125))])
+                reader = Pdf(self.invoke(dict(command='document.export', document=edited, format='pdf',
+                                              pdf_options=opened['page']['pdf_options'])))
+                paints = painted(reader)
+                self.assertEqual([p['values'] for p in paints], [[1],[.8125],[0]])
+                for paint in paints:
+                    sep = paint['space']
+                    self.assertEqual(sep[:2], ['Separation','Lake#20Blue'])
+                    if space == 'lab':
+                        self.assertEqual(sep[2], ['Lab', dict(WhitePoint=[.9642,1,.8249], Range=limits[2:])])
+                    else:
+                        self.assertEqual(sep[2], 'DeviceRGB')
+                    func = reader.get(sep[3])
+                    self.assertEqual((func['C0'],func['C1'],func['N']), (paper,ink,1))
+                saved = self.read(reader.data)['document']
+                self.assertEqual(saved['swatches'], doc['swatches'])
+                self.assertEqual([i['content']['fill']['tint'] for i in saved['items']
+                                  if i['content']['type'] == 'vector'], [1,.8125,0])
+
+    def test_spot_alternates_reject_unrepresented_ranges_and_white_points(self):
+        rgb = b'/DeviceRGB'
+        lab = b'[/Lab << /WhitePoint [.9642 1 .8249] /Range [-128 127 -128 127] >>]'
+        ramp = b'<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [.25 .5 .75] /N 1 >>'
+        physical = ramp.replace(b'[1 1 1]',b'[100 0 0]').replace(b'[.25 .5 .75]',b'[75 -25 40]')
+        for base, function in [
+            (rgb, ramp.replace(b'[1 1 1]', b'[0 1 1]')), (rgb, ramp.replace(b'.25',b'1.25')),
+            (rgb, ramp.replace(b'/N 1',b'/N 2')), (rgb, physical), (lab, ramp),
+            (lab, physical.replace(b'-25',b'-129')), (lab, physical.replace(b'40',b'128')),
+            (lab, physical.replace(b'75',b'101')),
+            (lab, physical.replace(b'/N 1', b'/N 1 /Range [0 1 0 1 0 1]')),
+            (lab.replace(b'.9642',b'.95'),physical),
+            (lab.replace(b'/Range',b'/BlackPoint [0 .1 0] /Range'),physical),
+            (lab.replace(b'/Range [-128 127 -128 127]',b''),physical),
+            (lab.replace(b'-128',b'-100'),physical),
+        ]:
+            with self.subTest(base=base, function=function):
+                table = page_objects(b'/Ink cs 0 0 3 3 re f',
+                                     resources=b'<< /ColorSpace << /Ink [/Separation /Lake '+base+b' 5 0 R] >> >>')
+                table[5] = function
+                error = self.read(pdf(table),1)
+                self.assertEqual((error['code'],error['details']['object']), ('UNSUPPORTED',4))
+
+    def test_rgb_shading_on_cmyk_sheet_is_independent_of_current_fill_space(self):
+        from copy import deepcopy
+        group = b'/Group << /S /Transparency /CS /DeviceCMYK /I true >>'
+        for state in (b'/ca .5', b'/op true', b'/BM /Multiply'):
+            resources = b'<< /Shading << /G 5 0 R >> /ExtGState << /Style << '+state+b' >> >> >>'
+            table = page_objects(b'0 .5 0 .125 k 0 0 48 40 re f /Style gs /G sh', fields=group, resources=resources)
+            table[5] = (b'<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 48 0] /Extend [true true] '
+                        b'/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>')
+            if state != b'/ca .5':
+                self.assertEqual(self.read(pdf(table),1)['code'], 'UNSUPPORTED')
+                continue
+            result = self.read(pdf(table))
+            self.assertTrue(result['page']['device_rgb_in_cmyk_group'])
+            doc = result['document']
+            gradient, = [i for i in doc['items'] if 'stops' in i['content'].get('fill',{})]
+            fill = deepcopy(gradient['content']['fill'])
+            fill['stops'][1]['color'] = [0,255,0,255]
+            edited = self.edit(doc,[dict(op='fill',id=gradient['id'],paint=fill)])
+            reader = Pdf(self.invoke(dict(command='document.export', document=edited,format='pdf',
+                                          pdf_options=result['page']['pdf_options'])))
+            self.assertEqual(reader.pages[0]['Group']['CS'], 'DeviceCMYK')
+            shade, = [o for o in reader.objects.values() if isinstance(o,dict) and 'ShadingType' in o]
+            self.assertEqual((shade['ColorSpace'],reader.get(shade['Function'])['C1']), ('DeviceRGB',[0,1,0]))
+            reopened = self.read(reader.data)['document']
+            self.assertEqual(reopened['swatches'],doc['swatches'])
+            new, = [i for i in reopened['items'] if 'stops' in i['content'].get('fill',{})]
+            self.assertEqual(new['content']['fill']['stops'],fill['stops'])
+            self.assertEqual(new['opacity'],.5)
+            self.assertIsNone(new.get('parent'))
+            from test_pdf_blends_cli import pymupdf
+            if pymupdf:
+                def render(data):
+                    with pymupdf.open(stream=data,filetype='pdf') as page:
+                        return page[0].get_pixmap(dpi=144,alpha=True).samples
+                original = render(pdf(table))
+                table[5] = table[5].replace(b'/C1 [0 0 1]',b'/C1 [0 1 0]')
+                expected = render(pdf(table))
+                self.assertNotEqual(original,expected)
+                self.assertEqual(render(reader.data),expected)
+
     def test_print_fills_survive_edits_and_native_delivery(self):
         ramp = b'<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [.25 .5 0 .125] /N 1 >>'
         plate = b'Ink#20#23#2F#C3#A9'

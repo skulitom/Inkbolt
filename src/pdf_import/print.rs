@@ -205,22 +205,63 @@ pub(super) fn separation(
             .spot(plate, &profile, components, &mut drawing.swatches)
             .map(color::FillSpace::ProfiledSpot);
     }
-    if !base.named(b"DeviceCMYK") {
+    let alternate = if base.named(b"DeviceRGB") {
+        // A scoped DefaultRGB was resolved above. For an untagged
+        // alternate keep the operands under the caller's sRGB policy.
+        Process::Srgb {
+            components: tint_ramp(pdf, function, [1.; 3], remaining, control)?,
+        }
+    } else if base.named(b"DeviceCMYK") {
+        cmyk(tint_ramp(pdf, function, [0.; 4], remaining, control)?)
+    } else if let Value::Array(parts) = base
+        && let [family, params] = parts.as_slice()
+        && pdf.resolve(family)?.named(b"Lab")
+    {
+        // Preserve the physical Lab coordinates. A different reference white
+        // or component range cannot be expressed by the native swatch.
+        let params = pdf.resolve(params)?.dict()?;
+        allowed(params, &[b"WhitePoint", b"BlackPoint", b"Range"])?;
+        if numbers::<3>(pdf, field(params, b"WhitePoint")?)? != [0.9642, 1., 0.8249]
+            || params
+                .get(b"BlackPoint".as_slice())
+                .map(|v| numbers::<3>(pdf, v))
+                .transpose()?
+                .unwrap_or_default()
+                != [0.; 3]
+            || params
+                .get(b"Range".as_slice())
+                .map(|v| numbers::<4>(pdf, v))
+                .transpose()?
+                != Some([-128., 127., -128., 127.])
+        {
+            return Err(unsupported(
+                "PDF Lab spot alternates require D50 white, zero black and signed -128 to 127 channels",
+            ));
+        }
+        Process::Lab {
+            components: tint_ramp_in_ranges(
+                pdf,
+                function,
+                [100., 0., 0.],
+                [[0., 100.], [-128., 127.], [-128., 127.]],
+                remaining,
+                control,
+            )?,
+            preview_srgb: None,
+        }
+    } else {
         return Err(unsupported(
-            "Expected a named spot with a DeviceCMYK or supported ICCBased alternate",
+            "Expected a named spot with a DeviceRGB, DeviceCMYK, D50 Lab or supported ICCBased alternate",
         ));
-    }
+    };
     let id = spot_id(plate);
-    let components = tint_ramp(pdf, function, [0.; 4], remaining, control)?;
     declare(
         &mut drawing.swatches,
         &id,
         Swatch {
             name: plate.into(),
             pdf_colorant: Some(plate.into()),
-            definition: Definition::Spot {
-                alternate: cmyk(components),
-            },
+            definition: Definition::Spot { alternate },
         },
     )?;
     Ok(color::FillSpace::Spot(id))
@@ -230,6 +271,17 @@ fn tint_ramp<const N: usize>(
     pdf: &Container,
     function: &Value,
     paper: [f64; N],
+    remaining: &mut usize,
+    control: &Control,
+) -> Result<[f64; N], Error> {
+    tint_ramp_in_ranges(pdf, function, paper, [[0., 1.]; N], remaining, control)
+}
+
+fn tint_ramp_in_ranges<const N: usize>(
+    pdf: &Container,
+    function: &Value,
+    paper: [f64; N],
+    ranges: [[f64; 2]; N],
     remaining: &mut usize,
     control: &Control,
 ) -> Result<[f64; N], Error> {
@@ -255,8 +307,10 @@ fn tint_ramp<const N: usize>(
             ));
         }
         for (i, v) in values.iter().enumerate() {
-            if number(pdf.resolve(v)?)? != (i % 2) as f64 {
-                return Err(unsupported("PDF spot tint requires unit output ranges"));
+            if number(pdf.resolve(v)?)? != ranges[i / 2][i % 2] {
+                return Err(unsupported(
+                    "PDF spot tint range must match the alternate color space",
+                ));
             }
         }
     }
@@ -277,7 +331,10 @@ fn tint_ramp<const N: usize>(
             let end = endpoint(b"C1", 1.)?;
             if number(pdf.resolve(field(d, b"N")?)?)? != 1.
                 || endpoint(b"C0", 0.)? != paper
-                || !end.iter().all(|v| (0. ..=1.).contains(v))
+                || !end
+                    .iter()
+                    .zip(ranges)
+                    .all(|(v, [low, high])| (low..=high).contains(v))
             {
                 return Err(unsupported(
                     "Expected linear PDF spot tint from paper to full ink",

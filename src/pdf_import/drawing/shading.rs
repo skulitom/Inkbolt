@@ -424,7 +424,6 @@ impl Drawing<'_> {
             || !state.supports_working_paint_policy()
             || state.mask_source == Some(Mode::Luminance) && !gray
             || state.mask_source.is_some() && state.blend != BlendMode::Normal
-            || state.mask_source.is_none() && self.cmyk_page_group
         {
             return Err(unsupported(
                 "PDF gradient needs display RGB paint or a supported opacity-mask color space",

@@ -515,15 +515,24 @@ fn graphics_state(
     opacity: f64,
     mode: BlendMode,
 ) -> Result<(), Error> {
-    let name = writer.blend_state(mode, opacity)?;
-    let id = writer.add(format!(
-        "<< /Type /ExtGState /ca {} /CA {} /BM /{name} /SMask /None /OP false /op false /OPM 0 >>",
-        number(opacity)?,
-        number(opacity)?
-    ))?;
+    let id = graphics_state_object(writer, opacity, mode)?;
     stream.use_resource("ExtGState", id, "gs");
     Ok(())
 }
+
+fn graphics_state_object(
+    writer: &mut Writer,
+    opacity: f64,
+    mode: BlendMode,
+) -> Result<usize, Error> {
+    let name = writer.blend_state(mode, opacity)?;
+    writer.add(format!(
+        "<< /Type /ExtGState /ca {} /CA {} /BM /{name} /SMask /None /OP false /op false /OPM 0 >>",
+        number(opacity)?,
+        number(opacity)?
+    ))
+}
+
 fn clip(
     writer: &mut Writer,
     stream: &mut Stream,
@@ -545,7 +554,7 @@ fn gradient(
     stream: &mut Stream,
     field: &crate::paint::Field,
     paint_matrix: Matrix,
-    mask: Option<usize>,
+    paint_state: Option<usize>,
 ) -> Result<(), Error> {
     use crate::paint::{Field, Interpolation, Spread};
     let (kind, mut coordinates, stops, spread, space) = match field {
@@ -668,8 +677,8 @@ fn gradient(
         // On a marked sheet the calibrated group has no page policy to inherit.
         writer.working_paint_policy(stream)?;
     }
-    if let Some(mask) = mask {
-        stream.use_resource("ExtGState", mask, "gs");
+    if let Some(state) = paint_state {
+        stream.use_resource("ExtGState", state, "gs");
         writer.page_requires_backdrop = true;
     }
     stream.content.push_str(&format!("{transform} cm\n"));
@@ -1466,6 +1475,28 @@ fn items(
             && native_stroke(writer, output, geometry, world, pen)
                 .map_err(|e| e.at_item(&item.id))?
         {
+            continue;
+        }
+        // On a CMYK sheet, fading a form around a single RGB shading
+        // rounds its conversion against the backdrop twice in some readers.
+        // Keep the alpha on the shading in the page's own blending space.
+        if writer.native_inks
+            && writer.declared_group_space() == Some("/DeviceCMYK")
+            && parent.is_none()
+            && output.mask_mode.is_none()
+            && union.is_none()
+            && item.artwork_mask.is_none()
+            && !item.has_pdf_blending_space()
+            && item.opacity * item.fill_opacity != 1.
+            && let Some((field, geometry, rule)) = artwork::opaque_shading(item)
+        {
+            output.content.push_str("q\n");
+            item_clip(writer, output, item, world, false)?;
+            clip(writer, output, geometry, world, rule)?;
+            let state =
+                graphics_state_object(writer, item.opacity * item.fill_opacity, item.blend)?;
+            gradient(writer, output, field, world, Some(state))?;
+            output.content.push_str("Q\n");
             continue;
         }
         let direct_shading = match output.mask_mode {

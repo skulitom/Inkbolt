@@ -276,6 +276,13 @@ class ProfiledPdf(unittest.TestCase):
                 self.assertEqual([i['content']['fill']['tint'] for i in reopened['items']
                                   if i['content']['type'] == 'vector'], [1,.75,1,1])
 
+        untagged = dict(table)
+        untagged[2] = table[2].replace(b'/DefaultRGB', b'/Other')
+        untagged[4] = pages.stream(b'/Stamp cs .5 scn 4 0 8 8 re f')
+        error = self.read(pdf(untagged),1)
+        self.assertEqual(error['code'], 'UNSUPPORTED')
+        self.assertIn('DefaultRGB',error['message'])
+
         for replacement, cause in ((b'/CS [/ICCBased 5 0 R] /I false', 'nonisolated'),
                                    (b'/CS /DeviceCMYK /I true', 'color space')):
             broken = dict(table)

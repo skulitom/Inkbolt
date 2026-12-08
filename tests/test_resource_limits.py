@@ -867,6 +867,10 @@ class ResourceLimitTests(unittest.TestCase):
                  'render_quality/supersample_factors/0':2,
                  'svg_import/validation_limits/stroke_width/0':0,
                  'print_proof/delta_e76_threshold/0':0}
+        for name, components in dict(white_point=[.9642,1,.8249], black_point=[0,0,0],
+                                 range=[-128,127,-128,127], paper=[100,0,0]).items():
+            fixed.update({f'pdf/editable_import/print_fills/lab_alternate/{name}/{i}': value
+                          for i, value in enumerate(components)})
         fixed.update({f'pdf/editable_import/images/bits_per_component/{i}': bits
                       for i, bits in enumerate([1, 2, 4, 8])})
         for path, expected in fixed.items():
