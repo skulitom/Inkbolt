@@ -383,7 +383,7 @@ impl Execution {
             || state.alpha != 1.
             || state.overprint
             || self.state.blend != crate::model::BlendMode::Normal
-            || !self.state.stroke_policy_supported()
+            || !self.state.supports_working_paint_policy()
         {
             return Err(unsupported(
                 "PDF process and registration strokes require an editable width and miter limit, opaque normal ink, supported rendering policy and no overprint",

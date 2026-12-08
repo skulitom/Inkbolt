@@ -76,6 +76,66 @@ class ProfiledPdf(unittest.TestCase):
     def export(self, doc, options):
         return self.invoke(dict(command='document.export', format='pdf', document=doc, pdf_options=options))
 
+    def test_calibrated_shadings_keep_their_mask_clip_and_independent_hard_stop(self):
+        from test_pdf_gradient_opacity import sheet
+        from test_profiles_cli import builtin
+
+        for kind in ('linear', 'radial'):
+            with self.subTest(kind=kind):
+                original = sheet(kind)
+                original['output_profile'] = builtin('srgb')
+                source = Pdf(self.export(original, {})).data
+                opened = self.read(source)
+                doc = opened['document']
+                owner, = [i for i in doc['items'] if i.get('artwork_mask')]
+                self.assertEqual(owner['artwork_mask']['mode'], 'luminance')
+                paint = copy.deepcopy(owner['content']['fill'])
+                self.assertEqual(paint['type'], kind)
+                self.assertEqual(paint['stops'][2], {'offset': .5, 'color': [65, 80, 230, 255]})
+                paint['stops'][2]['color'] = [255, 255, 0, 255]
+                edited = self.edit(doc, [dict(op='fill', id=owner['id'], paint=paint)])
+                untouched = lambda d: [i for i in d['items'] if i['id'] != owner['id']]
+                self.assertEqual(untouched(edited), untouched(doc))
+                deliveries = []
+                for _ in range(3):
+                    reader = Pdf(self.export(edited, opened['page']['pdf_options']))
+                    deliveries.append(reader.data)
+                    color, = [s for s in reader.streams.values() if b' sh\n' in s and b'W n\n' in s]
+                    self.assertIn(b'0.75 0 0 0.75 0 0 cm\n10 8 m\n120 8 l\n120 80 l\n10 80 l\nh\nW n', color)
+                    self.assertEqual(sum(b'1.5 0 0 0.75 14 11 cm' in s for s in reader.streams.values()), 2)
+                    opened = self.read(reader.data)
+                    edited = opened['document']
+                    self.assertEqual(len(edited['items']), len(doc['items']))
+                    self.assertEqual(edited['output_profile'], doc['output_profile'])
+                    recovered, = [i for i in edited['items'] if i.get('artwork_mask')]
+                    self.assertEqual(recovered['content']['fill'], paint)
+                self.assertEqual(deliveries, [deliveries[0]] * 3)
+
+    def test_gradient_requires_exact_working_default_and_reproducible_color_policy(self):
+        from test_pdf_gradient_opacity import sheet
+        from test_profiles_cli import builtin
+
+        reader = Pdf(self.export(dict(sheet('linear'), output_profile=builtin('srgb')), {}))
+        working = reader.streams[reader.pages[0]['Group']['CS'][1]]
+        resources = (b'<< /ColorSpace << /DefaultRGB [/ICCBased 5 0 R] >> '
+                     b'/Shading << /G 6 0 R >> /ExtGState << /P << /UseBlackPtComp /OFF >> >> >>')
+        table = pages.page_objects(b'/P gs /G sh', resources=resources,
+                                   fields=b'/Group << /S /Transparency /CS [/ICCBased 7 0 R] >>')
+        table[1] = table[1].replace(b'/Catalog', b'/Catalog /Version /2.0')
+        table[5] = pages.stream(working, b'/N 3')
+        table[6] = (b'<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 32 0] /Extend [true true] '
+                    b'/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>')
+        table[7] = pages.stream(linear_profile(), b'/N 3')
+        opened = self.read(pdf(table))
+        self.assertEqual(opened['document']['items'][0]['content']['fill']['type'], 'linear')
+        for index, bad in [(5, table[7]), (4, pages.stream(b'/G sh')),
+                           (2, table[2].replace(b'/OFF', b'/Default')),
+                           (2, table[2].replace(b'/OFF', b'/OFF /RI /AbsoluteColorimetric')),
+                           (2, table[2].replace(b'/DefaultRGB', b'/Other'))]:
+            failure = self.read(pdf({**table, index: bad}), 1)
+            self.assertEqual((failure['code'], failure['details']['object']), ('UNSUPPORTED', 4))
+            self.assertIn('gradient', failure['message'])
+
     def test_calibrated_path_and_group_keep_independent_blends_and_opacities(self):
         opened = self.read(blended_page())
         doc, options = opened['document'], opened['page']['pdf_options']

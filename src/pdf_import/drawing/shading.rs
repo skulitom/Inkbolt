@@ -405,15 +405,26 @@ impl Drawing<'_> {
         }
         let space = pdf.resolve(field(def, b"ColorSpace")?)?;
         let gray = space.named(b"DeviceGray");
-        let supported_space = gray && state.mask_source.is_some()
-            || space.named(b"DeviceRGB") && state.default_rgb.is_none();
+        // A calibrated group can blend in another RGB space. Its shading
+        // operands still have to be encoded in our exact working space.
+        let supported_space = if space.named(b"DeviceRGB") {
+            match &state.default_rgb {
+                Some(profile) => {
+                    state.calibrated_blend
+                        && state.black_point == PdfBlackPoint::Off
+                        && profile.is_working_rgb()?
+                }
+                None => !state.calibrated_blend || state.mask_source.is_some(),
+            }
+        } else {
+            gray && state.mask_source.is_some()
+        };
         if !supported_space
             || state.fill_overprint
-            || state.intent != crate::profiles::Intent::RelativeColorimetric
-            || state.black_point != PdfBlackPoint::Inherited
+            || !state.supports_working_paint_policy()
             || state.mask_source == Some(Mode::Luminance) && !gray
             || state.mask_source.is_some() && state.blend != BlendMode::Normal
-            || state.mask_source.is_none() && (self.blend_profile.is_some() || self.cmyk_page_group)
+            || state.mask_source.is_none() && self.cmyk_page_group
         {
             return Err(unsupported(
                 "PDF gradient needs display RGB paint or a supported opacity-mask color space",

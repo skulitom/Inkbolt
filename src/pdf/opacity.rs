@@ -17,6 +17,20 @@ pub(super) struct States {
     pub retained_pdf_form: bool,
 }
 
+impl States {
+    /// Establish a retained mask in its source coordinates. Return the
+    /// transform that paints the owner at its original sheet position.
+    pub(super) fn enter_frame(&self, stream: &mut Stream, world: Matrix) -> Result<Matrix, Error> {
+        let Some(matrix) = self.source_to_sheet else {
+            return Ok(world);
+        };
+        stream
+            .content
+            .push_str(&format!("{} cm\n", numbers(&matrix)?));
+        geometry::relative_transform(matrix, &[world])
+    }
+}
+
 pub(super) struct Field {
     entries: String,
     form: usize,

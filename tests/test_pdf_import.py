@@ -109,6 +109,43 @@ class EditablePdfPage(unittest.TestCase):
                     for key in ('stops','end' if kind=='linear' else 'radius'):
                         self.assertEqual(recovered[key],field[key])
 
+    @unittest.skipUnless(shutil.which('pdftoppm'), 'gradient clip edge check requires pdftoppm')
+    def test_gradient_clip_edges_follow_the_original_mask_coordinates(self):
+        from test_pdf_blends_cli import poppler_rgb
+        from test_pdf_gradient_opacity import sheet
+        from test_profiles_cli import builtin
+
+        for kind in ('linear', 'radial'):
+            for calibrated in (False, True):
+                with self.subTest(kind=kind, calibrated=calibrated):
+                    original = sheet(kind)
+                    if calibrated:
+                        original['output_profile'] = builtin('srgb')
+                    source = Pdf(self.invoke(dict(command='document.export', document=original, format='pdf'))).data
+                    page = self.read(source)
+                    exported = self.invoke(dict(command='document.export', document=page['document'], format='pdf',
+                                                pdf_options=page['page'].get('pdf_options', {})))
+                    for scale in (1, 2):
+                        size = (72*scale, 96*scale, 66*scale)
+                        self.assertEqual(poppler_rgb(Pdf(exported).data, *size), poppler_rgb(source, *size))
+
+    def test_repeated_clipped_artwork_does_not_add_a_form_per_save(self):
+        table = page_objects(b'/Art Do', resources=b'<< /XObject << /Art 5 0 R >> >>')
+        table[5] = stream(b'1.5 2.25 3.75 3 re W n 1 0 0 rg 0 0 8 8 re f /G sh',
+                          b'/Subtype /Form /BBox [0 0 48 40] /Group << /S /Transparency /I true /CS /DeviceRGB >> '
+                          b'/Resources << /Shading << /G 6 0 R >> >>')
+        table[6] = (b'<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 8 0] /Extend [true true] '
+                    b'/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>')
+        data = pdf(table)
+        copies = []
+        for _ in range(5):
+            page = self.read(data)
+            doc = page['document']
+            self.assertEqual(sum(bool(i.get('clip')) for i in doc['items']), 1)
+            data = Pdf(self.invoke(dict(command='document.export', document=doc, format='pdf'))).data
+            copies.append(data)
+        self.assertEqual(copies[2:], [copies[1]] * 3)
+
     def test_axial_shading_preserves_clip_and_opacity_and_rejects_unrepresentable_functions(self):
         base = (b'<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 32 0] /Extend [true true] '
                 b'/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>')
@@ -507,6 +544,7 @@ class EditablePdfPage(unittest.TestCase):
 
     def test_nested_alpha_mask_keeps_its_colored_gradient_after_an_edit(self):
         from copy import deepcopy
+        from test_profiles_cli import builtin
         for kind, coords in [(2, b'4 14 28 14'), (3, b'16 14 0 16 14 12')]:
             with self.subTest(kind=kind):
                 group = b'/Subtype /Form /BBox [0 0 48 40] /Group << /S /Transparency /I true /CS /DeviceGray >>'
@@ -535,6 +573,16 @@ class EditablePdfPage(unittest.TestCase):
                     self.assertEqual(pixels, self.rgba(current))
                     self.assertEqual(pixels[(25*48+10)*4+3], alpha)
                     self.assertEqual(pixels[(4*48+1)*4+3], 0)
+
+                calibrated = dict(changed, output_profile=builtin('srgb'))
+                options = {}
+                for _ in range(3):
+                    output = Pdf(self.invoke(dict(command='document.export', document=calibrated, format='pdf',
+                                                  pdf_options=options)))
+                    opened = self.read(output.data)
+                    calibrated, options = opened['document'], opened['page']['pdf_options']
+                    self.assertEqual(gradient(calibrated)['content']['fill'], field)
+                    self.assertEqual(self.rgba(calibrated), self.rgba(changed))
 
     def test_rgb_profiled_alpha_group_preserves_coverage_in_nested_forms(self):
         from test_profiles_cli import linear_profile

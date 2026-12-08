@@ -303,18 +303,51 @@ endpoint color changes. Adding an intermediate stop produces a stitched
 function. An explicit constant interval after the ramp retains its own
 right-edge color, which can be edited independently of the preceding stop.
 
-The importer accepts unremapped DeviceRGB shading colors that have exact
-eight-bit components at their stops. A DeviceGray shading inside
-a luminosity mask can supply a separate, editable opacity ramp. For another
-stop color, copy the recovered fill, change the stop and apply the `fill`
-operation to that item. Other shading functions, color spaces and precision
-requirements receive a located error.
+Each stop must have exact eight-bit components. An uncalibrated gradient
+can use unremapped DeviceRGB. In a calibrated RGB group, the shading's
+`DefaultRGB` must identify Inkbolt's exact working sRGB profile. The
+group can have a different RGB blending profile. The paint must use
+relative colorimetric intent and PDF 2.0 black-point compensation set to
+`OFF`. A different default profile, unsupported rendering policy or
+higher-precision stop produces an error at the drawing operator.
+
+A DeviceGray shading in a luminosity mask supplies an independent opacity
+ramp. To edit one side of a hard stop, copy the recovered color fill,
+change just that stop and apply the `fill` operation to its item. Pass
+`page.pdf_options` from the import receipt to `document.export`. A matched
+gradient and full-form opacity ramp keep their common coordinate system
+so a reader can sample the clip edge in the original frame.
 
 Windows and native Linux each opened an independently drawn axial ramp and
 a concentric radial ramp, changed the blue endpoint to green, and reopened
 the edited PDF. Both hosts wrote the same four PDFs. MuPDF, Poppler and
 Ghostscript each matched every pixel of all four independent references
 at 72, 144 and 288 dpi (36 comparisons).
+
+### Repeated saves of clipped gradients
+
+Windows and Linux reopened and exported **245 of 256** synthetic archive
+pages. The standard profile handled 197 and `large_vector` added 48. Of the
+234 earlier deliveries, 207 stayed byte-identical. The other 27 and the
+11 newly admitted pages completed five saves on both platforms. Every
+second through fifth delivery was byte-identical for its page. Previously,
+20 of those pages accumulated groups on each save. A neutral clip and a
+single opaque shading inside an isolated group can now reuse the existing
+compositing boundary.
+
+MuPDF, Poppler and Ghostscript compared first and fifth deliveries with
+the source at 72, 144 and 288 dpi. On the 11 new pages, 196 of 198
+comparisons matched exactly. At 72 dpi MuPDF differed on the same six
+pixels of one marked page after each save, by at most two levels per
+channel. Changing one hard-stop color on an axial and a radial gradient
+matched independent edits to the original PDF functions in all 36 checks.
+
+For the 27 existing pages whose bytes changed, the number of exact
+comparisons rose from 268 to 348 out of 486. Ghostscript's results were
+unchanged. At 288 dpi on one sheet, MuPDF's largest channel difference
+increased from 15 to 16 while the number of differing channels fell from
+88 to 24. Some clipped paths still differ by a full channel range in
+Poppler. Check critical edges in the intended reader.
 
 ### Editing a painted label
 
@@ -705,7 +738,7 @@ pages. The default profile handles 179. Another 28 require `large_vector`.
 The ten newly admitted pages include a sheet exercising all 16 standard
 blend modes and six sheets with nested masks. Each page completed three
 import/export cycles on both platforms. The first and third exports matched
-their sources in all 180 render comparisons. Three related pages still stop
+their sources in all 180 render comparisons. At that stage three related pages stopped
 on unsupported mask composition and two on gradient color policy.
 
 The six masked sheets subsequently completed 20 consecutive import/export
@@ -889,10 +922,10 @@ intents and black-point settings. The original and edited exports now match
 the reference in all 36 comparisons across MuPDF, Poppler and Ghostscript at
 72, 144 and 288 dpi. Windows and Linux also reproduced the same 170 standard
 and 16 large-vector archive deliveries byte for byte. Three other archive
-pages pass the sampled-image policy check. Two stop at a grayscale gradient
+pages passed the sampled-image policy check at that stage. Two stopped at a grayscale gradient
 with an explicit black-point setting. Removing only that setting in a test
 copy exposes a remapped RGB gradient. The original gray endpoints are exact
-byte fractions. The third page stops at a blend inside mask artwork.
+byte fractions. The third page stopped at a blend inside mask artwork.
 
 A DeviceGray function in a mask can store a rectangular grid of 16-bit
 knots. Inkbolt reads a type 1 shading with a type 0 sampled function, linear
@@ -1002,7 +1035,7 @@ names throughout, so it did not exercise the new error response.
 ### Edit blended artwork on a registration sheet
 
 An agent can edit a blended path or form on an ungrouped print sheet when
-the artwork blends inside an isolated DeviceRGB group. The registration
+the artwork blends inside an isolated DeviceRGB or calibrated RGB group. The registration
 marks retain their tint on every plate. Select the page with `pdf.import`,
 change the item's `blend` through a `properties` edit and pass the returned
 `page.pdf_options` to `document.export`. A form's own invocation blends
@@ -1020,8 +1053,8 @@ gradient inside an alpha mask, with a luminosity mask on the gradient
 itself. Applying that mask directly to the shading preserves its clipped
 edges. First and third exports of the nine sheets matched the originals
 in all 162 RGB and 216 process-plate comparisons. Across the 256-page
-archive, 188 pages now reopen and export in the standard profile and 46
-more in the large-vector profile.
+archive, that build exported 188 pages in the standard profile and 46
+more in the large-vector profile. See the [later gradient results](#repeated-saves-of-clipped-gradients).
 
 ### Editing registration marks
 
@@ -1270,8 +1303,8 @@ were 4 in MuPDF, 15 in Poppler and 2 in Ghostscript, out of 255.
 
 ### Keep colored gradient stops inside an alpha mask
 
-An alpha mask uses a gradient's coverage. On a page without a default RGB
-profile, export preserves the byte colors of axial and radial gradient stops
+An alpha mask uses a gradient's coverage. On unprofiled pages and pages
+using the working RGB default, export preserves the byte colors of axial and radial gradient stops
 inside that mask. An agent can reopen the delivered PDF and edit the colors
 and opacity again. Luminosity masks still use their grayscale field.
 

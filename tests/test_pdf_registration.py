@@ -335,6 +335,41 @@ class RegistrationTests(unittest.TestCase):
                 error = self.read(pdf(table), 1)
                 self.assertEqual((error['code'], error['details']['object']), ('UNSUPPORTED', 4))
 
+    def test_calibrated_gradient_blends_under_an_isolated_group_beside_registration(self):
+        from test_pdf_gradient_opacity import sheet
+        from test_profiles_cli import builtin
+
+        art = dict(sheet('linear'), output_profile=builtin('srgb'))
+        reader = Pdf(self.invoke(dict(command='document.export', document=art, format='pdf')))
+        profile = reader.streams[reader.pages[0]['Group']['CS'][1]]
+        resources = RESOURCES.replace(b'/ColorSpace', b'/XObject << /Art 5 0 R >> /ColorSpace')
+        table = pages.page_objects(b'/Art Do /Reg CS .5 SCN 2 w 2 37 m 44 37 l S', resources=resources)
+        table[5] = pages.stream(
+            b'/P gs 1 0 1 rg 0 0 32 24 re f /Mix gs /G sh',
+            b'/Subtype /Form /BBox [0 0 32 24] /Group << /S /Transparency /I true /CS [/ICCBased 6 0 R] >> '
+            b'/Resources << /ColorSpace << /DefaultRGB [/ICCBased 6 0 R] >> /Shading << /G 7 0 R >> '
+            b'/ExtGState << /P << /UseBlackPtComp /OFF >> /Mix << /BM /Multiply >> >> >>')
+        table[1] = table[1].replace(b'/Catalog', b'/Catalog /Version /2.0')
+        table[6] = pages.stream(profile, b'/N 3')
+        table[7] = (b'<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 32 0] /Extend [true true] '
+                    b'/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>')
+        data = pdf(table)
+        for _ in range(3):
+            opened = self.read(data)
+            doc = opened['document']
+            self.assertEqual(opened['page']['pdf_options'], {'color': 'native_inks_ungrouped'})
+            shading, = [i for i in doc['items'] if (i['content'].get('fill') or {}).get('type') == 'linear']
+            blended, = [i for i in doc['items'] if i['blend'] == 'multiply']
+            # The exporter can isolate a blended shading in a one-child form.
+            if blended != shading:
+                self.assertEqual([i for i in doc['items'] if i.get('parent') == blended['id']], [shading])
+            self.assertEqual([s['color'] for s in shading['content']['fill']['stops']],
+                             [[255, 0, 0, 255], [0, 0, 255, 255]])
+            delivery = self.invoke(dict(command='document.export', document=doc, format='pdf',
+                                        pdf_options=opened['page']['pdf_options']))
+            self.assertEqual(delivery['pdf']['registration_paints'], 1)
+            data = Pdf(delivery).data
+
     def test_alpha_mask_with_a_masked_gradient_keeps_the_mask_on_the_shading(self):
         resources = RESOURCES.replace(b'/ColorSpace', b'/XObject << /Art 5 0 R >> /ColorSpace')
         table = pages.page_objects(b'q 1 0 0 1 2.25 3.25 cm /Art Do Q /Reg CS 2 w 2 37 m 44 37 l S',

@@ -86,7 +86,7 @@ pub(super) struct State {
     fill_overprint: bool,
     overprint_mode: crate::swatches::Overprint,
     in_isolated_or_faded_form: bool,
-    isolated_device_rgb: bool,
+    isolated_rgb: bool,
     native_cmyk_page: bool,
     pub mask_source: Option<crate::artwork_masks::Mode>,
     pub mask_fill_declared: bool,
@@ -123,7 +123,7 @@ impl Default for StrokeState {
     }
 }
 impl State {
-    pub fn stroke_policy_supported(&self) -> bool {
+    pub fn supports_working_paint_policy(&self) -> bool {
         self.intent == crate::profiles::Intent::RelativeColorimetric
             && (self.black_point == PdfBlackPoint::Inherited
                 || self.calibrated_blend && self.black_point == PdfBlackPoint::Off)
@@ -398,7 +398,7 @@ impl Drawing<'_> {
         {
             return Err(located(
                 unsupported(
-                    "On a sheet with registration ink, blended artwork requires an ungrouped page and an isolated DeviceRGB parent",
+                    "On a sheet with registration ink, blended artwork requires an ungrouped page and an isolated DeviceRGB or calibrated RGB parent",
                 ),
                 self.page_index,
                 id,
@@ -627,7 +627,7 @@ impl<'a> Drawing<'a> {
         let registration = matches!(paint, Some(crate::paint::Paint::Registration(_)));
         self.used_registration |= registration;
         if blend != BlendMode::Normal
-            && (self.page_has_group || registration || !state.isolated_device_rgb)
+            && (self.page_has_group || registration || !state.isolated_rgb)
         {
             self.first_registration_blend_conflict.get_or_insert(loc);
         }
@@ -803,7 +803,7 @@ impl<'a> Drawing<'a> {
             fill_overprint: false,
             overprint_mode: crate::swatches::Overprint::Preserve,
             in_isolated_or_faded_form: false,
-            isolated_device_rgb: false,
+            isolated_rgb: false,
             native_cmyk_page: self.cmyk_page_group,
             values: [0.; 4],
             space: color::FillSpace::Gray,
@@ -1008,7 +1008,8 @@ impl<'a> Drawing<'a> {
         )?;
         if let Some(group) = group.filter(|g| g.isolated) {
             if group.device.is_some() || group.profile.is_some() {
-                next.isolated_device_rgb = group.device == Some(ProcessSpace::Rgb);
+                next.isolated_rgb =
+                    group.device == Some(ProcessSpace::Rgb) || group.profile.is_some();
             }
             let item = self.document.items.last_mut().expect("isolated PDF group");
             item.pdf_device_blending_space = group.device;

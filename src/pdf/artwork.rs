@@ -92,10 +92,10 @@ struct PlacedForm<'a> {
 
 fn placed_form(
     writer: &mut Writer,
-    document: &Document,
     instance: &Document,
     mask: &artwork_masks::Mask,
     source_to_sheet: Matrix,
+    local_shading: Option<&crate::paint::Field>,
     mut resources: PageResources,
 ) -> Result<usize, Error> {
     let mut stream = Stream {
@@ -115,10 +115,6 @@ fn placed_form(
     {
         clip(writer, &mut stream, region, region_world, FillRule::Nonzero)?;
     }
-    let local_shading = match (form_region, &region) {
-        (Some(_), Some(geometry)) => full_form_shading(document, instance, mask, geometry)?,
-        _ => None,
-    };
     if let Some(field) = local_shading {
         gradient(writer, &mut stream, field, identity(), None)?;
     } else if !mask.clip_region || region.is_some() {
@@ -279,7 +275,31 @@ pub(super) fn prepare(
                 continue;
             }
         }
-        let key = share_placements.then(|| PlacedForm {
+        let parent = owner
+            .parent
+            .as_ref()
+            .map(|id| scene::index(document, id))
+            .transpose()?;
+        let knockout_child = parent.is_some_and(|i| document.items[i].content.is_knockout());
+        let union = parent.is_some_and(|i| unions.contains(&i));
+        let local_shading = match mask.region_geometry() {
+            Some(region) if mask.clip_region && mask.pdf_form.is_some() => {
+                full_form_shading(document, &instance, mask, &region)?
+            }
+            _ => None,
+        };
+        // Keep a matched shading and its mask in one coordinate system.
+        // Baking the clip into page points can change edge coverage in readers.
+        let local_frame = local_shading.is_some()
+            && placement.parent.is_none()
+            && (!writer.native_inks || writer.blend_space.is_some())
+            && writer.form_depths.is_none()
+            && !unweighted
+            && !knockout_child
+            && !union
+            && placement.source_to_sheet != identity()
+            && opaque_shading(owner).is_some();
+        let key = (share_placements && !local_frame).then(|| PlacedForm {
             source: &mask.source,
             source_to_sheet: placement.source_to_sheet.map(f64::to_bits),
             region: mask.region.map(f64::to_bits),
@@ -299,10 +319,14 @@ pub(super) fn prepare(
             };
             let form = placed_form(
                 writer,
-                document,
                 &instance,
                 mask,
-                placement.source_to_sheet,
+                if local_frame {
+                    identity()
+                } else {
+                    placement.source_to_sheet
+                },
+                local_shading,
                 resources,
             )
             .map_err(|e| e.at_item(&owner.id))?;
@@ -311,12 +335,6 @@ pub(super) fn prepare(
             }
             form
         };
-        let parent = owner
-            .parent
-            .as_ref()
-            .map(|id| scene::index(document, id))
-            .transpose()?;
-        let knockout_child = parent.is_some_and(|i| document.items[i].content.is_knockout());
         let field = opacity::field_for_form(form, mask.mode, mask.backdrop_gray(), mask.pdf_form)?;
         let mut mask_states = field.states(
             writer,
@@ -325,8 +343,11 @@ pub(super) fn prepare(
             } else {
                 owner.opacity * owner.fill_opacity
             },
-            parent.is_some_and(|i| unions.contains(&i)),
+            union,
         )?;
+        if local_frame {
+            mask_states.source_to_sheet = Some(placement.source_to_sheet);
+        }
         mask_states.direct_sampled_fill = opaque_fill(owner)
             && owner.opacity == 1.
             && owner.fill_opacity == 1.
@@ -444,12 +465,7 @@ pub(super) fn uniform_fill(
     flat_paint_state(writer, stream, paint, opacity, item.blend)?;
     let mut path_matrix = world;
     if let Some(mask) = mask {
-        if let Some(matrix) = mask.source_to_sheet {
-            stream
-                .content
-                .push_str(&format!("{} cm\n", numbers(&matrix)?));
-            path_matrix = geometry::relative_transform(matrix, &[world])?;
-        }
+        path_matrix = mask.enter_frame(stream, world)?;
         stream.use_resource("ExtGState", mask.paint, "gs");
         writer.page_requires_backdrop |= stream.mask_mode.is_none();
     }

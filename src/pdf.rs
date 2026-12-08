@@ -168,6 +168,13 @@ impl Writer {
         self.default_rgb = self.working_rgb_resource;
         Ok(working)
     }
+    fn working_paint_policy(&mut self, stream: &mut Stream) -> Result<(), Error> {
+        self.explicit_black_point = true;
+        let policy =
+            self.add("<< /Type /ExtGState /RI /RelativeColorimetric /UseBlackPtComp /OFF >>")?;
+        stream.use_resource("ExtGState", policy, "gs");
+        Ok(())
+    }
     fn isolated_form(&mut self, stream: &Stream) -> Result<usize, Error> {
         let dictionary = format!(
             "/Type /XObject /Subtype /Form /BBox [{}] /Group << /S /Transparency /I true /CS {} >> /Resources {}",
@@ -615,11 +622,10 @@ fn gradient(
     let channels = match stream.mask_mode {
         None => ShadingChannels::Rgb,
         Some(crate::artwork_masks::Mode::Alpha)
-            if stream.default_rgb.is_none()
-                && stops.iter().any(|s| {
-                    let [r, g, b, _] = s.color;
-                    r != g || g != b
-                }) =>
+            if stops.iter().any(|s| {
+                let [r, g, b, _] = s.color;
+                r != g || g != b
+            }) =>
         {
             ShadingChannels::Rgb
         }
@@ -657,6 +663,10 @@ fn gradient(
         stream.use_resource("ExtGState", state, "gs");
         writer.page_requires_backdrop = true;
         writer.gradient_opacity_masks += 1;
+    }
+    if writer.ungrouped_page && writer.blend_space.is_some() {
+        // On a marked sheet the calibrated group has no page policy to inherit.
+        writer.working_paint_policy(stream)?;
     }
     if let Some(mask) = mask {
         stream.use_resource("ExtGState", mask, "gs");
@@ -1458,8 +1468,14 @@ fn items(
         {
             continue;
         }
-        if ((!writer.native_inks || device_rgb) && output.mask_mode.is_none()
-            || ungrouped_inks && output.mask_mode == Some(crate::artwork_masks::Mode::Alpha))
+        let direct_shading = match output.mask_mode {
+            None => !writer.native_inks || device_rgb || writer.blend_space.is_some(),
+            Some(crate::artwork_masks::Mode::Alpha) => {
+                ungrouped_inks || writer.blend_space.is_some()
+            }
+            Some(crate::artwork_masks::Mode::Luminance) => false,
+        };
+        if direct_shading
             && knockout_group.is_none()
             && union.is_none()
             && let Some(mask) = resources.artwork_masks.get(&item.id)
@@ -1469,9 +1485,10 @@ fn items(
             // Paint the recoverable mask on the primitive before the gradient
             // transform. A separate isolated form changes clipped stroke edges.
             output.content.push_str("q\n");
-            item_clip(writer, output, item, world, false)?;
-            clip(writer, output, geometry, world, rule)?;
-            gradient(writer, output, field, world, Some(mask.paint))?;
+            let local = mask.enter_frame(output, world)?;
+            item_clip(writer, output, item, local, false)?;
+            clip(writer, output, geometry, local, rule)?;
+            gradient(writer, output, field, local, Some(mask.paint))?;
             output.content.push_str("Q\n");
             continue;
         }
@@ -1702,8 +1719,14 @@ fn items(
             && writer.form_visits.is_none()
             && (matches!(&item.content, Content::Frame { frame } if frame.pdf_pass_through)
                 || (!isolated && item.clip.is_some()));
+        // A clip already reopens as a pass-through group. Wrapping it in
+        // another transparency group adds a new ancestor on each save.
+        let plain_clip = !isolated
+            && item.clip.is_some()
+            && (stream.mask_mode.is_some()
+                || !writer.native_inks && union.is_none() && writer.form_depths.is_none());
         let plain_container = ((writer.ungrouped_page || calibrated_inks) && !isolated
-            || stream.mask_mode.is_some() && !isolated && item.clip.is_some()
+            || plain_clip
             || direct_ink
             || opaque_profile_frame
             || matching_page_frame)
@@ -1717,7 +1740,7 @@ fn items(
             && !different_space
             && knockout_group.is_none()
             && item.blend == BlendMode::Normal;
-        // A sole image or flat fill already has its parent's isolation. Retain the
+        // A sole image or fill already has its parent's isolation. Retain the
         // child's resources and clip without nesting a new group on every export.
         // A scalar mask has the same isolation regardless of the page's ink mode.
         let enclosed_paint = sole_isolated_child
@@ -1728,14 +1751,15 @@ fn items(
             && knockout_group.is_none()
             && union.is_none()
             && entry.is_none()
-            && matches!(
-                &item.content,
-                Content::Vector {
-                    fill: Some(Paint::Solid(_) | Paint::Precise(_)),
-                    stroke: None,
-                    ..
-                } | Content::Image { .. }
-            );
+            && (artwork::opaque_shading(item).is_some()
+                || matches!(
+                    &item.content,
+                    Content::Vector {
+                        fill: Some(Paint::Solid(_) | Paint::Precise(_)),
+                        stroke: None,
+                        ..
+                    } | Content::Image { .. }
+                ));
         let group = if (native_ink_leaf || plain_container || enclosed_paint)
             && opacity == 1.0
             && mask_state.is_none()
@@ -2090,9 +2114,7 @@ pub fn export_controlled(
             ..Stream::default()
         };
         if writer.blend_space.is_some() {
-            let state = writer
-                .add("<< /Type /ExtGState /RI /RelativeColorimetric /UseBlackPtComp /OFF >>")?;
-            stream.use_resource("ExtGState", state, "gs");
+            writer.working_paint_policy(&mut stream)?;
         }
         writer.page_has_spot_paint = false;
         writer.page_requires_backdrop = false;
