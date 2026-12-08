@@ -54,6 +54,29 @@ def gradient_color(element, point):
 class PaintCliTests(unittest.TestCase):
     invoke = editing.EditingCliTests.invoke
 
+    def test_precise_gradient_interpolation_and_invalid_channels(self):
+        field = dict(type='linear',start=[.5,0],end=[2.5,0],stops=[
+            dict(offset=0,color=dict(rgba=[.125,.25,.375,.625])),
+            dict(offset=1,color=[0,0,255,255])])
+        doc = self.invoke(dict(command='document.create',id='stops',kind='vector',width=3,height=1))
+        doc['items'] = [dict(id='row',content=dict(type='vector',
+                        geometry=dict(shape='rect',x=0,y=0,width=3,height=1),fill=field))]
+        svg = ET.fromstring(self.invoke(dict(command='document.export',document=doc,format='svg'))['data'])
+        begin,end = list(svg.iter(NS+'stop'))
+        self.assertEqual((begin.get('stop-color'),begin.get('stop-opacity')),('rgb(12.5%,25%,37.5%)','0.625'))
+        self.assertEqual(end.get('stop-color').lower(),'#0000ff')
+        for space in ('srgb','linear_rgb'):
+            field['space'] = space
+            result = self.invoke(dict(command='document.export',document=doc,format='png'))
+            _,_,pixels,_ = png_pixels(base64.b64decode(result['data']))
+            self.assertEqual(pixels[:4],bytes([32,64,96,159]))
+            self.assertEqual(pixels[8:],bytes([0,0,255,255]))
+            expected = [16,32,175,207] if space == 'srgb' else [20,44,197,207]
+            self.assertLessEqual(max(abs(a-b) for a,b in zip(pixels[4:8],expected)),1)
+        for bad in ([1.1,0,0,1],[0,0,0,-.1]):
+            field['stops'][0]['color'] = dict(rgba=bad)
+            self.assertIn('Gradient',self.invoke(dict(command='document.validate',document=doc),1)['message'])
+
     def test_gradient_admission_uses_independent_advertised_minima(self):
         bounds = capabilities()['paint_limits']
         stops = [dict(offset=0, color=[0,0,0,255]), dict(offset=1, color=[255,255,255,255])]

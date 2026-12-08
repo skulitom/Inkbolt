@@ -614,7 +614,7 @@ fn gradient(
     // Color and opacity fields for translucent artwork share the stitched
     // sampling grid, including when the artwork is placed on a marked sheet.
     let direct = matches!(stops.as_slice(), [a, b]
-        if a.offset == 0. && b.offset == 1. && a.color[3] == 255 && b.color[3] == 255);
+        if a.offset == 0. && b.offset == 1. && a.color.rgba()[3] == 1. && b.color.rgba()[3] == 1.);
     if !direct {
         positions.push(2.0);
         if kind == 2 {
@@ -632,7 +632,7 @@ fn gradient(
         None => ShadingChannels::Rgb,
         Some(crate::artwork_masks::Mode::Alpha)
             if stops.iter().any(|s| {
-                let [r, g, b, _] = s.color;
+                let [r, g, b, _] = s.color.rgba();
                 r != g || g != b
             }) =>
         {
@@ -641,9 +641,9 @@ fn gradient(
         Some(_) => ShadingChannels::Luminance,
     };
     let color = gradient_shading(writer, kind, &coords, stops, &positions, channels)?;
-    let alpha = stops[0].color[3];
-    if stops.iter().all(|s| s.color[3] == alpha) {
-        graphics_state(writer, stream, f64::from(alpha) / 255.0, BlendMode::Normal)?;
+    let alpha = stops[0].color.rgba()[3];
+    if stops.iter().all(|s| s.color.rgba()[3] == alpha) {
+        graphics_state(writer, stream, alpha, BlendMode::Normal)?;
     } else {
         let opacity = gradient_shading(
             writer,
@@ -704,8 +704,8 @@ fn gradient_shading(
         ShadingChannels::Rgb => "DeviceRGB",
         _ => "DeviceGray",
     };
-    let components = |color: Color| {
-        let [r, g, b, a] = color.map(|v| f64::from(v) / 255.0);
+    let components = |color: crate::paint::StopColor| {
+        let [r, g, b, a] = color.rgba();
         match channels {
             ShadingChannels::Rgb => numbers(&[r, g, b]),
             ShadingChannels::Luminance if r == g && g == b => number(r),
@@ -1552,6 +1552,8 @@ fn items(
                     && mask.pdf_form.is_some_and(|f| match mask.mode {
                         crate::artwork_masks::Mode::Luminance => {
                             device_rgb && artwork::opaque_fill(item)
+                                || (!writer.native_inks || writer.ungrouped_page)
+                                    && artwork_state.is_some_and(|s| s.shaded_fill)
                                 || !writer.native_inks
                                     && (f.survival_opacity == Some(0.)
                                         || artwork_state.is_some_and(|s| s.direct_sampled_fill))

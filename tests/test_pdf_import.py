@@ -173,12 +173,85 @@ class EditablePdfPage(unittest.TestCase):
         pix = self.rgba(shared)
         self.assertEqual(pixel(3,30)[3],0)
         self.assertGreater(pixel(20,30)[1],100)
-        for bad in (base.replace(b'/N 1',b'/N 2'),base.replace(b'1 0 0]',b'.5 0 0]'),
+        for bad in (base.replace(b'/N 1',b'/N 2'),base.replace(b'1 0 0]',b'1.5 0 0]'),
                     base.replace(b'[true true]',b'[false true]'),base.replace(b'/DeviceRGB',b'/DeviceCMYK'),
                     base.replace(b'/DeviceRGB',b'/DeviceGray'),
                     base.replace(b'/N 1',b'/N 1 /Range [0 .5 0 1 0 1]')):
             failure = self.read(make(bad),1)
             self.assertEqual((failure['code'],failure['details']['object']),('UNSUPPORTED',4))
+
+    def test_precise_stops_survive_pdf_edits_without_byte_rounding(self):
+        from copy import deepcopy
+        for kind, coords in ((2, b'0 0 48 0'), (3, b'24 20 0 24 20 20')):
+            with self.subTest(kind=kind):
+                table = page_objects(b'/G sh', resources=b'<< /Shading << /G 5 0 R >> >>')
+                table[5] = (b'<< /ShadingType %d /Coords [' % kind + coords +
+                            b'] /ColorSpace /DeviceRGB /Extend [true true] /Function '
+                            b'<< /FunctionType 2 /Domain [0 1] /C0 [.125 .3125 .75] /C1 [0 0 1] /N 1 >> >>')
+                opened = self.read(pdf(table))['document']
+                item, = opened['items']
+                fill = deepcopy(item['content']['fill'])
+                first, last = fill['stops']
+                self.assertEqual(first['color'], dict(rgba=[.125,.3125,.75,1]))
+                self.assertEqual(last['color'], [0,0,255,255])
+                first['color']['rgba'][1] = .60001
+                edited = self.edit(opened, [dict(op='fill', id=item['id'], paint=fill)])
+                reader = Pdf(self.invoke(dict(command='document.export',document=edited,format='pdf')))
+                shading, = [o for o in reader.objects.values() if isinstance(o,dict) and 'ShadingType' in o]
+                function = reader.get(shading['Function'])
+                self.assertEqual(function['C0'], [.125,.60001,.75])
+                self.assertEqual(function['C1'], [0,0,1])
+                saved = self.read(reader.data)['document']
+                painted, = [i for i in saved['items'] if i['content']['type'] == 'vector']
+                self.assertEqual(painted['content']['fill']['stops'],fill['stops'])
+
+    def test_precise_gray_mask_stops_retain_physical_values(self):
+        from copy import deepcopy
+        for kind, coords in ((2, b'0 0 48 0'), (3, b'24 20 0 24 20 20')):
+            with self.subTest(kind=kind):
+                table = page_objects(b'/M gs 0 0 1 rg 0 0 48 40 re f',
+                    resources=b'<< /ExtGState << /M << /SMask << /S /Luminosity /G 5 0 R >> >> >> >>')
+                table[5] = stream(b'/Ramp sh', b'/Type /XObject /Subtype /Form /BBox [0 0 48 40] '
+                                  b'/Group << /S /Transparency /CS /DeviceGray /I true >> '
+                                  b'/Resources << /Shading << /Ramp 6 0 R >> >>')
+                table[6] = (b'<< /ShadingType %d /Coords [' % kind + coords +
+                            b'] /ColorSpace /DeviceGray /Extend [true true] /Function '
+                            b'<< /FunctionType 2 /Domain [0 1] /C0 [.28205176470588234] /C1 [.624456862745098] /N 1 >> >>')
+                imported = self.read(pdf(table))
+                self.assertEqual(imported['page']['pdf_options']['color'], 'native_inks_ungrouped')
+                doc = imported['document']
+                def ramp(d):
+                    found, = [i for i in d['items'] if 'stops' in i['content'].get('fill',{})]
+                    return found
+                item = ramp(doc)
+                fill = deepcopy(item['content']['fill'])
+                self.assertEqual([s['color']['rgba'] for s in fill['stops']],
+                                 [[v,v,v,1] for v in [.28205176470588234,.624456862745098]])
+                fill['stops'][0]['color'] = dict(rgba=[.0625]*3+[1])
+                edited = self.edit(doc,[dict(op='fill',id=item['id'],paint=fill)])
+                original = self.invoke(dict(command='document.export',document=edited,format='pdf',
+                                            pdf_options=imported['page']['pdf_options']))
+                reader = Pdf(original)
+                page, = reader.pages
+                self.assertNotIn('Group',page)
+                commands = reader.streams[page['Contents']]
+                mask, = [name for name, ref in page['Resources']['ExtGState'].items()
+                         if isinstance(reader.get(ref).get('SMask'),dict)]
+                self.assertLess(commands.index(b'/'+mask.encode()+b' gs'), commands.index(b'0 0 1 rg'))
+                shading, = [o for o in reader.objects.values() if isinstance(o,dict) and 'ShadingType' in o]
+                self.assertEqual(shading['ColorSpace'], 'DeviceGray')
+                fn = reader.get(shading['Function'])
+                self.assertEqual((fn['C0'],fn['C1']), ([.0625],[.624456862745098]))
+                from test_pdf_blends_cli import pymupdf
+                if pymupdf:
+                    table[6] = table[6].replace(b'.28205176470588234',b'.0625')
+                    with pymupdf.open(stream=pdf(table),filetype='pdf') as ref, \
+                            pymupdf.open(stream=reader.data,filetype='pdf') as saved:
+                        for alpha in (False,True):
+                            expected = ref[0].get_pixmap(dpi=144,alpha=alpha).samples
+                            self.assertEqual(saved[0].get_pixmap(dpi=144,alpha=alpha).samples,expected)
+                reopened = self.read(reader.data)['document']
+                self.assertEqual(ramp(reopened)['content']['fill']['stops'],fill['stops'])
 
     def test_direct_pdf_shading_retains_coordinates_and_function_until_a_stop_is_added(self):
         from copy import deepcopy

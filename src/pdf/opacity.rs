@@ -14,6 +14,7 @@ pub(super) struct States {
     pub shape: usize,
     pub source_to_sheet: Option<Matrix>,
     pub direct_sampled_fill: bool,
+    pub shaded_fill: bool,
     pub retained_pdf_form: bool,
 }
 
@@ -156,6 +157,7 @@ impl Field {
             shape,
             source_to_sheet: None,
             direct_sampled_fill: false,
+            shaded_fill: false,
             retained_pdf_form: self.transfer.is_some(),
         })
     }

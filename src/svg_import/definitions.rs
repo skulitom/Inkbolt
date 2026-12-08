@@ -1,5 +1,6 @@
 //! Original reference resolution and SVG coordinate mapping. No resource fetching.
 use super::*;
+use crate::model::Color;
 use crate::paint::{Field, Interpolation, Spread, Stop};
 use std::collections::BTreeSet;
 
@@ -78,7 +79,7 @@ struct Resolved {
     bounding_box: bool,
     transform: Matrix,
     coordinates: BTreeMap<String, Coordinate>,
-    stops: Vec<Stop>,
+    stops: Vec<(f64, Color)>,
     spread: Spread,
     space: Interpolation,
 }
@@ -519,7 +520,7 @@ impl Definitions {
                 let stops = g
                     .stops
                     .iter()
-                    .map(|stop| -> Result<Stop, Error> {
+                    .map(|stop| -> Result<(f64, Color), Error> {
                         let props = stop
                             .properties
                             .iter()
@@ -532,10 +533,7 @@ impl Definitions {
                             color(&style.stop_color)?
                         };
                         rgba[3] = (rgba[3] as f64 * style.stop_opacity).round() as u8;
-                        Ok(Stop {
-                            offset: stop.offset,
-                            color: rgba,
-                        })
+                        Ok((stop.offset, rgba))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 out.insert(
@@ -773,14 +771,16 @@ fn resolve_paint(
     let stops: Vec<_> = g
         .stops
         .iter()
-        .map(|s| {
-            let mut s = s.clone();
-            s.color[3] = (s.color[3] as f64 * opacity).round() as u8;
-            s
+        .map(|&(offset, mut color)| {
+            color[3] = (f64::from(color[3]) * opacity).round() as u8;
+            Stop {
+                offset,
+                color: color.into(),
+            }
         })
         .collect();
     if stops.len() == 1 {
-        return Ok(Some(Paint::Solid(stops[0].color)));
+        return Ok(Some(stops[0].color.into()));
     }
     let basis = if g.bounding_box { [1.0, 1.0] } else { viewport };
     let coord = |name: &str, axis: usize| g.coordinates[name].value(basis[axis]);
@@ -808,7 +808,7 @@ fn resolve_paint(
             return Err(invalid("Radial gradient radius must not be negative"));
         }
         if radius == 0.0 {
-            return Ok(Some(Paint::Solid(stops.last().unwrap().color)));
+            return Ok(Some(stops.last().unwrap().color.into()));
         }
         Field::Radial {
             center,
@@ -822,7 +822,7 @@ fn resolve_paint(
         let start = [coord("x1", 0), coord("y1", 1)];
         let end = [coord("x2", 0), coord("y2", 1)];
         if start == end {
-            return Ok(Some(Paint::Solid(stops.last().unwrap().color)));
+            return Ok(Some(stops.last().unwrap().color.into()));
         }
         Field::Linear {
             start,

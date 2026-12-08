@@ -303,7 +303,9 @@ endpoint color changes. Adding an intermediate stop produces a stitched
 function. An explicit constant interval after the ramp retains its own
 right-edge color, which can be edited independently of the preceding stop.
 
-Each stop must have exact eight-bit components. An uncalibrated gradient
+Each component must be in 0..1. The importer uses an RGBA8 array for an
+exact byte color. For other endpoints it retains the normalized components
+in a [precise stop](#editing-precise-gradient-stops). An uncalibrated gradient
 can use unremapped DeviceRGB, including on a DeviceCMYK sheet. The
 shading selects its own color space even if the preceding path used
 process ink. Keep normal blending and overprint off. A single unmasked
@@ -315,7 +317,7 @@ In a calibrated RGB group, the shading's
 group can have a different RGB blending profile. The paint must use
 relative colorimetric intent and PDF 2.0 black-point compensation set to
 `OFF`. A different default profile, unsupported rendering policy or
-higher-precision stop produces an error at the drawing operator.
+out-of-range component produces an error at the drawing operator.
 
 A DeviceGray shading in a luminosity mask supplies an independent opacity
 ramp. To edit one side of a hard stop, copy the recovered color fill,
@@ -329,6 +331,29 @@ a concentric radial ramp, changed the blue endpoint to green, and reopened
 the edited PDF. Both hosts wrote the same four PDFs. MuPDF, Poppler and
 Ghostscript each matched every pixel of all four independent references
 at 72, 144 and 288 dpi (36 comparisons).
+
+### Editing precise gradient stops
+
+A stop such as `{"offset":0,"color":{"rgba":[0.125,0.3125,0.75,1]}}`
+keeps the original channel values. To change the green component, set
+`color.rgba[1]` to the new value in the copied gradient and apply `fill`.
+For a grayscale luminosity mask, set all three color channels to the same
+value. Use `page.pdf_options` from the import receipt when exporting.
+This keeps an ungrouped page ungrouped when its opaque fill uses a
+grayscale mask gradient. For a single shading covering the mask, the
+writer applies the mask before selecting the RGB fill. This avoids a
+color shift observed in a print reader.
+
+Windows and Linux delivered **249 of 256** synthetic archive pages.
+The standard profile handled 201 and `large_vector` added 48. All 247
+previous deliveries kept their bytes. Two sheets with nested grayscale
+gradients completed 20 saves. Four further proofs changed one endpoint
+of a linear or radial RGB gradient or grayscale mask. At saves 1, 5
+and 20, all six matched their independent references at 72, 144 and
+288 dpi in MuPDF, Poppler and Ghostscript (162 RGB comparisons).
+MuPDF also matched all 54 RGBA comparisons. Three mask blends, two
+over-depth hierarchies, one oversized path and one oversized canvas
+remain outside the import contract.
 
 ### Repeated saves of clipped gradients
 
@@ -660,14 +685,12 @@ curve or a function range that clips the colors receives an error.
 Change the path's `fill.tint` to alter coverage and keep the shared swatch
 and its `pdf_colorant`. Reuse the import receipt's `page.pdf_options`.
 
-Windows and Linux delivered **247 of 256** archive pages, 199 with the
-standard profile and 48 more with `large_vector`. The previous 245 deliveries
+At the spot-ink milestone Windows and Linux delivered 247 archive pages.
+The previous 245 deliveries
 kept their bytes. A spot-ink sheet and a gradient over process ink both
 completed 20 saves. At saves 1, 5 and 20, the originals and deliveries
 matched in 54 RGB, 18 RGBA and 81 individual plate comparisons at 72, 144
-and 288 dpi. Nine pages remain outside the contract. Three use unsupported
-mask blends, two need higher-precision gradient stops, two exceed the
-hierarchy limit, one exceeds the path limit and one exceeds the canvas limit.
+and 288 dpi. [Two more pages now retain precise gradient stops](#editing-precise-gradient-stops).
 
 A second check changed one tint from 0.375 to 0.8125 on four sheets
 covering both alternate spaces with and without translucent overprint.
@@ -1356,7 +1379,7 @@ were 4 in MuPDF, 15 in Poppler and 2 in Ghostscript, out of 255.
 ### Keep colored gradient stops inside an alpha mask
 
 An alpha mask uses a gradient's coverage. On unprofiled pages and pages
-using the working RGB default, export preserves the byte colors of axial and radial gradient stops
+using the working RGB default, export preserves the colors of axial and radial gradient stops
 inside that mask. An agent can reopen the delivered PDF and edit the colors
 and opacity again. Luminosity masks still use their grayscale field.
 

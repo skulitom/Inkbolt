@@ -185,9 +185,10 @@ fn gray_fill(item: &Item) -> bool {
             Some(crate::paint::Paint::Field(
                 crate::paint::Field::Linear { stops, .. }
                 | crate::paint::Field::Radial { stops, .. },
-            )) => stops
-                .iter()
-                .all(|s| s.color[0] == s.color[1] && s.color[1] == s.color[2]),
+            )) => stops.iter().all(|s| {
+                let [r, g, b, _] = s.color.rgba();
+                r == g && g == b
+            }),
             _ => false,
         },
         _ => false,

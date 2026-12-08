@@ -20,7 +20,7 @@ pub enum Paint {
     Named(crate::swatches::Reference),
     Field(Field),
 }
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Precise {
     pub rgba: [f64; 4],
@@ -63,7 +63,46 @@ pub enum Dither {
 #[serde(deny_unknown_fields)]
 pub struct Stop {
     pub offset: f64,
-    pub color: Color,
+    pub color: StopColor,
+}
+
+/// The legacy color array is RGBA8. Use a precise value for normalized
+/// components that cannot be expressed as whole multiples of 1/255.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[serde(untagged)]
+pub enum StopColor {
+    Bytes(Color),
+    Precise(Precise),
+}
+impl From<Color> for StopColor {
+    fn from(color: Color) -> Self {
+        Self::Bytes(color)
+    }
+}
+impl From<StopColor> for Paint {
+    fn from(color: StopColor) -> Self {
+        match color {
+            StopColor::Bytes(c) => Self::Solid(c),
+            StopColor::Precise(p) => Self::Precise(p),
+        }
+    }
+}
+impl StopColor {
+    pub fn rgba(self) -> [f64; 4] {
+        match self {
+            Self::Bytes(c) => c.map(|v| f64::from(v) / 255.),
+            Self::Precise(p) => p.rgba,
+        }
+    }
+    fn interpolated(self, space: Interpolation) -> [f64; 4] {
+        let mut rgba = self.rgba();
+        if space == Interpolation::LinearRgb {
+            for v in &mut rgba[..3] {
+                *v = decode(*v);
+            }
+        }
+        rgba
+    }
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -252,6 +291,14 @@ pub fn validate(paint: &Paint) -> Result<(usize, usize), Error> {
             "Gradient offsets must be ordered, finite and in 0..=1",
         ));
     }
+    if stops
+        .iter()
+        .any(|s| s.color.rgba().iter().any(|v| !(0. ..=1.).contains(v)))
+    {
+        return Err(invalid(
+            "Gradient colors must be finite unit RGBA components",
+        ));
+    }
     Ok((0, stops.len()))
 }
 pub fn work(paint: &Paint) -> u64 {
@@ -288,14 +335,7 @@ pub(crate) fn encode(v: f64) -> f64 {
     }
 }
 pub(crate) fn color(c: Color, space: Interpolation) -> [f64; 4] {
-    std::array::from_fn(|i| {
-        let v = c[i] as f64 / 255.0;
-        if i < 3 && space == Interpolation::LinearRgb {
-            decode(v)
-        } else {
-            v
-        }
-    })
+    StopColor::Bytes(c).interpolated(space)
 }
 pub(crate) fn output(mut c: [f64; 4], space: Interpolation) -> [f64; 4] {
     if space == Interpolation::LinearRgb {
@@ -316,16 +356,16 @@ fn ramp(stops: &[Stop], t: f64, spread: Spread, space: Interpolation) -> [f64; 4
     };
     let right = stops.partition_point(|s| s.offset <= t);
     if right == 0 {
-        return stops[0].color.map(|v| v as f64 / 255.0);
+        return stops[0].color.rgba();
     }
     if right == stops.len() {
-        return stops[right - 1].color.map(|v| v as f64 / 255.0);
+        return stops[right - 1].color.rgba();
     }
     let a = &stops[right - 1];
     let b = &stops[right];
     let f = (t - a.offset) / (b.offset - a.offset);
-    let ca = color(a.color, space);
-    let cb = color(b.color, space);
+    let ca = a.color.interpolated(space);
+    let cb = b.color.interpolated(space);
     output(std::array::from_fn(|i| ca[i] + (cb[i] - ca[i]) * f), space)
 }
 /// Construct once for a validated paint. `world` maps item-local points to canvas space.

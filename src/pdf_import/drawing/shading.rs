@@ -1,7 +1,6 @@
 use super::*;
 use crate::artwork_masks::Mode;
-use crate::model::Color;
-use crate::paint::{Field, Paint, Stop};
+use crate::paint::{Field, Paint, Precise, Stop, StopColor};
 
 fn array<'a>(pdf: &'a Container, value: &'a Value) -> Result<&'a [Value], Error> {
     match pdf.resolve(value)? {
@@ -10,18 +9,7 @@ fn array<'a>(pdf: &'a Container, value: &'a Value) -> Result<&'a [Value], Error>
     }
 }
 
-fn color_byte(value: f64) -> Result<u8, Error> {
-    let byte = (value * 255.).round() as u8;
-    if f64::from(byte) / 255. == value {
-        Ok(byte)
-    } else {
-        Err(unsupported(
-            "Editable PDF gradient stops require exact 8-bit color components",
-        ))
-    }
-}
-
-fn endpoints(pdf: &Container, f: &Dict, gray: bool) -> Result<[Color; 2], Error> {
+fn endpoints(pdf: &Container, f: &Dict, gray: bool) -> Result<[StopColor; 2], Error> {
     allowed(
         f,
         &[b"FunctionType", b"Domain", b"C0", b"C1", b"N", b"Range"],
@@ -35,7 +23,7 @@ fn endpoints(pdf: &Container, f: &Dict, gray: bool) -> Result<[Color; 2], Error>
         ));
     }
     unit_range(pdf, f, gray)?;
-    let color = |key: &[u8], default: f64| -> Result<Color, Error> {
+    let color = |key: &[u8], default: f64| -> Result<StopColor, Error> {
         let value = f.get(key);
         let rgb = if gray {
             let [v] = value
@@ -51,12 +39,18 @@ fn endpoints(pdf: &Container, f: &Dict, gray: bool) -> Result<[Color; 2], Error>
                 })?,
             )?
         };
-        Ok([
-            color_byte(rgb[0])?,
-            color_byte(rgb[1])?,
-            color_byte(rgb[2])?,
-            255,
-        ])
+        if rgb.iter().any(|v| !(0. ..=1.).contains(v)) {
+            return Err(unsupported(
+                "PDF gradient components must be between zero and one",
+            ));
+        }
+        let rgba = [rgb[0], rgb[1], rgb[2], 1.];
+        let c = rgba.map(|v| (v * 255.).round() as u8);
+        Ok(if c.map(|v| f64::from(v) / 255.) == rgba {
+            StopColor::Bytes(c)
+        } else {
+            StopColor::Precise(Precise { rgba })
+        })
     };
     Ok([color(b"C0", 0.)?, color(b"C1", 1.)?])
 }
@@ -462,6 +456,7 @@ impl Drawing<'_> {
                 space: Default::default(),
             }
         };
+        self.used_luminosity_shading |= state.mask_source == Some(Mode::Luminance);
         let paint = Paint::Field(field);
         crate::paint::validate(&paint)?;
         let [left, top, right, bottom] = state.clip_bounds;

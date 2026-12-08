@@ -174,7 +174,16 @@ A paint is a solid `[r,g,b,a]` byte array or a tagged field. Vector `fill` and s
 | freeform | anchors | space, transform |
 | pattern | width, height, rgba_hex | transform |
 
-`stops` contains 2..64 `{offset,color}` entries with nondecreasing offsets in 0..1 and RGBA8 colors. Equal offsets produce a hard transition: the last stop at that position wins. Outside the first/last stop, their colors extend. `spread` is pad (default), repeat or reflect; repeat wraps t modulo 1 and reflect folds a period of 2, including negative coordinates. Linear endpoints must be at least 0.001 apart. Radial fields use a centered circle with radius 0.001..32768; an affine paint transform provides elliptical gradients. Off-center focal circles are unsupported and their fields are rejected.
+Linear and radial gradients take 2 to 64 `{offset,color}` entries with nondecreasing offsets in 0..1.
+A color can be an RGBA8 array such as `[0,0,255,255]` or an object such as
+`{"rgba":[0.125,0.60001,0.75,1]}` with four finite components in 0..1.
+The two forms can share a ramp. The engine interpolates before quantizing
+to the output format. Existing byte arrays retain their snapshot encoding.
+Rust callers constructing a `paint::Stop` literal can use
+`color: [0,0,255,255].into()` or `paint::StopColor::Precise` with a
+`paint::Precise` value. Read either form with `stop.color.rgba()`.
+
+At equal offsets, the last stop at that position wins. Outside the first/last stop, their colors extend. `spread` is pad (default), repeat or reflect; repeat wraps t modulo 1 and reflect folds a period of 2, including negative coordinates. Linear endpoints must be at least 0.001 apart. Radial fields use a centered circle with radius 0.001..32768; an affine paint transform provides elliptical gradients. Off-center focal circles are unsupported and their fields are rejected.
 
 `space` is srgb (default) or linear_rgb. RGB and alpha interpolate separately in straight form, matching SVG gradient semantics. Linear RGB uses the sRGB transfer function before/after interpolation. A transparent colored stop retains its color contribution until compositing; premultiplied interpolation is not implied. The gradient result is composited in encoded sRGB. Fully transparent rendered pixels are canonical zero, while snapshots retain their original colors.
 

@@ -23,6 +23,7 @@ pub(super) struct Drawing<'a> {
     pub used_profiles: bool,
     pub used_registration: bool,
     pub used_dashed_pen: bool,
+    used_luminosity_shading: bool,
     pub device_rgb_on_cmyk: bool,
     blend_profile: Option<Rc<icc::ProfileSpace>>,
     pub used_form_profile: bool,
@@ -382,15 +383,16 @@ impl Drawing<'_> {
     pub fn ungrouped_paint_page(&self) -> bool {
         !self.page_has_group
             && self.first_ungrouped_incompatible.is_none()
-            && self.document.items.iter().any(|item| {
-                matches!(
-                    &item.content,
-                    Content::Vector {
-                        stroke: Some(_),
-                        ..
-                    }
-                ) || matches!(&item.content, Content::Samples { grid } if grid.pdf_rgb_image)
-            })
+            && (self.used_luminosity_shading
+                || self.document.items.iter().any(|item| {
+                    matches!(
+                        &item.content,
+                        Content::Vector {
+                            stroke: Some(_),
+                            ..
+                        }
+                    ) || matches!(&item.content, Content::Samples { grid } if grid.pdf_rgb_image)
+                }))
     }
     pub fn native_page(&self) -> Result<bool, Error> {
         if self.used_registration
@@ -515,6 +517,7 @@ impl<'a> Drawing<'a> {
             used_profiles: false,
             used_registration: false,
             used_dashed_pen: false,
+            used_luminosity_shading: false,
             device_rgb_on_cmyk: false,
             blend_profile: None,
             used_form_profile: false,

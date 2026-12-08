@@ -76,8 +76,16 @@ fn paint_definition(out: &mut String, name: &str, field: &Field) -> Result<(), E
             out,
             "<stop offset=\"{}\" stop-color=\"{}\" stop-opacity=\"{}\"/>",
             stop.offset,
-            rgb(stop.color),
-            stop.color[3] as f64 / 255.0
+            match stop.color {
+                crate::paint::StopColor::Bytes(c) => rgb(c),
+                crate::paint::StopColor::Precise(p) => format!(
+                    "rgb({}%,{}%,{}%)",
+                    p.rgba[0] * 100.,
+                    p.rgba[1] * 100.,
+                    p.rgba[2] * 100.
+                ),
+            },
+            stop.color.rgba()[3]
         )
         .unwrap();
     }

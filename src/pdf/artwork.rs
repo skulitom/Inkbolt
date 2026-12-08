@@ -34,7 +34,7 @@ pub(super) fn opaque_shading(item: &Item) -> Option<(&crate::paint::Field, &Geom
     };
     (item.blend == BlendMode::Normal
         && item.mask.is_none()
-        && stops.iter().all(|s| s.color[3] == 255))
+        && stops.iter().all(|s| s.color.rgba()[3] == 1.))
     .then_some((field, geometry, *fill_rule))
 }
 
@@ -348,15 +348,15 @@ pub(super) fn prepare(
         if local_frame {
             mask_states.source_to_sheet = Some(placement.source_to_sheet);
         }
-        mask_states.direct_sampled_fill = opaque_fill(owner)
-            && owner.opacity == 1.
-            && owner.fill_opacity == 1.
+        let opaque = opaque_fill(owner) && owner.opacity == 1. && owner.fill_opacity == 1.;
+        mask_states.direct_sampled_fill = opaque
             && instance.items.iter().any(|item| {
                 matches!(&item.content, Content::Samples { grid } if match mask.mode {
                     Mode::Luminance => grid.pdf_gray_decode.is_some(),
                     Mode::Alpha => writer.ungrouped_page && grid.pdf_rgb_image,
                 })
             });
+        mask_states.shaded_fill = opaque && local_shading.is_some() && placement.parent.is_none();
         if let Some(parent) = placement.parent {
             children[parent].insert(owner.id.clone(), mask_states);
         } else {
@@ -462,12 +462,33 @@ pub(super) fn uniform_fill(
     } else {
         item.opacity * item.fill_opacity
     };
-    flat_paint_state(writer, stream, paint, opacity, item.blend)?;
+    // Some print readers convert the active fill through the gray mask
+    // space. Select the RGB color after establishing a full-form shading.
+    let after_mask = if mask.is_some_and(|m| m.shaded_fill)
+        && stream.mask_mode.is_none()
+        && !writer.page_uses_blends
+    {
+        match paint {
+            Paint::Solid([r, g, b, 255]) => Some([*r, *g, *b].map(|v| f64::from(v) / 255.)),
+            Paint::Precise(p) if p.rgba[3] == 1. => Some([p.rgba[0], p.rgba[1], p.rgba[2]]),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if after_mask.is_some() {
+        graphics_state(writer, stream, opacity, item.blend)?;
+    } else {
+        flat_paint_state(writer, stream, paint, opacity, item.blend)?;
+    }
     let mut path_matrix = world;
     if let Some(mask) = mask {
         path_matrix = mask.enter_frame(stream, world)?;
         stream.use_resource("ExtGState", mask.paint, "gs");
         writer.page_requires_backdrop |= stream.mask_mode.is_none();
+    }
+    if let Some(rgb) = after_mask {
+        stream.solid_color(rgb)?;
     }
     stream.path(writer, geometry, path_matrix)?;
     stream.content.push_str(if *fill_rule == FillRule::EvenOdd {

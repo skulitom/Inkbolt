@@ -1437,7 +1437,7 @@ fn capability_report() -> Value {
         "command":"pdf.import","selection":"one_page_by_zero_based_index",
         "catalog_page_labels":"source_only;physical_index_selects_artwork;reported_in_source.page_labels_and_losses",
         "print_boxes":"standalone_sheet_retains_in_viewport_trim_and_bleed_in_vector_canvas.print_boxes;placed_artwork_uses_receiving_sheet",
-        "shading":{"operator":"sh","paint":["axial","concentric_radial_from_zero"],"spread":"pad_both_ends","device_cmyk_page":"normal_DeviceRGB_shading_retained_without_process_conversion","color":"DeviceRGB_with_exact_byte_stops","rgb_mapping":["unremapped","exact_working_DefaultRGB_in_calibrated_RGB_group_with_relative_colorimetric_and_black_point_off"],"functions":["linear_unit_ramp","stitched_linear_intervals"],"mask_source":"normal_DeviceGray_luminosity_or_DeviceGray_or_supported_DeviceRGB_alpha","geometry":"current_clip_with_single_use_outlines_editable"},
+        "shading":{"operator":"sh","paint":["axial","concentric_radial_from_zero"],"spread":"pad_both_ends","device_cmyk_page":"normal_DeviceRGB_shading_retained_without_process_conversion","color":"DeviceRGB_with_RGBA8_or_precise_normalized_stops","rgb_mapping":["unremapped","exact_working_DefaultRGB_in_calibrated_RGB_group_with_relative_colorimetric_and_black_point_off"],"functions":["linear_unit_ramp","stitched_linear_intervals"],"mask_source":"normal_DeviceGray_luminosity_or_DeviceGray_or_supported_DeviceRGB_alpha","geometry":"current_clip_with_single_use_outlines_editable"},
         "registration":{"colorant":"All","alternate":"linear_DeviceCMYK_paper_to_full_on_each_channel","blended_artwork":"ungrouped_sheet_within_an_explicitly_isolated_DeviceRGB_or_calibrated_RGB_group;group_invocations_use_the_parent_space","stroke_operators":["CS","SC","SCN","w","J","j","M","d","S","s"],"storage":"editable_centerline_width_cap_join_miter_and_tint;fill_or_stroke_color.registration","delivery":"reuse_page.pdf_options;document.prepress_addresses_every_prepared_plate","preview":"neutral_working_RGB","unsupported":["hairline","all_zero_nonempty_dash_array","translucent_stroke","stroke_overprint","untagged_DeviceRGB_page_group_with_registration"]},
         "stroke_pens":{"dash":{"setting":["d","ExtGState.D"],"intervals":strokes::MAX_INTERVALS,"units":"pen_user_space","phase":"signed","delivery":"page.pdf_options.editable_dashes"},"spaces":["DeviceRGB","DeviceCMYK","registration"],"paint_operators":["S","s"],"geometry":"editable_line_and_cubic_centerline_with_affine_pen","policy":"positive_width_opaque_normal_knockout","native_delivery":"explicit_paths_with_simple_opaque_RGB_or_full_tint_process_CMYK_on_unprofiled_pages_without_blend_modes"},
         "colors":"device_gray_and_rgb_as_encoded_srgb","paint":"editable_line_and_cubic_fills_and_supported_stroke_pens",
@@ -1483,7 +1483,7 @@ fn capability_report() -> Value {
         "large_vector_nested_forms":"reuse_identical_source_placement_and_clip_on_display_pages_without_knockout_or_external_backdrop",
         "stable_pdf_groups":{"profiles":["standard","large_vector"],"scope":"neutral_mask_roots_and_single_normal_display_fills_inside_isolated_groups"},
         "large_vector_pdf_groups":"reuse_neutral_mask_root_isolation_and_enclosing_isolation_for_single_normal_display_fills",
-        "alpha_gradient_stops":"retain_rgb8_colors_without_a_default_rgb_profile",
+        "alpha_gradient_stops":"retain_RGB8_or_precise_RGB_without_a_default_rgb_profile",
         "luminance":"premultiplied_encoded_srgb","region":"optional_affine_rectangle",
         "native_inks":"owner_inks_preserved;mask_paints_use_display_coverage"
     });
@@ -2415,6 +2415,7 @@ fn capability_report() -> Value {
     capabilities["objects"]["minimum_extent"] = json!(limits::objects::MIN_EXTENT);
     capabilities["geometry_limits"]["minimum_placed_image_extent"] =
         json!(limits::model::MIN_PLACED_IMAGE_EXTENT);
+    capabilities["gradient_stops"] = json!({"fields":["linear","radial"],"color":["rgba8_array","normalized_rgba_object"],"precision":"finite_unit_f64_channels_before_interpolation","pdf":"preserve_linear_function_endpoints","svg":"percent_rgb_and_decimal_opacity"});
     capabilities["paint_limits"] = json!({"minimum_linear_span":limits::paint::MIN_LINEAR_SPAN,"minimum_radial_radius":limits::paint::MIN_RADIAL_RADIUS,"maximum_radial_radius":model::MAX_COORDINATE,"minimum_anchor_separation":limits::paint::MIN_ANCHOR_SEPARATION});
     capabilities["pixel_warps"]["minimum_frame_extent"] =
         json!(limits::pixel_warps::MIN_FRAME_EXTENT);

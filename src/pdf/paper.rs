@@ -65,7 +65,7 @@ fn opaque(paint: &Paint) -> bool {
         Paint::Precise(c) => c.rgba[3] == 1.,
         Paint::Named(r) => r.opacity == 1. && r.overprint.is_knockout(),
         Paint::Field(Field::Linear { stops, .. } | Field::Radial { stops, .. }) => {
-            stops.iter().all(|s| s.color[3] == 255)
+            stops.iter().all(|s| s.color.rgba()[3] == 1.)
         }
         _ => false,
     }
