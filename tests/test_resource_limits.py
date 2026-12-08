@@ -860,6 +860,7 @@ class ResourceLimitTests(unittest.TestCase):
                  'pdf/editable_import/graphics_state_mask/sampled_gray_function/order':1,
                  'pdf/editable_import/images/jpeg/depth':8,
                  'pdf/editable_import/indexed_fills/entries':256,
+                 'pdf/editable_import/images/profiled_palettes/entries':256,
                  'pdf/editable_import/images/jpeg/color_transform/0':0,
                  'pdf/editable_import/images/jpeg/color_transform/1':1,
                  'render_quality/padding_document_units/0':0,

@@ -17,6 +17,11 @@ for current measured scope and the remaining W4 acceptance gates.
 For [shared artwork masks](ARTWORK_MASKS.md#limits-and-verification), large-vector owners
 share the placement and snapshot budgets as well as the distinct-source limit.
 
+[Calibrated image palettes](PDF.md#preserve-a-calibrated-image-palette) count each
+distinct image and profile pairing toward `assets.MAX_ASSETS` and `assets.MAX_ASSET_PIXELS`.
+A PDF export charges each painted crop against `pdf.MAX_IMAGE_PIXELS`. The encoded
+profile, lookup table and sample plane all consume snapshot bytes.
+
 Resource policies share this catalog with validation, discovery and diagnostics.
 Format cardinalities and mathematical definitions remain with their algorithms.
 

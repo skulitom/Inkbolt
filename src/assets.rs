@@ -5,6 +5,8 @@ use crate::{
     render,
 };
 use base64::Engine;
+mod indexed;
+pub use indexed::Indexed;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -56,6 +58,25 @@ pub enum Storage {
         data_base64: String,
         color_policy: ColorPolicy,
     },
+    Indexed(Indexed),
+}
+impl Storage {
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Stored => "stored",
+            Self::Embedded { .. } => "embedded",
+            Self::Encoded { .. } => "encoded",
+            Self::Indexed(_) => "indexed",
+        }
+    }
+
+    pub(crate) fn encoded_len(&self) -> usize {
+        match self {
+            Self::Encoded { data_base64, .. } => data_base64.len(),
+            Self::Indexed(data) => data.encoded_len(),
+            _ => 0,
+        }
+    }
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -164,6 +185,9 @@ pub fn validate(asset: &ImageAsset) -> Result<usize, Error> {
     if let Storage::Encoded { data_base64, .. } = &asset.storage {
         encoded_bytes(asset, data_base64)?;
     }
+    if let Storage::Indexed(data) = &asset.storage {
+        data.check_source(asset)?;
+    }
     Ok(0)
 }
 fn encoded_bytes(asset: &ImageAsset, data: &str) -> Result<Vec<u8>, Error> {
@@ -246,8 +270,21 @@ pub(crate) fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 pub fn load(asset: &ImageAsset, root: Option<&Path>) -> Result<Pixels, Error> {
+    load_retained(asset, root).map(|(pixels, _)| pixels)
+}
+
+fn load_retained(
+    asset: &ImageAsset,
+    root: Option<&Path>,
+) -> Result<(Pixels, Option<Vec<u8>>), Error> {
     validate(asset)?;
+    let mut indexed = None;
     let rgba = match &asset.storage {
+        Storage::Indexed(data) => {
+            let (rgba, samples) = data.decode(asset)?;
+            indexed = Some(samples);
+            rgba
+        }
         Storage::Embedded { rgba_hex } => render::unhex(rgba_hex),
         Storage::Encoded {
             data_base64,
@@ -312,16 +349,27 @@ pub fn load(asset: &ImageAsset, root: Option<&Path>) -> Result<Pixels, Error> {
             bytes[16..].to_vec()
         }
     };
-    Ok(Pixels {
-        width: asset.width,
-        height: asset.height,
-        rgba,
-    })
+    Ok((
+        Pixels {
+            width: asset.width,
+            height: asset.height,
+            rgba,
+        },
+        indexed,
+    ))
 }
 /// Resolve every referenced asset before rendering, including hidden items; never render a partial result.
 pub fn resolve(
     document: &crate::Document,
     root: Option<&Path>,
+) -> Result<BTreeMap<String, Pixels>, Error> {
+    resolve_retained(document, root, None)
+}
+
+pub(crate) fn resolve_retained(
+    document: &crate::Document,
+    root: Option<&Path>,
+    mut indexed: Option<&mut BTreeMap<String, Vec<u8>>>,
 ) -> Result<BTreeMap<String, Pixels>, Error> {
     let mut result = BTreeMap::new();
     for item in &document.items {
@@ -332,15 +380,20 @@ pub fn resolve(
                 .assets
                 .get(asset_id)
                 .ok_or_else(|| invalid("Image refers to an undefined asset"))?;
-            result.insert(
-                asset_id.clone(),
-                load(asset, root).map_err(|e| e.at_asset(asset_id))?,
-            );
+            let (pixels, samples) = load_retained(asset, root).map_err(|e| e.at_asset(asset_id))?;
+            if let (Some(planes), Some(samples)) = (&mut indexed, samples) {
+                planes.insert(asset_id.clone(), samples);
+            }
+            result.insert(asset_id.clone(), pixels);
         }
     }
     Ok(result)
 }
 pub fn embed(asset: &ImageAsset, root: Option<&Path>) -> Result<ImageAsset, Error> {
+    if matches!(asset.storage, Storage::Indexed(_)) {
+        load(asset, root)?;
+        return Ok(asset.clone());
+    }
     if asset.width as u64 * asset.height as u64 > MAX_STORED_PIXELS as u64 {
         return Err(limit(
             "Image is too large to embed; retain its stored identity",

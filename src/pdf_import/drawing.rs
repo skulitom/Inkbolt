@@ -838,7 +838,7 @@ impl<'a> Drawing<'a> {
         let d = pdf.stream_dict(id)?;
         if field(d, b"Subtype")?.named(b"Image") {
             if let Some(profile) = &state.default_rgb
-                && color::rgb_samples(pdf, field(d, b"ColorSpace")?)?
+                && pdf.resolve(field(d, b"ColorSpace")?)?.named(b"DeviceRGB")
                 && !profile.is_working_rgb()?
             {
                 return Err(unsupported(
@@ -880,14 +880,7 @@ impl<'a> Drawing<'a> {
                     self.control,
                 )
             } else {
-                self.images.placement(
-                    pdf,
-                    id,
-                    &mut self.remaining_bytes,
-                    self.profile,
-                    self.control,
-                    self.page_index,
-                )
+                self.image_placement(id, state.default_rgb.as_deref())
             }
             .map_err(|e| located(e, self.page_index, id, None))?;
             if let Content::Samples { grid } = &mut content {

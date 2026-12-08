@@ -1,5 +1,6 @@
 """Reopen embedded image data, row prediction, alpha and independent placements."""
 import base64
+import copy
 from contextlib import closing
 import hashlib
 import struct
@@ -8,7 +9,11 @@ import zlib
 
 import test_pdf_import as pages
 import synthetic_jpeg as jpeg
+from cmyk_fixtures import cmyk_profile
+from pdf_reader import Pdf
+from test_device_color_cli import gray_profile
 from test_mcp import Client
+from test_profiles_cli import builtin, embedded, linear_profile
 
 
 def image(width, height, samples, *, space='DeviceRGB', depth=8, extra=b'', compressed=False):
@@ -30,12 +35,150 @@ def identity(width, height, rgba):
     return hashlib.sha256(b'INKRGBA1' + struct.pack('<II', width, height) + rgba).hexdigest()
 
 
+def calibrated_image(raw, channels, table, *, mask=False):
+    objects = pages.page_objects(
+        b'q 16 0 0 8 0 0 cm /P Do Q q 16 0 0 8 20 16 cm /P Do Q',
+        resources=b'<< /XObject << /P 5 0 R >> >>')
+    # Packed rows [0,1,2,3] and [3,2,1,0]. Select the four entries in reverse.
+    fields = b'/Decode [3 0] /Mask [1 1]'
+    if mask:
+        objects[9] = image(4, 2, bytes([0, 64, 128, 255, 255, 190, 110, 0]), space='DeviceGray')
+        fields += b' /SMask 9 0 R'
+    objects[5] = image(4, 2, bytes([27, 228]), depth=2, space=b'[/Indexed 6 0 R 3 7 0 R]',
+                       compressed=True, extra=fields)
+    objects[6] = b'[/ICCBased 8 0 R]'
+    objects[7] = pages.stream(table, compress=True)
+    objects[8] = pages.stream(raw, b'/N %d' % channels, compress=True)
+    return objects
+
+
 class PdfImageImport(unittest.TestCase):
     setUp = pages.EditablePdfPage.setUp
     invoke = pages.EditablePdfPage.invoke
     read = pages.EditablePdfPage.read
     edit = pages.EditablePdfPage.edit
     rgba = pages.EditablePdfPage.rgba
+
+    def test_calibrated_palettes_retain_components_indices_and_mask_through_crop(self):
+        for space, raw, channels in [('gray', gray_profile(), 1), ('rgb', linear_profile(), 3),
+                                     ('cmyk', cmyk_profile(), 4)]:
+            with self.subTest(space=space):
+                table = bytes((i * 67 + 39) % 256 for i in range(channels * 4))
+                objects = calibrated_image(raw, channels, table, mask=True)
+                opened = self.read(pages.pdf(objects))
+                doc = opened['document']
+                key, = doc['assets']
+                asset = doc['assets'][key]
+                source = opened['image_sources'][key]
+                self.assertTrue(source['mask_overridden_by_soft_mask'])
+                self.assertEqual(source['palette_profile']['sha256'], hashlib.sha256(raw).hexdigest())
+                self.assertEqual(source['palette_profile']['space'], space)
+                self.assertFalse(any('expanded into' in loss for loss in opened['losses']))
+                self.assertEqual(asset['storage']['type'], 'indexed')
+                indices = bytes([3, 2, 1, 0, 0, 1, 2, 3])
+                alpha = bytes([0, 64, 128, 255, 255, 190, 110, 0])
+                entries = [[v/255 for v in table[i:i+channels]] for i in range(0, len(table), channels)]
+                converted = self.invoke(dict(command='color.convert', values=entries,
+                    source=dict(space=space, profile=embedded(raw)),
+                    destination=dict(space='rgb', profile=builtin('srgb')), intent='relative_colorimetric'))
+                rgb = [bytes(round(255*v) for v in c['values']) for c in converted['samples']]
+                samples = b''.join(rgb[i]+bytes([a]) for i, a in zip(indices, alpha))
+                self.assertEqual(asset['sha256'], identity(4, 2, samples))
+                second = doc['items'][1]['id']
+                moved = self.edit(doc, [
+                    dict(op='image', id=second, asset_id=key, width=2, height=2,
+                         crop=dict(x=1, y=0, width=2, height=2)),
+                    dict(op='transform', id=second, matrix=[4,0,0,4,24,8])])
+                self.assertEqual(moved['items'][0], doc['items'][0])
+                output = self.invoke(dict(command='document.export', format='pdf', document=moved))
+                self.assertEqual(output['pdf']['profiled_palette_images'], 2)
+                reader = Pdf(output)
+                images = {obj['Width']: (n, obj) for n, obj in reader.objects.items()
+                          if isinstance(obj, dict) and obj.get('Subtype') == 'Image'
+                          and isinstance(obj.get('ColorSpace'), list)}
+                self.assertEqual(sorted(images), [2, 4])
+                refs = set()
+                for width, (n, obj) in images.items():
+                    family, (base, ref), high, lookup = obj['ColorSpace']
+                    refs.add(ref)
+                    self.assertEqual((family, base, high, lookup), ('Indexed', 'ICCBased', 3, table))
+                    self.assertEqual(reader.streams[ref], raw)
+                    self.assertEqual(reader.objects[ref]['N'], channels)
+                    positions = range(8) if width == 4 else [1, 2, 5, 6]
+                    self.assertEqual(reader.streams[n], bytes(indices[i] for i in positions))
+                    self.assertEqual(reader.streams[obj['SMask']], bytes(alpha[i] for i in positions))
+                self.assertEqual(len(refs), 1)
+                again = self.read(base64.b64decode(output['data']))['document']
+                self.assertEqual(self.rgba(again), self.rgba(moved))
+                self.assertIn(asset, again['assets'].values())
+
+    def test_calibrated_palette_identity_is_distinct_from_preview_and_rejects_damage(self):
+        raw = linear_profile()
+        table = bytes([76, 120, 212])*4
+        objects = calibrated_image(raw, 3, table)
+        doc = self.read(pages.pdf(objects))['document']
+        key, = doc['assets']
+        asset = doc['assets'][key]
+        samples = zlib.decompress(base64.b64decode(asset['storage']['data_base64']))
+        self.assertEqual(samples[::2], bytes([3, 2, 1, 0, 0, 1, 2, 3]))
+        self.assertEqual(samples[1::2], bytes([255, 0, 255, 255, 255, 255, 0, 255]))
+        self.assertEqual(self.invoke(dict(command='asset.embed', asset=asset)), asset)
+        self.assertTrue(self.invoke(dict(command='asset.verify', asset=asset))['valid'])
+        info = self.invoke(dict(command='document.inspect', document=doc))
+        manifest = info['resource_manifest']['images'][key]
+        self.assertEqual(manifest['profile_sha256'], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(manifest['indexed_source_sha256'], asset['provenance']['source_sha256'])
+        self.assertEqual(info['assets'][0]['storage'], 'indexed')
+        for field, value in [('lookup_hex', bytes(12).hex()), ('data_base64', 'AA=='),
+                             ('encoding', dict(space='rgb', profile=embedded(linear_profile(gamma=2))))]:
+            damaged = copy.deepcopy(doc)
+            damaged['assets'][key]['storage'][field] = value
+            error = self.invoke(dict(command='document.export', format='pdf', document=damaged), 1)
+            self.assertEqual(error['code'], 'ASSET_CORRUPT')
+        # An untrusted snapshot can recompute source hashes. Check the plane itself.
+        prefix = (b'INKINDEX1' + struct.pack('<IIB', 4, 2, 3) + hashlib.sha256(raw).hexdigest().encode()
+                  + struct.pack('<I', len(table)*2) + table.hex().encode())
+        for payload in (zlib.compress(samples) + b'x', zlib.compress(samples)[:-1],
+                        zlib.compress(samples[:-2]), zlib.compress(bytes(65536)),
+                        zlib.compress(b'\x04' + samples[1:]), zlib.compress(bytes(len(samples)))):
+            damaged = copy.deepcopy(asset)
+            encoded = base64.b64encode(payload)
+            damaged['storage']['data_base64'] = encoded.decode()
+            damaged['provenance']['source_sha256'] = hashlib.sha256(prefix+encoded).hexdigest()
+            error = self.invoke(dict(command='asset.verify', asset=damaged), 1)
+            self.assertIn(error['code'], ('ASSET_CORRUPT', 'INVALID_DOCUMENT'))
+            self.assertNotIn('source identity', error['message'])
+        for fields in [b'/N 1', b'/N 3 /Alternate /DeviceGray', b'/N 3 /Range [0 1 0 1 0 2]']:
+            objects[8] = pages.stream(raw, fields)
+            self.assertEqual(self.read(pages.pdf(objects), 1)['details']['object'], 5)
+        invalid = calibrated_image(raw, 3, table[:-1])
+        self.assertEqual(self.read(pages.pdf(invalid), 1)['code'], 'INVALID_PDF')
+
+    def test_shared_palette_follows_each_forms_rgb_default_unless_explicit(self):
+        profiles = [linear_profile(), linear_profile(gamma=2)]
+        objects = pages.page_objects(
+            b'/A Do q 1 0 0 1 20 0 cm /B Do Q /A Do',
+            resources=b'<< /XObject << /A 6 0 R /B 7 0 R >> >>')
+        for at, raw in enumerate(profiles):
+            objects[6+at] = pages.stream(b'8 0 0 8 0 0 cm /I Do',
+                b'/Subtype /Form /BBox [0 0 8 8] /Resources << /XObject << /I 5 0 R >> '
+                b'/ColorSpace << /DefaultRGB [/ICCBased %d 0 R] >> >>' % (8+at))
+            objects[8+at] = pages.stream(raw, b'/N 3')
+        for explicit in (False, True):
+            base = b'[/ICCBased 8 0 R]' if explicit else b'/DeviceRGB'
+            objects[5] = image(1, 1, b'\0', space=b'[/Indexed '+base+b' 0 <4080bf>]')
+            doc = self.read(pages.pdf(objects))['document']
+            a, b, c = [i['content']['asset_id'] for i in doc['items'] if i['content']['type']=='image']
+            self.assertEqual(a, c)
+            self.assertEqual(a == b, explicit)
+            self.assertEqual(len(doc['assets']), 1 if explicit else 2)
+            for key, expected in [(a, profiles[0]), (b, profiles[0 if explicit else 1])]:
+                storage = doc['assets'][key]['storage']
+                self.assertEqual(storage['encoding']['profile'], embedded(expected))
+            self.assertEqual(doc['assets'][a]['sha256'] == doc['assets'][b]['sha256'], explicit)
+            delivery = self.invoke(dict(command='document.export', format='pdf', document=doc))
+            reopened = self.read(base64.b64decode(delivery['data']))['document']
+            self.assertEqual(self.rgba(reopened), self.rgba(doc))
 
     def test_ascii85_packed_samples_predictors_jpeg_and_parallel_parameters(self):
         for samples in [bytes(4), b'\xff', b'\xff\xff', b'\xff\xff\xff', b'\xff'*4, bytes(range(17))]:

@@ -63,10 +63,7 @@ impl FillSpace {
             }
         }
         let palette = Palette::read(pdf, value)?;
-        let (components, profile) = if let Value::Array(parts) = palette.base
-            && let Some(family) = parts.first()
-            && pdf.resolve(family)?.named(b"ICCBased")
-        {
+        let (components, profile) = if let Some(parts) = palette.icc_parts(pdf)? {
             let profile = drawing.profiles.read(pdf, parts, remaining, control)?;
             (profile.space.channels(), Some(profile))
         } else {
@@ -202,18 +199,6 @@ impl FillSpace {
     }
 }
 
-/// Which admitted sample spaces take their components from device RGB?
-pub(super) fn rgb_samples(pdf: &Container, space: &Value) -> Result<bool, Error> {
-    let space = pdf.resolve(space)?;
-    if let Value::Array(parts) = space
-        && let [family, base, _, _] = parts.as_slice()
-        && pdf.resolve(family)?.named(b"Indexed")
-    {
-        return Ok(pdf.resolve(base)?.named(b"DeviceRGB"));
-    }
-    Ok(space.named(b"DeviceRGB"))
-}
-
 pub(super) struct Palette<'a> {
     base: &'a Value,
     high: usize,
@@ -240,6 +225,16 @@ impl<'a> Palette<'a> {
             high,
             lookup,
         })
+    }
+
+    pub fn icc_parts(&self, pdf: &Container) -> Result<Option<&'a [Value]>, Error> {
+        if let Value::Array(parts) = self.base
+            && let Some(family) = parts.first()
+            && pdf.resolve(family)?.named(b"ICCBased")
+        {
+            return Ok(Some(parts));
+        }
+        Ok(None)
     }
 
     pub fn device_channels(&self) -> Result<usize, Error> {

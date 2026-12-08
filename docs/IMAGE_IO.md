@@ -38,6 +38,24 @@ See [SVG images](SVG_IMPORT.md#placed-images) for explicit local roots, defaults
 placement and atomic insertion. Ordinary `asset.import` continues publishing its
 normalized content-addressed store entry.
 
+### Calibrated image palettes
+
+[PDF palette import](PDF.md#preserve-a-calibrated-image-palette) can produce
+an `indexed` asset. Its `encoding` contains the embedded ICC profile,
+`lookup_hex` holds one to 256 entries in that profile's component order, and
+`data_base64` holds a single zlib stream of row-major index and alpha byte
+pairs. The snapshot is self-contained. `asset.embed` verifies and returns
+the indexed descriptor so later PDF exports can recover every component.
+
+The asset's `sha256` identifies straight RGBA8 display pixels. Its provenance
+also binds the dimensions, channel count, profile digest, lookup table and
+encoded plane. Resource manifests report `indexed_source_sha256` and
+`profile_sha256` alongside the preview identity. Two distinct palettes can
+produce the same preview. Keep
+the complete asset descriptor for transfers and saved edits. `asset.verify`
+checks both identities, profile compatibility, exact decompressed extent
+and each index against the table.
+
 ## Export
 
 `document.export` and `artboard.export` accept format-specific `image_options`. For `document.publish` and `session.publish`, place them inside `output`.

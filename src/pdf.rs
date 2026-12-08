@@ -108,6 +108,7 @@ struct Writer {
     bytes: usize,
     commands: usize,
     pixels: u64,
+    profiled_palette_images: usize,
     grid_mask_samples: u64,
     grid_masks: usize,
     artwork_alpha_masks: usize,
@@ -835,14 +836,24 @@ fn rgb_image_object(
         rgb.extend_from_slice(&pixel[..3]);
         gray.push(pixel[3]);
     }
+    image_object(writer, dimensions, "/DeviceRGB", &rgb, &gray)
+}
+
+fn image_object(
+    writer: &mut Writer,
+    [width, height]: [u32; 2],
+    space: &str,
+    samples: &[u8],
+    gray: &[u8],
+) -> Result<usize, Error> {
     let mask = if gray.iter().any(|&a| a != 255) {
         writer.page_requires_backdrop = true;
-        let id = writer.stream(&format!("/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Interpolate false"), &gray)?;
+        let id = writer.stream(&format!("/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Interpolate false"), gray)?;
         format!("/SMask {id} 0 R")
     } else {
         String::new()
     };
-    writer.stream(&format!("/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Interpolate false {mask}"), &rgb)
+    writer.stream(&format!("/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {space} /BitsPerComponent 8 /Interpolate false {mask}"), samples)
 }
 
 fn image(
@@ -854,6 +865,47 @@ fn image(
     world: Matrix,
 ) -> Result<(), Error> {
     let id = rgb_image_object(writer, dimensions, rgba)?;
+    place_image(stream, id, size, world)
+}
+
+fn indexed_image_object(
+    writer: &mut Writer,
+    data: &assets::Indexed,
+    samples: &[u8],
+    asset: &assets::ImageAsset,
+    crop: assets::Crop,
+) -> Result<usize, Error> {
+    charge_image(writer, crop.width, crop.height)?;
+    let width = asset.width;
+    // The asset resolver verified this digest against the embedded ICC bytes.
+    let cached = asset
+        .provenance
+        .as_ref()
+        .and_then(|p| p.source_profile_sha256.as_ref())
+        .and_then(|hash| writer.device_profiles.get(hash));
+    let base = match cached {
+        Some(id) => format!("[/ICCBased {id} 0 R]"),
+        None => inks::device_space(writer, &data.encoding)?,
+    };
+    let high = data.lookup_hex.len() / (2 * data.encoding.space.channels()) - 1;
+    let space = format!("[/Indexed {base} {high} <{}>]", data.lookup_hex);
+    let len = crop.width as usize * crop.height as usize;
+    let mut indices = Vec::with_capacity(len);
+    let mut alpha = Vec::with_capacity(len);
+    for y in crop.y..crop.y + crop.height {
+        writer.control.check()?;
+        let start = (y as usize * width as usize + crop.x as usize) * 2;
+        let row = &samples[start..start + crop.width as usize * 2];
+        for &[index, opacity] in row.as_chunks::<2>().0 {
+            indices.push(index);
+            alpha.push(opacity);
+        }
+    }
+    writer.profiled_palette_images += 1;
+    image_object(writer, [crop.width, crop.height], &space, &indices, &alpha)
+}
+
+fn place_image(stream: &mut Stream, id: usize, size: [f64; 2], world: Matrix) -> Result<(), Error> {
     stream.content.push_str("q\n");
     let matrix = image_matrix(world, size);
     stream
@@ -998,6 +1050,7 @@ struct PageResources {
     fonts: crate::fonts::Cache,
     text: TextDelivery,
     pixels: BTreeMap<String, assets::Pixels>,
+    indexed_samples: BTreeMap<String, Vec<u8>>,
     layouts: BTreeMap<String, crate::text::Layout>,
     masks: crate::masks::PreparedDocument,
     artwork_masks: BTreeMap<String, opacity::States>,
@@ -1278,14 +1331,18 @@ fn item_paint(
         } => {
             let pixels = &resources.pixels[asset_id];
             let crop = assets::crop(pixels.width, pixels.height, *crop)?;
-            image(
-                writer,
-                stream,
-                [crop.width, crop.height],
-                &pixels.cropped(crop),
-                [*width, *height],
-                world,
-            )?;
+            let id = if let assets::Storage::Indexed(data) = &document.assets[asset_id].storage {
+                indexed_image_object(
+                    writer,
+                    data,
+                    &resources.indexed_samples[asset_id],
+                    &document.assets[asset_id],
+                    crop,
+                )?
+            } else {
+                rgb_image_object(writer, [crop.width, crop.height], &pixels.cropped(crop))?
+            };
+            place_image(stream, id, [*width, *height], world)?;
         }
         Content::Raster {
             width,
@@ -1965,7 +2022,13 @@ pub fn export_controlled(
         if native_external {
             writer.form_visits = Some(BTreeMap::new());
         }
-        let pixels = assets::resolve(page, resources.asset_root.as_deref())?;
+        // Prepare once per shared source, even for many small cropped placements.
+        let mut indexed_samples = BTreeMap::new();
+        let pixels = assets::resolve_retained(
+            page,
+            resources.asset_root.as_deref(),
+            Some(&mut indexed_samples),
+        )?;
         let masks =
             crate::masks::prepare_document(page, resources.asset_root.as_deref(), &writer.control)?;
         let footprint_unions = knockout::footprint_unions(page, &writer.control)?;
@@ -1977,6 +2040,7 @@ pub fn export_controlled(
             fonts,
             text: options.text,
             pixels,
+            indexed_samples,
             layouts,
             masks,
             artwork_masks,
@@ -2269,6 +2333,7 @@ pub fn export_controlled(
     let registration_paints = writer.registration_paints;
     let dashed_pens = writer.dashed_pens;
     let image_pixels = writer.pixels;
+    let profiled_palette_images = writer.profiled_palette_images;
     let grid_masks = writer.grid_masks;
     let artwork_alpha_masks = writer.artwork_alpha_masks;
     let artwork_luminance_masks = writer.artwork_luminance_masks;
@@ -2331,6 +2396,10 @@ pub fn export_controlled(
         if grid_mask_samples != 0 {
             result["losses"].as_array_mut().unwrap().push(json!("PDF stores sampled opacity grids at 16-bit precision. Readers can soften fine checkerboards and stripes or shift a cell edge. Use a PNG proof for exact preview pixels and keep the snapshot to edit the mask."));
         }
+    }
+    if profiled_palette_images > 0 {
+        result["pdf"]["profiled_palette_images"] = json!(profiled_palette_images);
+        result["losses"].as_array_mut().unwrap().push(json!("Indexed images keep their ICC profiles and original color tables. PDF readers convert those colors independently of the sRGB preview."));
     }
     if gradient_opacity_masks > 0 {
         result["pdf"]["gradient_opacity_masks"] = json!(gradient_opacity_masks);

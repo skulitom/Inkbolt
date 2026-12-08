@@ -56,12 +56,7 @@ impl<'a> Source<'a> {
             let crop = assets::crop(asset.width, asset.height, *crop)?;
             let region = region(crop.width, crop.height, requested)?;
             let memory = asset.width as u64 * asset.height as u64 * 16
-                + match &asset.storage {
-                    assets::Storage::Encoded { data_base64, .. } => {
-                        data_base64.len() as u64 * 3 / 4
-                    }
-                    _ => 0,
-                };
+                + asset.storage.encoded_len() as u64 * 3 / 4;
             admit(
                 Grid::new(region.width, region.height, options.step)?.len(),
                 0,

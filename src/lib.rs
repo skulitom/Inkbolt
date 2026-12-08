@@ -1418,6 +1418,21 @@ fn capability_report() -> Value {
         "placement":{"root":"placement.item_id","units":"points","operation":"transfer","clip":"declared_bounds","pdf_delivery":"ungrouped_clipped_frame;use_page.pdf_options_for_standalone_export"},
         "unsupported":["procedures","external_resources","binary_sections","hairlines","computed_arrays","square_capped_point_subpaths","fonts","images","empty_clip_paths","clip_reset_and_clip_stack_operators","mixed_CMYK_and_display_paints"]
     });
+    let pdf_image_import = json!({
+        "samples":"DeviceGray_DeviceRGB_or_Indexed","bits_per_component":[1,2,4,8],
+        "storage":"self_contained_sRGB_PNG_or_retained_ICC_palette_shared_per_image_XObject","sampling":"nearest",
+        "filters":["raw","FlateDecode","DCTDecode","ASCIIHexDecode","ASCII85Decode","ASCII85Decode+FlateDecode","ASCII85Decode+DCTDecode"],"predictors":["none","TIFF_2","PNG_10_to_15"],
+        "ascii_hex_end":"explicit_marker_or_exact_whole_byte_sample_extent",
+        "jpeg":{"coding":["baseline_huffman","progressive_huffman"],"depth":8,"color_transform":[0,1],"placement":"PDF_image_matrix","app14":true,"transform_precedence":["APP14","ColorTransform","PDF_default"]},
+        "decode":"identity_or_inversion_per_device_component","indexed":"DeviceGray_DeviceRGB_or_ICCBased_palette_with_interpolated_Decode",
+        "profiled_palettes":{"base":["Gray","RGB","CMYK"],"entries":256,"range":"unit",
+            "storage":"indexed","preview":"relative_colorimetric_srgb8",
+            "default_rgb":"scoped_per_DeviceRGB_palette_unless_explicit_ICCBased",
+            "policy":"relative_colorimetric_inherited_black_point","embed":"retain_verified_indexed_asset",
+            "pdf":"original_ICC_and_lookup_with_decoded_indices_and_alpha"},
+        "alpha":"encoded_sample_color_key_or_same_size_grayscale_SMask_without_Matte",
+        "max_pixels_per_image":pdf::MAX_IMAGE_PIXELS
+    });
     capabilities["pdf"]["editable_import"] = json!({
         "command":"pdf.import","selection":"one_page_by_zero_based_index",
         "catalog_page_labels":"source_only;physical_index_selects_artwork;reported_in_source.page_labels_and_losses",
@@ -1440,14 +1455,7 @@ fn capability_report() -> Value {
         "editable_text":{"operators":["Tj","TJ","Tf","TL","Tm","Td","TD","T*","Tc","Tw","Tz","Ts","'","\""],"storage":"one_native_text_frame_per_nonempty_shown_string","paint":"opaque_normal_device_or_indexed_display_fill;process_CMYK_or_Separation_on_native_pages;ICCBased_process_fill;no_text_overprint","fill_state_between_strings":["g","rg","k","cs","sc","scn","gs","ri"],"static_fonts":["symbolic_TrueType_Mac_byte_codes","Identity-H_CIDFontType2","explicit_name_keyed_OpenType_CFF","horizontal_CID_keyed_OpenType_CFF"],"requires":["explicit_ToUnicode","licensed_font_binding_by_embedded_sha256","matching_cluster_placement_advances_and_outlines"],"receipt":"font_sources"},
         "blend_modes":blending::MODES.iter().filter_map(|mode| pdf::blend_name(*mode)).collect::<Vec<_>>(),
         "color_burn_and_dodge":"PDF_2.0_header_or_catalog_version",
-        "images":{"samples":"DeviceGray_DeviceRGB_or_Indexed","bits_per_component":[1,2,4,8],
-            "storage":"self_contained_sRGB_PNG_shared_per_image_XObject","sampling":"nearest",
-            "filters":["raw","FlateDecode","DCTDecode","ASCIIHexDecode","ASCII85Decode","ASCII85Decode+FlateDecode","ASCII85Decode+DCTDecode"],"predictors":["none","TIFF_2","PNG_10_to_15"],
-            "ascii_hex_end":"explicit_marker_or_exact_whole_byte_sample_extent",
-            "jpeg":{"coding":["baseline_huffman","progressive_huffman"],"depth":8,"color_transform":[0,1],"placement":"PDF_image_matrix","app14":true,"transform_precedence":["APP14","ColorTransform","PDF_default"]},
-            "decode":"identity_or_inversion_per_device_component","indexed":"DeviceGray_or_DeviceRGB_palette_with_interpolated_Decode",
-            "alpha":"encoded_sample_color_key_or_same_size_grayscale_SMask_without_Matte",
-            "max_pixels_per_image":pdf::MAX_IMAGE_PIXELS},
+        "images":pdf_image_import,
         "forms":"local_resources_bounds_transforms_opacity_and_isolated_group_blends",
         "source":"read_only_classic_xref_pdf","unsupported":"located_refusal"
     });
@@ -3365,7 +3373,7 @@ pub fn execute_controlled(request: Request, context: &control::Control) -> Resul
             let items: Vec<Value> = (0..document.items.len())
                 .map(|i| inspect_item(&document, i, &mut geometry))
                 .collect::<Result<_, _>>()?;
-            let assets:Vec<_>=document.assets.iter().map(|(id,a)|json!({"id":id,"width":a.width,"height":a.height,"sha256":a.sha256,"storage":match a.storage{assets::Storage::Stored=>"stored",assets::Storage::Embedded{..}=>"embedded",assets::Storage::Encoded{..}=>"encoded"},"provenance":a.provenance,"used_by":document.items.iter().filter_map(|item|match &item.content{model::Content::Image{asset_id,..} if asset_id==id=>Some(&item.id),_=>None}).collect::<Vec<_>>()})).collect();
+            let assets:Vec<_>=document.assets.iter().map(|(id,a)|json!({"id":id,"width":a.width,"height":a.height,"sha256":a.sha256,"storage":a.storage.kind(),"provenance":a.provenance,"used_by":document.items.iter().filter_map(|item|match &item.content{model::Content::Image{asset_id,..} if asset_id==id=>Some(&item.id),_=>None}).collect::<Vec<_>>()})).collect();
             let fonts:Vec<_>=document.fonts.iter().map(|(id,font)|json!({"id":id,"font":font,"used_by":document.items.iter().filter(|item|instances::any_content(&item.content,&|c|match c {model::Content::Text {frame}=>text::styles(frame).any(|s|s.font_ids().any(|f|f==id)),model::Content::StoryFrame {story_id,..}=>document.stories.get(story_id).is_some_and(|story|story.styles().any(|s|s.font_ids().any(|f|f==id))),_=>false})).map(|item|&item.id).collect::<Vec<_>>()})).collect();
             Ok(
                 json!({"stories":document.stories,"swatches":swatches::inspect(&document)?,"background":backgrounds::inspect(&document),"metadata":document.metadata,"resource_manifest":metadata::manifest(&document),"id":document.id,"revision":document.revision,"kind":document.kind,"width":document.width,"height":document.height,"canvas_bounds":if document.vector_canvas.is_some(){json!(vector_canvas::bounds(&document))}else{json!([0,0,document.width,document.height])},"vector_canvas":document.vector_canvas.map(|c|c.receipt(document.resolution_ppi)).transpose()?,"output_profile":document.output_profile.as_ref().map(profiles::summary).transpose()?,"global_light":document.global_light,"resolution_ppi":document.resolution_ppi,"variants":document.variants,"selection":selection,"channels":channels::inspect(&document),"ink_recipe":ink_recipes::inspect(&document),"items":items,"assets":assets,"fonts":fonts,"artboards":boards::inspect(&document)?,"resource_profile":document.resource_profile,"bounds_semantics":"Unclipped geometry only; excludes strokes, visibility and opacity. Text uses its frame here; text.inspect reports glyph ink. Resource inventories are structural; use asset.verify/font.verify to check stored bytes."}),

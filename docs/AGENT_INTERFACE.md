@@ -118,8 +118,8 @@ One UTF-8 JSON request per invocation, at most 16 MiB. Pass a file path or write
 | sample.measure | document; optional points, asset_root, font_root | Full-precision rendered samples, minima/maxima and negative/above-white channel counts; no display projection |
 | sample.import | source_path, id; optional resolution_ppi (96), color_policy, storage.store_root | New native-depth raster document; inline by default or immutable native blocks with explicit storage. Source hash and interpretation/loss receipts; see SAMPLES.md and NATIVE_SAMPLE_STORAGE.md |
 | asset.import | source_path, store_root; optional color_policy, input_profile | Pinned image asset, created flag, source_format and metadata losses |
-| asset.verify | asset; optional asset_root | Verify embedded/stored pixel identity and dimensions |
-| asset.embed | asset; optional asset_root | An equivalent small embedded asset descriptor |
+| asset.verify | asset; optional asset_root | Verify pixel identity and dimensions, including encoded sources and calibrated palettes |
+| asset.embed | asset; optional asset_root | An equivalent small embedded asset descriptor, or the verified self-contained [indexed descriptor](IMAGE_IO.md#calibrated-image-palettes) |
 | document.create | id, kind, width, height; optional resolution_ppi | Empty schema-v2 snapshot at revision zero |
 | document.validate | document | Validated, normalized snapshot |
 | document.inspect | document | Stack order, IDs, visibility, locks and geometric bounds |

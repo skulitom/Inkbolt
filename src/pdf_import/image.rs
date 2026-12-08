@@ -1,6 +1,6 @@
 use super::filters::{Codec, Filters};
 use super::*;
-use crate::{assets, model::Content};
+use crate::{assets, model::Content, profiles::device::Endpoint};
 use base64::Engine;
 use num_rational::BigRational;
 use num_traits::ToPrimitive;
@@ -28,23 +28,21 @@ struct Plane<'a> {
 }
 
 struct IndexedSamples {
-    entries: usize,
-    by_code: Vec<[u8; 3]>,
+    entries: Vec<[u8; 4]>,
+    by_code: Vec<u8>,
+    encoding: Option<Endpoint>,
 }
 
 impl IndexedSamples {
     fn new(
         pdf: &Container,
-        colors: &[[u8; 4]],
+        entries: Vec<[u8; 4]>,
+        encoding: Option<Endpoint>,
         bits: usize,
         decode: Option<&Value>,
     ) -> Result<Self, Error> {
         let maximum = (1u16 << bits) - 1;
-        let high = colors.len() - 1;
-        let rgb = |index: usize| {
-            let [r, g, b, _] = colors[index];
-            [r, g, b]
-        };
+        let high = entries.len() - 1;
         let by_code = if let Some(decode) = decode {
             let Value::Array(values) = pdf.resolve(decode)? else {
                 return Err(invalid("Expected indexed image Decode array"));
@@ -68,17 +66,18 @@ impl IndexedSamples {
                 } else {
                     index.to_usize().unwrap_or(high).min(high)
                 };
-                table.push(rgb(index));
+                table.push(index as u8);
                 value += &step;
             }
             table
         } else {
             (0..=maximum)
-                .map(|code| rgb(usize::from(code).min(high)))
+                .map(|code| usize::from(code).min(high) as u8)
                 .collect()
         };
         Ok(Self {
-            entries: colors.len(),
+            entries,
+            encoding,
             by_code,
         })
     }
@@ -238,6 +237,7 @@ impl<'a> Plane<'a> {
         remaining: &mut usize,
         control: &Control,
         mask_artwork: bool,
+        palette_encoding: Option<Endpoint>,
     ) -> Result<Self, Error> {
         allowed(
             d,
@@ -308,8 +308,21 @@ impl<'a> Plane<'a> {
             (1, None)
         } else {
             let palette = color::Palette::read(pdf, space)?;
-            let colors = palette.entries(pdf, palette.device_channels()?, remaining, control)?;
-            (1, Some(IndexedSamples::new(pdf, &colors, bits, decode)?))
+            let channels = match &palette_encoding {
+                Some(encoding) => encoding.space.channels(),
+                None => palette.device_channels()?,
+            };
+            let colors = palette.entries(pdf, channels, remaining, control)?;
+            (
+                1,
+                Some(IndexedSamples::new(
+                    pdf,
+                    colors,
+                    palette_encoding,
+                    bits,
+                    decode,
+                )?),
+            )
         };
         let mut invert = [false; 3];
         if let Some(decode) = decode.filter(|_| palette.is_none()) {
@@ -355,9 +368,9 @@ impl<'a> Plane<'a> {
         })
     }
 
-    /// Decode straight color and the intrinsic opacity plane. Both ordinary
-    /// placements and editable alpha-mask artwork use the same image rules.
-    fn rgba(
+    /// Straight RGBA for device colors. Calibrated tables keep the decoded
+    /// index in the first byte until it is paired with the final alpha.
+    fn samples_with_alpha(
         &self,
         pdf: &Container,
         id: Id,
@@ -372,7 +385,7 @@ impl<'a> Plane<'a> {
         source["components"] = json!(self.components);
         source["bits_per_component"] = json!(self.bits);
         if let Some(palette) = &self.palette {
-            source["palette_entries"] = json!(palette.entries);
+            source["palette_entries"] = json!(palette.entries.len());
         }
         if let Some(key) = &self.color_key {
             source["color_key"] = json!(key);
@@ -381,7 +394,7 @@ impl<'a> Plane<'a> {
             let mask_id = reference(v)?;
             let mut decode_mask = || {
                 let d = pdf.stream_dict(mask_id)?;
-                let mask = Plane::describe(pdf, d, remaining, control, false)?;
+                let mask = Plane::describe(pdf, d, remaining, control, false, None)?;
                 if mask.components != 1
                     || mask.palette.is_some()
                     || d.contains_key(b"Mask".as_slice())
@@ -490,7 +503,12 @@ impl<'a> Plane<'a> {
                         transparent &= (low..=high).contains(&code);
                     }
                     if let Some(palette) = &self.palette {
-                        pixel[..3].copy_from_slice(&palette.by_code[usize::from(code)]);
+                        let index = palette.by_code[usize::from(code)];
+                        if palette.encoding.is_some() {
+                            pixel[0] = index;
+                        } else {
+                            pixel[..3].copy_from_slice(&palette.entries[usize::from(index)][..3]);
+                        }
                         continue;
                     }
                     if self.invert[channel] {
@@ -607,14 +625,14 @@ impl Images {
         control: &Control,
         page: usize,
     ) -> Result<(Content, [u32; 2]), Error> {
-        let plane = Plane::describe(pdf, pdf.stream_dict(id)?, remaining, control, false)?;
+        let plane = Plane::describe(pdf, pdf.stream_dict(id)?, remaining, control, false, None)?;
         if plane.bits != 8 || plane.components != 3 {
             return Err(unsupported(
                 "PDF alpha-mask RGB images require 8-bit DeviceRGB",
             ));
         }
         self.charge_mask_storage(plane.size, 4, profile)?;
-        let (rgba, mut source) = plane.rgba(pdf, id, remaining, control, page)?;
+        let (rgba, mut source) = plane.samples_with_alpha(pdf, id, remaining, control, page)?;
         let [width, height] = plane.size;
         source["width"] = json!(width);
         source["height"] = json!(height);
@@ -651,7 +669,7 @@ impl Images {
         control: &Control,
     ) -> Result<(Content, [u32; 2]), Error> {
         use crate::samples::PdfGrayDecode;
-        let plane = Plane::describe(pdf, pdf.stream_dict(id)?, remaining, control, true)?;
+        let plane = Plane::describe(pdf, pdf.stream_dict(id)?, remaining, control, true, None)?;
         if !matches!(plane.encoding, Encoding::Samples { predictor: 1 }) {
             return Err(unsupported(
                 "PDF mask artwork images require raw or Flate samples without prediction",
@@ -809,52 +827,115 @@ impl Images {
             control,
         )
     }
-    pub fn placement(
+}
+
+impl drawing::Drawing<'_> {
+    pub fn image_placement(
         &mut self,
-        pdf: &Container,
         id: Id,
-        remaining: &mut usize,
-        profile: ResourceProfile,
-        control: &Control,
-        page: usize,
+        default_rgb: Option<&icc::ProfileSpace>,
     ) -> Result<(Content, [u32; 2]), Error> {
-        let key = format!("image-{}-{}", id.0, id.1);
-        if !self.assets.contains_key(&key) {
-            if self.assets.len() >= assets::MAX_ASSETS {
+        let images = &mut self.images;
+        let pdf = self.pdf;
+        let page = self.page_index;
+        let profile = self.profile;
+        let remaining = &mut self.remaining_bytes;
+        let control = self.control;
+        let d = pdf.stream_dict(id)?;
+        let space = pdf.resolve(field(d, b"ColorSpace")?)?;
+        let mut key = format!("image-{}-{}", id.0, id.1);
+        // A single XObject can be painted under different form-local RGB defaults.
+        // Explicit ICC bases take precedence and are independent of that scope.
+        let explicit;
+        let base = if matches!(space, Value::Array(_)) {
+            let palette = color::Palette::read(pdf, space)?;
+            if let Some(parts) = palette.icc_parts(pdf)? {
+                explicit = self.profiles.read(pdf, parts, remaining, control)?;
+                Some(explicit.as_ref())
+            } else if let Some(rgb) = default_rgb
+                && palette.device_channels()? == 3
+            {
+                key.push('-');
+                key.push_str(&rgb.digest);
+                Some(rgb)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if !images.assets.contains_key(&key) {
+            if images.assets.len() >= assets::MAX_ASSETS {
                 return Err(limit("PDF image asset count exceeded"));
             }
-            let d = pdf.stream_dict(id)?;
-            let plane = Plane::describe(pdf, d, remaining, control, false)?;
+            let encoding = if let Some(base) = base {
+                Some(Endpoint {
+                    space: base.space,
+                    profile: Some(self.profiles.retain(base)?),
+                    untagged: Default::default(),
+                })
+            } else {
+                None
+            };
+            let plane = Plane::describe(pdf, d, remaining, control, false, encoding)?;
             let [width, height] = plane.size;
             let count = u64::from(width) * u64::from(height);
-            if self.pixels + count > assets::MAX_ASSET_PIXELS {
+            if images.pixels + count > assets::MAX_ASSET_PIXELS {
                 return Err(limit("PDF document image pixel budget exceeded"));
             }
-            let (rgba, source) = plane.rgba(pdf, id, remaining, control, page)?;
-            let png = crate::render::encode_png(width, height, &rgba, 72.)?;
-            self.encoded_size += png.len().div_ceil(3) * 4;
-            if self.encoded_size > profile.bytes() {
+            let (rgba, mut source) = plane.samples_with_alpha(pdf, id, remaining, control, page)?;
+            let asset = if let Some(IndexedSamples {
+                encoding: Some(encoding),
+                entries,
+                ..
+            }) = plane.palette
+            {
+                let channels = encoding.space.channels();
+                let lookup: Vec<_> = entries
+                    .iter()
+                    .flat_map(|entry| entry[..channels].iter().copied())
+                    .collect();
+                let pairs: Vec<_> = rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|p| [p[0], p[3]])
+                    .collect();
+                assets::Indexed::from_samples(plane.size, encoding, &lookup, &pairs)?
+            } else {
+                let png = crate::render::encode_png(width, height, &rgba, 72.)?;
+                assets::ImageAsset {
+                    width,
+                    height,
+                    sha256: assets::identity(width, height, &rgba),
+                    storage: assets::Storage::Encoded {
+                        data_base64: base64::engine::general_purpose::STANDARD.encode(&png),
+                        color_policy: assets::ColorPolicy::RequireSrgb,
+                    },
+                    provenance: Some(assets::Provenance {
+                        source_profile_sha256: None,
+                        source_sha256: assets::sha256(&png),
+                        interpretation: assets::Interpretation::DeclaredSrgb,
+                    }),
+                }
+            };
+            if let Some(base) = base {
+                source["palette_profile"] = json!({
+                    "space": base.space,
+                    "sha256": base.digest,
+                    "preview": "relative_colorimetric_srgb8",
+                    "pdf": "retained_ICCBased_palette"
+                });
+            }
+            images.encoded_size += asset.storage.encoded_len();
+            if images.encoded_size > profile.bytes() {
                 return Err(limit("PDF image assets exceed editable snapshot budget"));
             }
-            let asset = assets::ImageAsset {
-                width,
-                height,
-                sha256: assets::identity(width, height, &rgba),
-                storage: assets::Storage::Encoded {
-                    data_base64: base64::engine::general_purpose::STANDARD.encode(&png),
-                    color_policy: assets::ColorPolicy::RequireSrgb,
-                },
-                provenance: Some(assets::Provenance {
-                    source_profile_sha256: None,
-                    source_sha256: assets::sha256(&png),
-                    interpretation: assets::Interpretation::DeclaredSrgb,
-                }),
-            };
-            self.assets.insert(key.clone(), asset);
-            self.sources.insert(key.clone(), source);
-            self.pixels += count;
+            images.assets.insert(key.clone(), asset);
+            images.sources.insert(key.clone(), source);
+            images.pixels += count;
         }
-        let asset = &self.assets[&key];
+        let asset = &images.assets[&key];
         Ok((
             Content::Image {
                 asset_id: key,

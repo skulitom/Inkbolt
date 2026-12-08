@@ -541,15 +541,26 @@ fn read_page(
     if drawing.used_indexed_fill {
         losses.push("Indexed PDF fills retain the selected colors. The original palette and its indices remain in the source PDF.");
     }
-    if !drawing.images.sources.is_empty() {
-        losses.push("Image samples and soft-mask alpha are normalized into straight RGBA8 PNG assets. Original image streams, packing and compression remain in the source PDF.");
+    let has_profiled_palette = drawing
+        .images
+        .sources
+        .values()
+        .any(|s| s.get("palette_profile").is_some());
+    if has_profiled_palette {
+        losses.push("Calibrated palette images retain the ICC profile, color table, decoded indices and alpha. Original packing, Decode and mask instructions remain in the source PDF. Previews convert to relative-colorimetric sRGB8 with gamut clipping and nearest-byte rounding.");
     }
     if drawing
         .images
         .sources
         .values()
-        .any(|s| s.get("palette_entries").is_some() || s.get("color_key").is_some())
+        .any(|s| s.get("palette_profile").is_none())
     {
+        losses.push("Image samples and soft-mask alpha are normalized into straight RGBA8 PNG assets. Original image streams, packing and compression remain in the source PDF.");
+    }
+    if drawing.images.sources.values().any(|s| {
+        s.get("palette_profile").is_none()
+            && (s.get("palette_entries").is_some() || s.get("color_key").is_some())
+    }) {
         losses.push("Image palettes and color keys are expanded into straight RGBA8 samples. Their original tables, indices and mask ranges remain in the source PDF.");
     }
     let mut result = json!({"document":document,"mapping":drawing.mapping,"page":{"boxes":boxes,"user_unit":unit,"rotation":rotate,"source_to_document":matrix},
@@ -614,6 +625,10 @@ fn read_page(
         result["placement"]["pdf_delivery"] = json!(
             "After transfer, use the destination sheet's PDF options. page.pdf_options describes this source page."
         );
+    }
+    if has_profiled_palette {
+        result["image_color_policy"] =
+            json!("retained_ICCBased_palette_relative_colorimetric_srgb8_preview");
     }
     if !drawing.images.sources.is_empty() {
         result["image_sources"] = json!(drawing.images.sources);

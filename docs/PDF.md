@@ -108,12 +108,16 @@ Windows. In a separate MCP test, a second process retried a Hue recolor
 after a disconnect and recovered the edit receipt. The original, edited and
 undone revisions each rendered pixel for pixel like the corresponding reference.
 
-Each admitted image XObject becomes a self-contained PNG asset in the document.
+### Edit a placed image
+
+Each admitted image XObject becomes a self-contained image asset in the document.
 Repeated placements share its samples and can be moved independently with the
 `transform` edit. Image rows retain their original orientation, including when
 the page or placement is rotated. The `image_sources` receipt maps each asset
 to its PDF object and optional soft-mask object. The asset records the identity
-of the normalized pixels and PNG. The source receipt identifies the original PDF.
+of the normalized pixels and its encoded source. The source receipt identifies
+the original PDF. Device-color images use PNG storage. Calibrated palettes
+keep the profile and samples together.
 
 Images may use 1-, 2-, 4- or 8-bit DeviceGray or DeviceRGB components, nearest
 sampling, and identity or inverted decode ranges per component. Raw and
@@ -131,6 +135,42 @@ sample codes, before color conversion. If an image also has a soft mask,
 the soft mask supplies the alpha. The receipt records the palette size,
 active color-key ranges and mask precedence. Moving one copy of an image
 preserves its pixels and the placement of every other copy.
+
+#### Preserve a calibrated image palette
+
+Source builds can open an Indexed image with an ICCBased gray, RGB or CMYK
+base. Each component range must be 0 to 1. A DeviceRGB palette also follows
+the current form's `DefaultRGB` profile. An explicit ICCBased base takes
+precedence. If two forms assign different profiles to the same DeviceRGB
+palette, the document keeps a separate asset for each appearance.
+
+Check `image_sources[asset_id].palette_profile` for the color space and
+profile digest. Move or crop the image with the usual `transform` and
+`image` edits. The [indexed asset](IMAGE_IO.md#calibrated-image-palettes)
+retains the full lookup table, even unused entries and colors hidden by a
+mask. The PDF writer embeds the original profile and table, emits one
+eight-bit decoded index per cropped pixel and writes nonopaque alpha as a
+grayscale soft mask. It reports the number of painted copies in
+`pdf.profiled_palette_images`. Original packing, compression, Decode and
+color-key instructions stay in the source file.
+
+The working preview uses relative-colorimetric conversion to sRGB, clips
+out-of-gamut values and rounds to eight bits. PDF readers apply their own
+color management to the retained components. These placements require
+inherited black-point policy and relative-colorimetric intent. Direct
+ICCBased images and calibrated palettes inside mask artwork remain unsupported.
+
+Thirty-six original pages covered three profile spaces, four index depths,
+opaque samples, reversed indices with a color key and separate soft masks.
+Windows and Linux produced byte-identical files through three deliveries of
+each page. MuPDF and Poppler each compared the first and third deliveries to
+the original at 72, 144 and 288 dpi. All 432 RGB comparisons matched exactly.
+A separate parser checked the delivered profile, table, cropped indices and
+alpha after moving and cropping one of two placements. The 256-page archive
+reproduced all 234 earlier deliveries byte for byte and the same 22 refusals
+on both hosts.
+
+#### Device palette comparisons
 
 Eight independently authored pages exercised both palette bases, packed
 rows, predictors and transparency. Poppler rendered all eight sources,
@@ -496,8 +536,9 @@ Each profile channel must cover 0 to 1. The optional alternate must be the
 corresponding device space. Ungrouped import accepts opaque normal fills,
 including ordinary RGB artwork alongside calibrated paths, and retains
 clipping. Grouped native pages can also retain fill and group opacity.
-Profiled images, profiled process
+Direct profiled images, profiled process
 overprint and explicit black-point compensation `ON` remain unsupported.
+For indexed images see [calibrated palettes](#preserve-a-calibrated-image-palette).
 Ungrouped export requires an unmarked page without a document output profile.
 
 Windows and Linux reopened six previously rejected PDFs, changed one component

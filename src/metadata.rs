@@ -158,10 +158,15 @@ pub fn manifest(document: &Document) -> Value {
         .assets
         .iter()
         .map(|(id, asset)| {
-            (
-                id,
-                json!({"sha256":asset.sha256,"width":asset.width,"height":asset.height}),
-            )
+            let mut entry =
+                json!({"sha256":asset.sha256,"width":asset.width,"height":asset.height});
+            if matches!(asset.storage, assets::Storage::Indexed(_))
+                && let Some(source) = &asset.provenance
+            {
+                entry["indexed_source_sha256"] = json!(source.source_sha256);
+                entry["profile_sha256"] = json!(source.source_profile_sha256);
+            }
+            (id, entry)
         })
         .collect();
     let fonts: BTreeMap<_, _> = document.fonts.iter().map(|(id, font)| (id, json!({"sha256":font.sha256,"byte_count":font.bytes,"face_index":font.face_index,"license_sha256":font.license_sha256}))).collect();

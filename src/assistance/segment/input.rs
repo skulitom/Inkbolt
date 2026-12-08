@@ -32,10 +32,7 @@ pub(super) fn read(
         let region = region(crop.width, crop.height, requested)?;
         // The asset loader retains its full verified RGBA source. Large native
         // images should use their block store instead of this legacy asset path.
-        let encoded = match &asset.storage {
-            assets::Storage::Encoded { data_base64, .. } => data_base64.len() as u64 * 3 / 4,
-            _ => 0,
-        };
+        let encoded = asset.storage.encoded_len() as u64 * 3 / 4;
         let memory = admit(
             region,
             asset.width as u64 * asset.height as u64 * 16 + encoded,
