@@ -1740,9 +1740,13 @@ fn items(
             && !different_space
             && knockout_group.is_none()
             && item.blend == BlendMode::Normal;
-        // A sole image or fill already has its parent's isolation. Retain the
-        // child's resources and clip without nesting a new group on every export.
-        // A scalar mask has the same isolation regardless of the page's ink mode.
+        // Reuse the parent's isolation for a sole image or fill. This also
+        // keeps a colorless alpha-mask operand and its overprint state
+        // intact without nesting another group on each save.
+        let colorless_alpha = stream.mask_mode == Some(crate::artwork_masks::Mode::Alpha)
+            && matches!(&item.content, Content::Vector {
+                fill: Some(Paint::Named(r)), stroke: None, ..
+            } if r.overprint == crate::swatches::Overprint::NoColorants);
         let enclosed_paint = sole_isolated_child
             && (!writer.native_inks || stream.mask_mode.is_some())
             && !item.has_pdf_blending_space()
@@ -1751,7 +1755,8 @@ fn items(
             && knockout_group.is_none()
             && union.is_none()
             && entry.is_none()
-            && (artwork::opaque_shading(item).is_some()
+            && (colorless_alpha
+                || artwork::opaque_shading(item).is_some()
                 || matches!(
                     &item.content,
                     Content::Vector {

@@ -517,6 +517,15 @@ full and default tints on the page and inside isolated or nonisolated forms.
 Their exports matched all 468 reader comparisons. The overprinting alpha
 mask matched all 21 RGB and plate comparisons. [PDF color space specification](https://pdf-issues.pdfa.org/32000-2-2020/clause08.html)
 
+When an isolated group in an alpha mask has one colorless fill, export
+reuses that isolation. Previously two print sheets gained extra groups
+until the fifteenth import exceeded the 16-ancestor limit. With
+`resource_profile:"large_vector"`, both sheets completed 20 consecutive
+saves on Windows and Linux. Deliveries two through twenty were identical
+for each sheet. At 72, 144 and 288 dpi, the first, fifth and twentieth
+deliveries matched their sources in all 54 RGB, 18 RGBA and 99 printing
+plate comparisons.
+
 A separate clipped sheet exercised all 15 nonempty process-plate selections.
 Changing the cyan-and-yellow path's opacity from 50% to 87.5% preserved the
 other fourteen paints. The original and edited deliveries matched independently

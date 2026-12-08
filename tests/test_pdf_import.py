@@ -1318,13 +1318,19 @@ class EditablePdfPage(unittest.TestCase):
             samples = VectorPlateTests.plates(self, imported['document'], samples=[[2,2],[36,2]])['samples']
             self.assertAlmostEqual(samples[0]['ink_fractions'][0], .75, places=5)
             self.assertEqual(samples[1]['ink_fractions'], [0,0,0,0])
-            artifact = self.invoke(dict(command='document.export', format='pdf', document=imported['document'],
-                                        pdf_options=imported['page']['pdf_options']))
-            data = base64.b64decode(artifact['data'])
-            self.assertIn(b'[/None]', data)
-            saved = self.read(data)
-            self.assertTrue(any(i['content'].get('fill', {}).get('overprint')=='no_colorants'
-                                for i in saved['document']['items']))
+            saved = imported
+            copies = []
+            for _ in range(4):
+                artifact = self.invoke(dict(command='document.export', format='pdf', document=saved['document'],
+                                            pdf_options=saved['page']['pdf_options']))
+                data = base64.b64decode(artifact['data'])
+                self.assertIn(b'[/None]', data)
+                saved = self.read(data)
+                retained, = [i['content']['fill'] for i in saved['document']['items']
+                             if i['content'].get('fill', {}).get('overprint') == 'no_colorants']
+                self.assertEqual(retained, paint)
+                copies.append(data)
+            self.assertEqual(copies[2:], [copies[1]] * 2)
 
     def test_unrepresented_overprint_is_refused_at_the_drawing_operation(self):
         active = b'/ExtGState << /On << /op true /OPM 1 >> >>'
