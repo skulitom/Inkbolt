@@ -256,6 +256,9 @@ fn description(command: &str) -> String {
         "mesh.inspect" => {
             "Inspect a bounded editable color mesh, certified geometry contraction, C1 knot joins and optional parameter samples with analytic position/color derivatives and inverse checks. Does not change a document."
         }
+        "svg.edit" => {
+            "Edit by name directly from an SVG path or saved revision. Reads the file, resolves unique names and parent transforms, saves editable SVG and full-size RGBA PNG. source_path saves the original at revision 0 and the first edit at 1. For a later change use expected_revision instead. New request_id and out stem per edit. Returns a visual preview, checked file hashes, reopened revisions and unchanged item count."
+        }
         "svg.import" => {
             "Import a bounded local UTF-8 SVG file or text as a new editable vector document. Supports geometry, gradients, clips, shared editable artwork masks and single-line editable text with explicit font_bindings and font_root. No installed-font lookup or substitution. Returns source hash, ID mapping and normalization losses. Preserves source files; rejects unsupported semantics and malformed XML."
         }
@@ -461,15 +464,26 @@ pub fn catalog_in_workspace(
     mode: CatalogMode,
     workspace: bool,
 ) -> BTreeMap<String, (String, Value)> {
+    build_catalog(mode, workspace, false)
+}
+
+fn build_catalog(
+    mode: CatalogMode,
+    workspace: bool,
+    edit: bool,
+) -> BTreeMap<String, (String, Value)> {
     let mut tools = BTreeMap::new();
     for command in crate::schema::commands() {
-        if mode == CatalogMode::Core && !CORE.contains(&command) {
+        if edit {
+            if !matches!(command, "svg.edit" | "session.history" | "session.receipt") {
+                continue;
+            }
+        } else if (mode == CatalogMode::Core && !CORE.contains(&command))
+            || (mode == CatalogMode::Essentials && !ESSENTIALS.contains(&command))
+        {
             continue;
         }
-        if mode == CatalogMode::Essentials && !ESSENTIALS.contains(&command) {
-            continue;
-        }
-        let mut input = if mode == CatalogMode::Essentials {
+        let mut input = if mode == CatalogMode::Essentials && !edit {
             crate::schema::essential_arguments(command).unwrap()
         } else {
             crate::schema::arguments(command, mode == CatalogMode::Core).unwrap()
@@ -488,11 +502,41 @@ pub fn catalog_in_workspace(
             );
             crate::schema::strip_catalog_metadata(&mut input);
         }
+        if edit {
+            // In the focused listing clients can omit optional fields. Keep
+            // array element types next to the array instead of behind anyOf.
+            if workspace {
+                for field in ["session_root", "output_root", "receipt_root"] {
+                    input["properties"].as_object_mut().unwrap().remove(field);
+                }
+            }
+            if command == "svg.edit" {
+                let change = input["$defs"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("Change")
+                    .unwrap();
+                input["properties"]["edits"]["items"] = change;
+                input["properties"]["inline_preview"]["default"] = json!(true);
+                for key in ["move_by", "fill"] {
+                    input["properties"]["edits"]["items"]["properties"][key]["type"] =
+                        json!("array");
+                }
+                input["properties"]["expect_size"]["type"] = json!("array");
+                input["properties"]["expected_revision"]["type"] = json!("integer");
+                input["properties"]["source_path"]["type"] = json!("string");
+                input["properties"]["out"]["pattern"] = json!("^[^/\\\\]+$");
+                input["properties"]["expected_revision"]["description"] = json!(
+                    "For revision 1 (the first edit) pass 1. Omit source_path when revising."
+                );
+            }
+        }
         portable_schema(&mut input);
         let name = format!("inkbolt_{}", command.replace('.', "_"));
         let mutable = matches!(
             command,
             "sequence.import"
+                | "svg.edit"
                 | "asset.import"
                 | "font.import"
                 | "session.create"
@@ -516,13 +560,13 @@ pub fn catalog_in_workspace(
                 | "job.cancel"
                 | "job.resume"
         );
-        let tool = json!({"name":name,"description":description(command),"inputSchema":input,"outputSchema":{"type":"object","properties":{"ok":{"type":"boolean"},"result":{"type":"object","additionalProperties":true},"error":{"type":"object"}},"required":["ok"],"additionalProperties":false},"annotations":{"readOnlyHint":!mutable,"destructiveHint":matches!(command,"session.apply"|"session.apply_proposal"),"idempotentHint":command!="job.resume","openWorldHint":false},"execution":{"taskSupport":"forbidden"}});
+        let tool = json!({"name":name,"description":description(command),"inputSchema":input,"outputSchema":{"type":"object","properties":{"ok":{"type":"boolean"},"result":{"type":"object","additionalProperties":true},"error":{"type":"object"}},"required":["ok"],"additionalProperties":false},"annotations":{"readOnlyHint":!mutable,"destructiveHint":matches!(command,"svg.edit"|"session.apply"|"session.apply_proposal"),"idempotentHint":command!="job.resume","openWorldHint":false},"execution":{"taskSupport":"forbidden"}});
         tools.insert(name, (command.to_owned(), tool));
     }
-    if mode != CatalogMode::Full {
+    if mode != CatalogMode::Full && !edit {
         let tool = json!({
             "name":"inkbolt_run",
-            "description":"Run any engine command through the same validated executor. Discover names and arguments with inkbolt_schema_lookup. Arguments omit command. Editing retains revision checks and durable retry receipts; source files and existing outputs are preserved.",
+            "description":"Run any command. Use svg.edit to move or recolour named SVG items and save SVG + PNG. Find fields with inkbolt_schema_lookup. Omit command inside arguments. Edits retain revision checks and retry receipts. Existing files are preserved.",
             "inputSchema":{"type":"object","additionalProperties":false,"required":["command","arguments"],"properties":{
                 "command":{"type":"string","enum":crate::schema::commands().collect::<Vec<_>>()},
                 "arguments":{"type":"object","additionalProperties":true,"description":"Command fields from schema.lookup, without command or response_format."},
@@ -564,6 +608,9 @@ fn dispatch_arguments(command: &str, mut args: Map<String, Value>) -> Result<Val
             "INVALID_REQUEST",
             "Tool selects the command; omit command from arguments",
         ));
+    }
+    if command == "svg.edit" {
+        args.entry("inline_preview").or_insert(json!(true));
     }
     args.insert("command".into(), json!(command));
     if serde_json::to_vec(&args).unwrap().len() > crate::MAX_REQUEST_BYTES as usize {
@@ -695,6 +742,19 @@ pub fn run_in_workspace(
     mode: CatalogMode,
     workspace: Option<crate::workspace::Workspace>,
 ) -> io::Result<()> {
+    serve_catalog(mode, workspace, false)
+}
+
+/// Focused SVG editing with history and receipts.
+pub fn run_edit_catalog(workspace: Option<crate::workspace::Workspace>) -> io::Result<()> {
+    serve_catalog(CatalogMode::Essentials, workspace, true)
+}
+
+fn serve_catalog(
+    mode: CatalogMode,
+    workspace: Option<crate::workspace::Workspace>,
+    edit: bool,
+) -> io::Result<()> {
     let output = Arc::new(Mutex::new(io::stdout()));
     let active: Active = Arc::new(Mutex::new(BTreeMap::new()));
     let (tx, rx) = mpsc::sync_channel::<Job>(MAX_PENDING);
@@ -718,7 +778,12 @@ pub fn run_in_workspace(
             worker_active.lock().unwrap().remove(&job.key);
         }
     });
-    let tools = catalog_in_workspace(mode, workspace.is_some());
+    let tools = build_catalog(mode, workspace.is_some(), edit);
+    let cursor = if edit {
+        "inkbolt-tools-edit-v1:"
+    } else {
+        mode.cursor()
+    };
     let mut listed_tools: Vec<_> = tools.values().map(|(_, tool)| tool).collect();
     if mode != CatalogMode::Full {
         // Stable sorting preserves alphabetical order after the entry points.
@@ -860,7 +925,9 @@ pub fn run_in_workspace(
                 initialized = true;
                 send(
                     &output,
-                    &json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":PROTOCOL,"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"inkbolt","version":env!("CARGO_PKG_VERSION")},"instructions":format!("Local graphics engine. Use schema.lookup with name index to discover commands; request one command or type and select a listed variant/definition. Large schemas are outlined unless full:true. {} Preserve source files. Use durable session request IDs and expected revisions for safe edits. Export publication is create-only. Read tool errors and unsupported semantics. Stdio has no network listener; paths run with the launching user's permissions.", if mode != CatalogMode::Full { "This compact catalog defers shared types; inkbolt_run reaches every engine command with unchanged arguments and validation." } else { "Every engine command has a direct tool. Smaller catalogs are available with mcp --tools essentials or core." })}}),
+                    &json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":PROTOCOL,"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"inkbolt","version":env!("CARGO_PKG_VERSION")},"instructions":if edit {
+                        "For a known file or saved revision, inkbolt_svg_edit takes the supplied name directly. One call reads and checks the input, applies the change, verifies both files and reopens both revisions. No prior import or file listing is needed. Use session_history when the revision is unknown. Publication is create-only.".to_owned()
+                    } else { format!("Local graphics engine. Use schema.lookup with name index to discover commands; request one command or type and select a listed variant/definition. Large schemas are outlined unless full:true. {} Preserve source files. Use durable session request IDs and expected revisions for safe edits. Export publication is create-only. Read tool errors and unsupported semantics. Stdio has no network listener; paths run with the launching user's permissions.", if mode != CatalogMode::Full { "This compact catalog defers shared types; inkbolt_run reaches every engine command with unchanged arguments and validation." } else { "Every engine command has a direct tool. Smaller catalogs are available with mcp --tools essentials or core." }) }}}),
                 )?;
                 continue;
             }
@@ -884,7 +951,7 @@ pub fn run_in_workspace(
                     let start = match params.get("cursor") {
                         None => 0,
                         Some(Value::String(s)) => match s
-                            .strip_prefix(mode.cursor())
+                            .strip_prefix(cursor)
                             .and_then(|s| s.parse::<usize>().ok())
                         {
                             Some(n) if n < tools.len() && n % PAGE == 0 => n,
@@ -906,7 +973,7 @@ pub fn run_in_workspace(
                     };
                     let mut result = json!({"tools":listed_tools.iter().skip(start).take(PAGE).collect::<Vec<_>>()});
                     if start + PAGE < tools.len() {
-                        result["nextCursor"] = json!(format!("{}{}", mode.cursor(), start + PAGE));
+                        result["nextCursor"] = json!(format!("{}{}", cursor, start + PAGE));
                     }
                     send(&output, &json!({"jsonrpc":"2.0","id":id,"result":result}))?;
                 }

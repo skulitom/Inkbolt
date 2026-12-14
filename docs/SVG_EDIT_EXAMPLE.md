@@ -1,8 +1,6 @@
 # Move one object in an SVG
 
-Save this artwork as `diagram.svg` in a fresh workspace. Both shapes belong
-to a translated group. The edit moves the blue path and keeps its red sibling
-in place.
+Save as `diagram.svg`. The blue path moves inside a translated group.
 
 ```svg
 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="32">
@@ -13,7 +11,42 @@ in place.
 </svg>
 ```
 
-Run this Python snippet from that directory with `inkbolt` on your PATH.
+## Move and revise
+
+Run here.
+
+```text
+inkbolt svg poster --from diagram.svg --move badge 6 3 --out revised
+inkbolt svg poster --rev 1 --fill badge 28aaff --out cyan
+```
+
+`--move` uses canvas offsets. `--fill` uses RGB hex. Both commands save
+SVG and PNG. Without roots or `--workspace`, `svg.edit` uses this folder.
+Alternatively, pipe each JSON object separately to `inkbolt`.
+
+```json
+{"command":"svg.edit","source_path":"diagram.svg","session_id":"poster","request_id":"move","edits":[{"target":"badge","move_by":[6,3]}],"out":"revised"}
+```
+
+```json
+{"command":"svg.edit","session_id":"poster","expected_revision":1,"request_id":"colour","edits":[{"target":"badge","fill":[40,170,255,255]}],"out":"cyan"}
+```
+
+For `inkbolt --workspace "$PWD" mcp --tools edit`, call `inkbolt_svg_edit`
+without `command`. Use a bare stem for `out`. Check `verified` for hashes,
+reopened revisions and, on small files, SVG elements and PNG dimensions.
+
+Use the exact item name (title if present, otherwise id). Optional
+`"expect_size":[48,32]` checks the canvas before writing. Review import
+losses. Undo with `session.apply`. If interrupted, retry the same request.
+Each file has a separate receipt. If a file changed or disappeared, keep
+the edit and request ID and change only `out`. A historical replay reports
+`current_revision`. Use that head for new edits after reviewing it.
+
+## Individual commands
+
+For the full import mapping or older releases, run this Python snippet
+from a fresh directory containing the same SVG with `inkbolt` on your PATH.
 
 ```python
 import json
@@ -42,7 +75,4 @@ for fmt, name in [("svg", "revised.svg"), ("png", "preview.png")]:
          output={"format": fmt, "file_name": name})
 ```
 
-The matrix moves the path six canvas units right and three down. The saved
-receipt contains the complete import result, including the source-to-item
-mapping and any reported losses. Both exports use the exact edited revision.
-Open `preview.png` to review the result.
+Open `preview.png`. The receipt records item mappings and import losses.

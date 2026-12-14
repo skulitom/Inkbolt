@@ -16,32 +16,85 @@ fn read_request(reader: impl Read) -> Result<Value, Error> {
     inkbolt::request::decode(&bytes)
 }
 
+fn svg_command(args: &[OsString]) -> Result<Value, Error> {
+    use sha2::{Digest, Sha256};
+    let usage = || {
+        Error::new(
+            "INVALID_REQUEST",
+            "Use svg SESSION (--from FILE.svg | --rev N) (--move NAME DX DY | --fill NAME RRGGBB) --out STEM. See --help.",
+        )
+    };
+    let words: Vec<&str> = args
+        .iter()
+        .map(|s| s.to_str().ok_or_else(usage))
+        .collect::<Result<_, _>>()?;
+    let [session, input, value, change @ .., "--out", stem] = words.as_slice() else {
+        return Err(usage());
+    };
+    let finite = |s: &str| {
+        s.parse::<f64>()
+            .ok()
+            .filter(|x| x.is_finite())
+            .ok_or_else(usage)
+    };
+    let edit = match change {
+        ["--move", target, x, y] => json!({"target":target,"move_by":[finite(x)?,finite(y)?]}),
+        ["--fill", target, color] => {
+            let digits = color.strip_prefix('#').unwrap_or(color);
+            if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(usage());
+            }
+            let rgb = u32::from_str_radix(digits, 16).map_err(|_| usage())?;
+            json!({"target":target,"fill":[rgb>>16,(rgb>>8)&255,rgb&255,255]})
+        }
+        _ => return Err(usage()),
+    };
+    let mut request = json!({"command":"svg.edit","session_id":session,"edits":[edit]});
+    match *input {
+        "--from" => request["source_path"] = json!(value),
+        "--rev" => request["expected_revision"] = json!(value.parse::<u64>().map_err(|_| usage())?),
+        _ => return Err(usage()),
+    }
+    // A re-delivery to another filename must reuse the original edit receipt.
+    request["request_id"] = json!(format!("{:x}", Sha256::digest(request.to_string())));
+    request["out"] = json!(stem);
+    Ok(request)
+}
+
 fn run(args: &[OsString], workspace: Option<&Workspace>) -> Result<Value, Error> {
     let request = match args {
         [] => read_request(std::io::stdin().lock())?,
+        [verb, tail @ ..] if verb == "svg" && !tail.is_empty() => svg_command(tail)?,
         [arg] if arg == "doctor" => return doctor::report(workspace),
         [arg] if arg == "--version" => {
             return Ok(json!({"name":env!("CARGO_PKG_NAME"), "version":env!("CARGO_PKG_VERSION")}));
         }
         [arg] if arg == "--help" || arg == "-h" => {
             return Ok(json!({
+                "cli":["inkbolt svg poster --from drawing.svg --move logo 8 -2 --out shifted",
+                       "inkbolt svg poster --rev 1 --fill logo FF8800 --out orange"],
                 "usage":[
                     "inkbolt [--workspace ABSOLUTE_DIRECTORY] < request.json",
                     "inkbolt [--workspace ABSOLUTE_DIRECTORY] request.json",
                     "inkbolt [--workspace ABSOLUTE_DIRECTORY] capabilities|schema|implementation.status|doctor",
-                    "inkbolt [--workspace ABSOLUTE_DIRECTORY] mcp [--tools essentials|core|full]",
+                    "inkbolt [--workspace ABSOLUTE_DIRECTORY] mcp [--tools edit|essentials|core|full]",
                     "inkbolt [--workspace ABSOLUTE_DIRECTORY] --help|-h|--version"
                 ],
                 "requests":"One JSON request on stdin or in one UTF-8 request file. No arguments reads stdin.",
+                "svg_edit":{"usage":"Use svg SESSION as above or pipe JSON. Defaults to the current directory. A single command finds a title or id, saves editable history and verifies both STEM.svg and STEM.png. --move uses canvas pixels, --fill uses RGB hex. JSON fill uses RGBA bytes.",
+                    "request":inkbolt::svg_edit::example(),
+                    "revise":{"command":"svg.edit","session_id":"poster","expected_revision":1,"request_id":"tint","edits":[{"target":"badge","fill":[255,128,0,255]}],"out":"tinted"},
+                    "history":"Import saves revision 0. The first edit saves revision 1. For a new edit supply the saved revision, new request_id and fresh out stem. Retry unchanged. Each call reopens both revisions, checks untargeted items and verifies both file hashes."},
                 "workspace":"Optional existing absolute directory; selects default stores and resolves request paths within it.",
                 "workspace_defaults":inkbolt::workspace::default_paths(),
                 "responses":{"success":"One JSON line with ok:true and result; exit code 0.",
                     "failure":"One JSON line with ok:false and error containing code and message; exit code 1.",
                     "result_only":"Add --result-only before the command or request file to emit only the successful result. Errors go to stderr as JSON with exit code 1. Accepts stdin and can be combined with --workspace.",
                     "saved_receipt":{"command":"session.receipt","session_id":"YOUR_SESSION","request_id":"YOUR_REQUEST","response_mode":"receipt_only"},
-                    "mcp":"MCP stdio protocol instead of CLI envelopes; use --tools essentials for the smallest catalog, core for more direct tools."},
-                "discovery":"Use schema.lookup name operation.fields with part of an edit name or an exact input name (such as stroke) to find matching edits. Use command.fields with a command or family such as session for command inputs. Use svg.quickstart to edit and re-export an existing SVG, page.quickstart to place a PDF page or EPS drawing, screen.quickstart for a screen preset and PNG, vector.quickstart for shapes and text, image.quickstart for images, or handoff.quickstart for linked graphics. Find other names in the index.",
+                    "mcp":"MCP stdio. Use --tools edit for named SVG changes and history, essentials or core for broader editing."},
+                "discovery":"svg SESSION edits and checks files in one command. It reopens history, counts SVG elements and decodes small PNGs. See verified in the result. Other tasks use schema.lookup with operation.fields or command.fields.",
                 "examples":[
+                    {"command":"schema.lookup","name":"svg.edit"},
                     {"command":"schema.lookup","name":"vector.quickstart"},
                     {"command":"schema.lookup","name":"svg.quickstart"},
                     {"command":"schema.lookup","name":"page.quickstart"},
@@ -76,6 +129,22 @@ fn run(args: &[OsString], workspace: Option<&Workspace>) -> Result<Value, Error>
                 "Use --help for CLI usage, JSON examples and focused schema discovery",
             ));
         }
+    };
+    // Apply local defaults only to a rootless SVG edit. Explicit roots and
+    // all other commands retain their existing resolution and validation.
+    let current;
+    let workspace = if workspace.is_none()
+        && request["command"] == "svg.edit"
+        && ["session_root", "receipt_root", "output_root"]
+            .iter()
+            .all(|k| request.get(*k).is_none())
+    {
+        let cwd = std::env::current_dir()
+            .map_err(|_| Error::new("IO_ERROR", "Use --workspace with an existing directory"))?;
+        current = Workspace::open(&cwd)?;
+        Some(&current)
+    } else {
+        workspace
     };
     inkbolt::request::execute(request, workspace, &Control::default())
 }
@@ -144,7 +213,10 @@ fn start(result_only: &mut bool) -> Result<Option<Value>, Error> {
         _ => {}
     }
     let workspace = root.map(Workspace::open).transpose()?;
+    let edit =
+        matches!(args, [arg, flag, mode] if arg == "mcp" && flag == "--tools" && mode == "edit");
     let mode = match args {
+        _ if edit => Some(inkbolt::mcp::CatalogMode::Essentials),
         [arg] if arg == "mcp" => Some(inkbolt::mcp::CatalogMode::Full),
         [arg, flag, mode] if arg == "mcp" && flag == "--tools" && mode == "full" => {
             Some(inkbolt::mcp::CatalogMode::Full)
@@ -165,7 +237,12 @@ fn start(result_only: &mut bool) -> Result<Option<Value>, Error> {
             ));
         }
         // Do not emit a CLI envelope after a protocol I/O failure.
-        if inkbolt::mcp::run_in_workspace(mode, workspace).is_err() {
+        let result = if edit {
+            inkbolt::mcp::run_edit_catalog(workspace)
+        } else {
+            inkbolt::mcp::run_in_workspace(mode, workspace)
+        };
+        if result.is_err() {
             std::process::exit(1);
         }
         return Ok(None);

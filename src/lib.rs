@@ -97,6 +97,7 @@ pub mod stored_samples;
 pub mod stored_scalars;
 pub mod strokes;
 mod svg;
+pub mod svg_edit;
 pub mod svg_import;
 pub mod swatches;
 pub mod text;
@@ -398,6 +399,8 @@ pub enum Request {
         #[serde(default)]
         parameters: Vec<model::Point>,
     },
+    #[serde(rename = "svg.edit")]
+    SvgEdit(svg_edit::Recipe),
     #[serde(rename = "svg.import")]
     SvgImport {
         #[serde(default)]
@@ -1119,6 +1122,7 @@ fn capability_report() -> Value {
         "interpolation.inspect",
         "image.trace",
         "mesh.inspect",
+        "svg.edit",
         "svg.import",
         "vector.import",
         "pdf.import",
@@ -1565,6 +1569,14 @@ fn capability_report() -> Value {
     capabilities["reconstruction"] = json!({"methods":["area","bicubic","lanczos3"],"bicubic_parameter":-0.5,"lanczos_radius":3,"footprint":"inverse_pixel_source_axis_bounds","downsample":"widen_and_normalize_each_axis","area":"exact_box_cell_overlap","alpha":"premultiplied_with_final_valid_rgba_projection","border":"clamp_to_source_crop","max_axis_taps":resample::MAX_AXIS_TAPS,"max_work":resample::MAX_WORK,"svg":false,"scalar_masks":false,"displacement_maps":false});
     capabilities["canvas_operations"] = json!({"document_kinds":["raster"],"operation":"canvas","actions":["crop","extent","scale","resolution"],"sampling":["nearest","bilinear","area","bicubic","lanczos3"],"sampling_boundary_epsilon_factor":limits::assets::PIXEL_BOUNDARY_EPSILONS,"extent_anchors":"nine_positions_with_floor_half_delta","content":"retained_layers_and_source_pixels","auxiliary_planes":"canvas_bound_crop_pad_or_resample","filters":"explicit_preserve_parameters_policy_required","resolution_only":true,"advanced_resamplers":true});
     capabilities["svg_import"] = svg_import_contract;
+    capabilities["svg_edit"] = json!({
+        "cli":"svg SESSION (--from FILE | --rev N) (--move NAME DX DY | --fill NAME RRGGBB) --out STEM",
+        "cli_workspace":"current directory if no workspace or roots supplied",
+        "command":"svg.edit","selector":"unique item name (SVG title, otherwise id)",
+        "edits":["move_by","fill"],"check":"expect_size","outputs":["svg","png"],
+        "history":"session.apply","retry":"same request_id and edit at the same input revision",
+        "delivery":"create-only, individually receipted files, retry to resume"
+    });
     capabilities["encoded_image_assets"] = json!({"storage_type":"encoded","formats":["png","jpeg"],
         "source":"immutable_base64_in_snapshot","verification":"source_hash_then_decode_and_compare_dimensions_pixel_hash_and_provenance",
         "color_policy":"retained_in_storage","external_store_required":false,
@@ -2329,6 +2341,7 @@ fn capability_report() -> Value {
         "schema_variant_selector_field":"select",
         "schema_error_queries":["details.schema_lookup","details.suggested_lookup"],
         "full_schema":"schema", "mcp_default":"full",
+        "mcp_edit_arguments":["mcp","--tools","edit"],
         "mcp_compact_arguments":["mcp","--tools","core"],
         "mcp_compact_budget_bytes":mcp::CORE_CATALOG_BYTES,
         "mcp_compact_first_tools":mcp::CORE_ENTRY_POINTS,
@@ -2448,7 +2461,8 @@ pub fn execute(request: Request) -> Result<Value, Error> {
 pub fn execute_controlled(request: Request, context: &control::Control) -> Result<Value, Error> {
     let persistent = matches!(
         request,
-        Request::SessionCreate { .. }
+        Request::SvgEdit(_)
+            | Request::SessionCreate { .. }
             | Request::SessionContinue { .. }
             | Request::SessionBackup { .. }
             | Request::SessionRecover { .. }
@@ -2740,6 +2754,7 @@ pub fn execute_controlled(request: Request, context: &control::Control) -> Resul
             asset_root.as_deref(),
             &context.scoped(&control)?,
         ),
+        Request::SvgEdit(recipe) => recipe.run(context),
         Request::SvgImport {
             resource_profile,
             control,

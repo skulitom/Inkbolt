@@ -1,5 +1,16 @@
 # Agent discovery
 
+For named SVG changes, start the source build with
+`inkbolt --workspace "$PWD" mcp --tools edit`. This focused catalog offers
+`inkbolt_svg_edit`, `inkbolt_session_history` and `inkbolt_session_receipt`.
+Other modes keep their existing tools. Pass the relative input path and a
+bare output stem. The first call saves the source at revision 0 and the
+edit at 1. Use the saved number as `expected_revision` in place of the
+source path when revising. The engine checks untargeted item records,
+reopens the input and output revisions and hashes both files against the
+publication receipts. Moving a group can also move its children visually.
+Review the preview and any reported import or export losses.
+
 See the generated [limit reference](LIMITS.md) for centralized resource ceilings.
 
 In v0.84.0 and current source builds, `inkbolt mcp --tools essentials` starts
@@ -57,6 +68,22 @@ two-frame raster example. It builds frames from visible layers, sets their
 individual holds and exports a saved revision for a video timeline. Adapt
 the pixels, dimensions and timings to your artwork. The reply also shows
 which part of the export to keep for a later revision. [Graphics handoff](HANDOFF.md)
+
+## Named SVG edits
+
+Source builds expose `svg.edit` through `inkbolt_run` in essentials and core,
+or directly as `inkbolt_svg_edit` in full. In a workspace with the
+[example SVG](SVG_EDIT_EXAMPLE.md), pass these arguments to `inkbolt_run`.
+
+```json
+{"command":"svg.edit","arguments":{"source_path":"diagram.svg","session_id":"poster","request_id":"move","edits":[{"target":"badge","move_by":[6,3]}],"out":"revised"}}
+```
+
+MCP includes a bounded PNG. Set `inline_preview` to false to skip it.
+To revise, replace `source_path` with `expected_revision` from the response,
+choose a new request ID and output stem and supply the next edits.
+Use `svg.import` for explicit font bindings, image resources, the full
+source mapping or ambiguous names. See [import limits](SVG_IMPORT.md).
 
 ## Vector quickstart
 

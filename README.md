@@ -1,15 +1,39 @@
 # Inkbolt
 
-Inkbolt is a local vector and raster editor for AI agents. An agent can open an
-SVG, change one shape, preview the difference and export a PNG while keeping the
-artwork editable. Saved sessions let it return to an earlier revision or pick up
-where it left off.
+Move one shape in a diagram and get an editable SVG and a PNG preview in one
+request. Your agent can change the same shape by name tomorrow, or undo the
+edit. Inkbolt keeps the original file and the earlier revisions.
 
 Agents can use the same engine through MCP over stdio, a JSON command-line
 interface or the Rust library. Inkbolt runs on your machine and works without
 an account, network service, telemetry or a particular AI model.
 
-## Get started
+## Try a named edit from source
+
+With Rust installed, run `cargo build --locked --bin inkbolt` in this checkout.
+Save the [sample diagram](docs/SVG_EDIT_EXAMPLE.md) as `diagram.svg` here.
+In PowerShell, move the blue badge six pixels right and three down.
+
+```powershell
+./target/debug/inkbolt svg poster --from diagram.svg --move badge 6 3 --out revised
+./target/debug/inkbolt svg poster --rev 1 --fill badge 28aaff --out cyan
+```
+
+Alternatively, start in a fresh directory and send the first edit as JSON.
+
+```powershell
+'{"command":"svg.edit","source_path":"diagram.svg","session_id":"poster","request_id":"move","edits":[{"target":"badge","move_by":[6,3]}],"out":"revised"}' | ./target/debug/inkbolt --workspace "$PWD"
+```
+
+Open `revised.png` or edit `revised.svg`. The red square stayed in place.
+The `verified` result gives file hashes and the two reopened revisions.
+Start `inkbolt --workspace "$PWD" mcp --tools edit` for the same edit
+and preview through the three-tool SVG catalog.
+[Turn the badge cyan](docs/SVG_EDIT_EXAMPLE.md#move-and-revise) in a second
+request. The same JSON works on stdin in a Unix shell. For MCP, use
+[`inkbolt_run`](docs/AGENT_DISCOVERY.md#named-svg-edits).
+
+## Get started with a release
 
 [Download Inkbolt](https://github.com/skulitom/Inkbolt/releases/latest) for
 Windows x64, Linux x64, or macOS on Apple silicon or Intel. Extract the archive

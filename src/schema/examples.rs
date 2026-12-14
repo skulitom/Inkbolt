@@ -195,6 +195,17 @@ pub(super) fn for_schema(name: &str, selected: Option<&str>, schema: &Value) -> 
     }
     let workspace = "Run the JSON request with --workspace EXISTING_ABSOLUTE_DIRECTORY, or through an MCP server launched with that workspace. Without a workspace, supply absolute source paths and required roots explicitly.";
     match name {
+        "svg.edit" => Some(example(
+            "request",
+            crate::svg_edit::example(),
+            &[
+                "diagram.svg with a unique item named badge (title, otherwise id)",
+                "New session and output names",
+            ],
+            &format!(
+                "{workspace} To revise, replace source_path with expected_revision from the result. Use a new request_id and out. Each target takes move_by [dx,dy], fill [r,g,b,a] or both."
+            ),
+        )),
         "font.import" => Some(example(
             "request",
             import_font(),

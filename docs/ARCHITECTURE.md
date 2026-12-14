@@ -662,6 +662,16 @@ See [SESSIONS.md](SESSIONS.md) for exact bounds, failure recovery, resource pers
 
 ## Editable SVG import
 
+`svg_edit` combines strict file import, named world translations or solid
+fills, and two create-only publications. Preflight checks the candidate and
+both formats before session creation. Import, session mutation and the two
+files have separate commit points. Each retry must match the original input
+and action. File receipts also bind the destination, so a fresh stem can
+deliver the same revision without repeating the edit. On replay, size and
+SHA-256 checks detect missing or changed files. The observed head belongs
+to the mutation receipt and may advance while the files are written.
+See the [two-request example](SVG_EDIT_EXAMPLE.md).
+
 `svg_import::styles` collects every embedded stylesheet before artwork traversal
 and resolves type/class/ID compounds with specificity and source order, then
 inline overrides. The external CSS tokenizer supplies token boundaries; original
