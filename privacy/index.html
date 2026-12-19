@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inkbolt privacy policy</title>
+<meta name="description" content="Inkbolt&#x27;s privacy policy: the files it reads and writes, what it keeps between runs, how to delete that, and what it sends over the network or shares.">
+<link rel="canonical" href="https://skulitom.github.io/Inkbolt/privacy/">
+<style>
+:root { --bg: #ffffff; --fg: #1d1d1f; --muted: #5b5b66; --link: #0b57d0; --rule: #d9d9e0; }
+@media (prefers-color-scheme: dark) { :root { --bg: #16171a; --fg: #e8e8ec; --muted: #a2a2ad; --link: #8ab4f8; --rule: #33343a; } }
+body { background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; }
+main { max-width: 46rem; margin: 0 auto; padding: 2rem 16px 4rem; }
+a { color: var(--link); }
+h1 { font-size: 1.7rem; line-height: 1.25; margin: 0 0 1rem; }
+h2 { font-size: 1.2rem; margin: 2rem 0 0.5rem; }
+.muted { color: var(--muted); font-size: 0.9rem; }
+footer { border-top: 1px solid var(--rule); margin-top: 3rem; padding-top: 1rem; }
+code { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 0.88em; overflow-wrap: anywhere; }
+li { margin: 0.25rem 0; }
+a { overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+<article id="policy">
+<h1>Privacy</h1>
+<p>Last updated 15 December 2026; changes to this page are in its history on GitHub. It applies to Inkbolt v0.88.1 and
+to <code>main</code>.</p>
+<p>Inkbolt is local software: one program, <code>inkbolt</code>, that edits vector and raster artwork for AI agents as
+a JSON command-line tool and, with <code>inkbolt mcp</code>, as an MCP server. It has no accounts, telemetry,
+analytics, crash reporting or update check, and it sends nothing to its maintainers. This page covers the files it
+reads and writes, what it keeps between runs, how to delete that, and what it sends over the network or shares.</p>
+
+<h2>Files it reads and processes</h2>
+<p>Inkbolt reads each JSON request from standard input or from a request file you name. Besides its own stores
+(below), it reads the files a request names, such as SVG, PDF, EPS and image files to import, the folder an SVG's
+linked images are in, fonts with their licence files, colour profiles and saved documents.</p>
+<p>When you start Inkbolt with <code>--workspace</code> and an existing absolute folder, relative paths in a request
+resolve inside that folder, and a path that leads outside it is refused, with one exception: the worker program a
+background job request may name only has to be an absolute path. Links and junctions are followed before that check,
+and the check is not an operating-system sandbox, so Inkbolt runs with your own permissions. Without
+<code>--workspace</code>, Inkbolt uses a request's paths as given, most of which must be absolute, and reads and
+writes where they point. The Windows bundle for Claude Desktop (<code>inkbolt-windows-x64.mcpb</code>) starts the MCP
+server with the workspace folder you choose when you install it, by default your home folder, so its stores go in
+<code>.inkbolt</code> there.</p>
+<p>Inkbolt writes exported files as new files, in the output folder a request names or, in a workspace, in the
+workspace itself by default, and an export never overwrites an existing file. It stages each new output or store file
+under a name starting with <code>.inkbolt-</code> and then moves it into place; a process stopped part-way can leave
+such a file behind. Some imports, edits and exports also use scratch files in your system's temporary folder; on
+Windows each is opened so that it is deleted when closed, and on Linux and macOS it is unlinked as soon as it is
+opened. Background export jobs start hidden worker processes, which run Inkbolt's own program by default or a program
+the request names as its worker.</p>
+
+<h2>What it keeps between runs</h2>
+<p>Inkbolt reads no settings file from your user profile and writes no log file. What it keeps is in stores: folders
+that default to <code>.inkbolt</code> inside the workspace, or that a request names when there is no workspace.</p>
+<ul>
+<li><strong>Sessions</strong> (<code>.inkbolt/sessions</code>): one SQLite database per editing session, named by a
+hash of its session ID. It holds the document's saved states (with any images and text embedded in them), the requests
+that changed it, its undo and redo history, named snapshots and change receipts.</li>
+<li><strong>Assets</strong> (<code>.inkbolt/assets</code>): imported images and image tiles, in files named by their
+content hash.</li>
+<li><strong>Fonts</strong> (<code>.inkbolt/fonts</code>): imported fonts and their licence files, named by hash.</li>
+<li><strong>Publication receipts</strong> (<code>.inkbolt/publications</code>): the database
+<code>publications.sqlite3</code>, which records each durable export's request, destination path, size and
+SHA-256.</li>
+<li><strong>Jobs</strong> (<code>.inkbolt/jobs</code>): the database <code>jobs.sqlite3</code>, with each background
+export's saved input (the document, its resource folders and the workspace path), its progress, result or error and
+the worker program's path, plus lock files.</li>
+</ul>
+<p>On <code>main</code>, not yet in a release, compact document replies also save each document as a
+<code>.json</code> file named by its hash in <code>.inkbolt/snapshots</code>, and <code>svg.edit</code> run from the
+command line with no workspace and no store folders uses the current folder as its workspace.</p>
+<p>These stores hold file paths, which can include your Windows user name. Documents also keep any title, description,
+author or other metadata you or your agent give them. Exported files carry that metadata, except entries marked
+private, unless the request asks to strip it; a JSON document export keeps all of it unless the request gives a
+metadata policy. A session backup is written only when you ask for one, as a new <code>.sqlite3</code> file in the
+folder you name.</p>
+
+<h2>Retention and deletion</h2>
+<p>Inkbolt sets no expiry on its stores and does not prune them, so what it keeps stays until you delete it. When a
+session, job or receipt store is full, Inkbolt stops with an error that asks you to keep it and use a new one.
+Removing an image or font from a document does not delete its stored file, and deleting a named snapshot removes only
+its name, while the saved state stays in the session database. Lock files in the job and asset stores are left on disk
+on purpose.</p>
+<p>To delete what Inkbolt keeps, stop Inkbolt and any background job, then delete its stores: in a workspace, the
+<code>.inkbolt</code> folder (for the Claude Desktop bundle, by default in your home folder); otherwise the store
+folders your requests named. Delete exported files and backups as you would any other file. To remove the program, run
+<code>winget uninstall skulitom.Inkbolt</code> if you installed it with winget, or delete the files the release zip
+unpacked (<code>inkbolt.exe</code>, <code>LICENSE</code>, <code>README.md</code>, <code>THIRD_PARTY_NOTICES.md</code>,
+<code>sbom.cdx.json</code> and <code>examples\first-png.json</code>); if you installed the Claude Desktop bundle,
+remove the Inkbolt extension in Claude Desktop. Removing the program is a separate step from deleting what Inkbolt
+keeps: delete the stores, exported files and backups as described above.</p>
+
+<h2>What is sent over the network or shared</h2>
+<p>Inkbolt contains no networking code or networking library and opens no network port. Nothing is sent to Inkbolt's
+maintainers. The files Inkbolt reads and writes can still be on a network share, for example on a mapped drive or,
+without a workspace, at a <code>\\server\share</code> path; Windows then carries those reads and writes over the
+network.</p>
+<p>The MCP server talks only to the AI app that started it, over standard input and output. Its results go to that app
+and can include document contents, file paths, PNG previews of your artwork as images and, for a handoff export, the
+exported files' contents. The command-line tool writes the same kind of replies to standard output (errors to standard
+error with <code>--result-only</code>), for whatever program or agent ran it. That app or agent may send all of this
+to its model provider under the provider's terms; Inkbolt cannot see or control what it does with it.</p>
+<p>Opening an SVG fetches nothing: an image it links to is read only from the folder you name, an image name
+containing a colon, as in an <code>https:</code> link, is not accepted, and paint and clip references must point
+inside the file.</p>
+
+<h2>Contact</h2>
+<p>For questions about this page, open an issue at
+<a href="https://github.com/skulitom/Inkbolt/issues">https://github.com/skulitom/Inkbolt/issues</a>.</p>
+</article>
+
+<footer class="muted">A plain static page: no JavaScript, trackers or cookies. The site is hosted on GitHub Pages, and
+GitHub logs and stores each visitor's IP address for security purposes
+(<a href="https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection">GitHub's note on data collection</a>).
+Made by the Inkbolt maintainers ·
+<a href="../">Inkbolt's site</a> · <a href="https://github.com/skulitom/Inkbolt">Inkbolt on GitHub</a> ·
+<a href="https://github.com/skulitom/Inkbolt/commits/gh-pages/privacy/index.html">This page's history</a></footer>
+</main>
+</body>
+</html>
