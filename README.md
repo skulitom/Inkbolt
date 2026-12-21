@@ -1,4 +1,6 @@
 # Inkbolt
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-skulitom-inkbolt-0989b7c4/badge.svg)](https://www.tensorblock.co/mcp/servers/github-skulitom-inkbolt-0989b7c4)
+
 
 Move one shape in a diagram and get an editable SVG and a PNG preview in one
 request. Your agent can change the same shape by name tomorrow, or undo the
